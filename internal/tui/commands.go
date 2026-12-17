@@ -1,0 +1,274 @@
+package tui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/stuart/mousagetes/internal/client"
+	"github.com/stuart/mousagetes/internal/events"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+func tickCmd() tea.Cmd {
+	return tea.Tick(15*time.Second, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
+}
+
+func (m Model) fetchStateCmd() tea.Cmd {
+	return func() tea.Msg {
+		health, err := m.cl.Health(m.ctx)
+		if err != nil {
+			return stateSnapshotMsg{err: err}
+		}
+		workspaces, _ := m.cl.ListWorkspaces(m.ctx, m.project.ID)
+		merges, _ := m.cl.ListMerges(m.ctx, m.project.ID, store.MergeStatusPending)
+		mem, _ := m.cl.ListMemory(m.ctx, m.project.ID, "", "", "")
+		return stateSnapshotMsg{
+			agents:     health.Fleet.Agents,
+			models:     health.Fleet.Models,
+			quotas:     health.Fleet.Quotas,
+			workspaces: workspaces,
+			merges:     merges,
+			memory:     mem,
+		}
+	}
+}
+
+func (m Model) connectSSECmd() tea.Cmd {
+	return func() tea.Msg {
+		ch, err := m.cl.StreamEvents(m.ctx, m.session.ID)
+		if err != nil {
+			return sseClosedMsg{err: err}
+		}
+		return sseConnectedMsg{ch: ch}
+	}
+}
+
+func waitSSECmd(ch <-chan events.Envelope) tea.Cmd {
+	return func() tea.Msg {
+		env, ok := <-ch
+		if !ok {
+			return sseClosedMsg{}
+		}
+		return sseEventMsg{env: env}
+	}
+}
+
+func (m Model) sendPromptCmd(prompt string) tea.Cmd {
+	return func() tea.Msg {
+		run, err := m.cl.SendPrompt(m.ctx, m.session.ID, prompt)
+		return promptDoneMsg{run: run, err: err}
+	}
+}
+
+func (m Model) switchOrchestratorCmd(agent, model string) tea.Cmd {
+	return func() tea.Msg {
+		sess, err := m.cl.SwitchOrchestrator(m.ctx, m.session.ID, agent, model)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{
+			session: sess,
+			notice:  fmt.Sprintf("Switched primary orchestrator to %s", sess.OrchestratorAgent),
+			refresh: true,
+		}
+	}
+}
+
+func (m Model) workspaceDiffCmd(ws *store.Workspace) tea.Cmd {
+	return func() tea.Msg {
+		stat, patch, err := m.cl.WorkspaceDiff(m.ctx, ws.ID, "base")
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		out := fmt.Sprintf("Diff for %s:\n%s\n%s", ws.Name, stat, patch)
+		if strings.TrimSpace(stat) == "" && strings.TrimSpace(patch) == "" {
+			out = fmt.Sprintf("Worktree %s has no changes against base.", ws.Name)
+		}
+		return actionResultMsg{diff: out}
+	}
+}
+
+func (m Model) handoffCmd(ws *store.Workspace, toAgent, instruction string) tea.Cmd {
+	return func() tea.Msg {
+		res, err := m.cl.HandoffWorkspace(m.ctx, ws.ID, m.session.ID, toAgent, "", instruction, true)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{
+			notice:  fmt.Sprintf("Started handoff of %s -> %s (run %v)", ws.Name, toAgent, res["run_id"]),
+			refresh: true,
+		}
+	}
+}
+
+func (m Model) approveMergeCmd(mergeID string) tea.Cmd {
+	return func() tea.Msg {
+		sha, err := m.cl.ApproveMerge(m.ctx, mergeID)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{
+			notice:  fmt.Sprintf("Approved merge %s -> commit %s", mergeID, sha),
+			refresh: true,
+		}
+	}
+}
+
+func (m Model) rejectMergeCmd(mergeID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := m.cl.RejectMerge(m.ctx, mergeID); err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{
+			notice:  fmt.Sprintf("Rejected merge %s", mergeID),
+			refresh: true,
+		}
+	}
+}
+
+func (m Model) promoteMemoryCmd(id, status string) tea.Cmd {
+	return func() tea.Msg {
+		entry, err := m.cl.PromoteMemory(m.ctx, id, status)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		return actionResultMsg{
+			notice:  fmt.Sprintf("Memory %s (%s) -> %s", entry.ID, entry.TopicKey, entry.Status),
+			refresh: true,
+		}
+	}
+}
+
+func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
+	fields := strings.Fields(raw)
+	if len(fields) == 0 {
+		return m, nil
+	}
+	switch fields[0] {
+	case "/help":
+		m.appendTranscript(transcriptItem{
+			Role: "system",
+			Text: strings.Join([]string{
+				"Commands:",
+				"  /orchestrator <claude|codex|opencode|agy> [model]  Switch active orchestrator",
+				"  /handoff <workspace> <agent> <instruction...>      Hand off worktree to another agent",
+				"  /diff <workspace>                                  Show worktree diff",
+				"  /memory put <key> <kind> <content...>              Write canonical project memory",
+				"  /memory promote <id> [canonical|archived]          Promote or archive memory entry",
+				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
+				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
+				"  /refresh                                           Reload state from daemon",
+			}, "\n"),
+			Created: time.Now(),
+		})
+		return m, nil
+
+	case "/refresh":
+		m.statusMsg = "Refreshing state..."
+		return m, m.fetchStateCmd()
+
+	case "/orchestrator", "/orch":
+		if len(fields) < 2 {
+			m.openOrchestratorModal()
+			return m, nil
+		}
+		model := ""
+		if len(fields) >= 3 {
+			model = fields[2]
+		}
+		return m, m.switchOrchestratorCmd(fields[1], model)
+
+	case "/handoff":
+		if len(fields) < 4 {
+			m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /handoff <workspace_name> <to_agent> <instruction...>", Created: time.Now()})
+			return m, nil
+		}
+		wsName, toAgent := fields[1], fields[2]
+		instr := strings.Join(fields[3:], " ")
+		for _, ws := range m.workspaces {
+			if ws.Name == wsName {
+				return m, m.handoffCmd(ws, toAgent, instr)
+			}
+		}
+		m.appendTranscript(transcriptItem{Role: "error", Text: fmt.Sprintf("Workspace %q not found", wsName), Created: time.Now()})
+		return m, nil
+
+	case "/diff":
+		if len(fields) < 2 {
+			m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /diff <workspace_name>", Created: time.Now()})
+			return m, nil
+		}
+		for _, ws := range m.workspaces {
+			if ws.Name == fields[1] {
+				return m, m.workspaceDiffCmd(ws)
+			}
+		}
+		m.appendTranscript(transcriptItem{Role: "error", Text: fmt.Sprintf("Workspace %q not found", fields[1]), Created: time.Now()})
+		return m, nil
+
+	case "/memory":
+		if len(fields) >= 5 && fields[1] == "put" {
+			key, kind := fields[2], fields[3]
+			content := strings.Join(fields[4:], " ")
+			return m, func() tea.Msg {
+				e, err := m.cl.PutMemory(m.ctx, m.project.ID, key, kind, content, nil)
+				if err != nil {
+					return actionResultMsg{err: err}
+				}
+				return actionResultMsg{notice: fmt.Sprintf("Saved canonical memory %s (%s)", e.ID, e.TopicKey), refresh: true}
+			}
+		}
+		if len(fields) >= 3 && fields[1] == "promote" {
+			st := store.MemoryStatusCanonical
+			if len(fields) >= 4 {
+				st = fields[3]
+			}
+			return m, m.promoteMemoryCmd(fields[2], st)
+		}
+		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /memory put <key> <kind> <text> | /memory promote <id> [canonical|archived]", Created: time.Now()})
+		return m, nil
+
+	case "/merge":
+		if len(fields) == 3 && fields[1] == "approve" {
+			return m, m.approveMergeCmd(fields[2])
+		}
+		if len(fields) == 3 && fields[1] == "reject" {
+			return m, m.rejectMergeCmd(fields[2])
+		}
+		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /merge approve <id> | /merge reject <id>", Created: time.Now()})
+		return m, nil
+
+	case "/quota":
+		if len(fields) >= 4 && fields[1] == "calibrate" {
+			poolID, resetsIn := fields[2], fields[3]
+			win := "5h"
+			if len(fields) >= 5 {
+				win = fields[4]
+			}
+			return m, func() tea.Msg {
+				if err := m.cl.CalibrateQuota(m.ctx, poolID, win, resetsIn); err != nil {
+					return actionResultMsg{err: err}
+				}
+				return actionResultMsg{notice: fmt.Sprintf("Calibrated %s (%s) reset in %s", poolID, win, resetsIn), refresh: true}
+			}
+		}
+		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /quota calibrate <pool> <duration> [5h|7d]", Created: time.Now()})
+		return m, nil
+
+	default:
+		m.appendTranscript(transcriptItem{Role: "error", Text: fmt.Sprintf("Unknown command %q (type /help)", fields[0]), Created: time.Now()})
+		return m, nil
+	}
+}
+
+// Run launches the full-screen Bubble Tea TUI program.
+func Run(cl *client.Client, proj *store.Project, sess *store.Session) error {
+	m := NewModel(cl, proj, sess)
+	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	_, err := p.Run()
+	return err
+}

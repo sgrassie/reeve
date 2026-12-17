@@ -1,0 +1,715 @@
+package tui
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/stuart/mousagetes/internal/adapter"
+	"github.com/stuart/mousagetes/internal/client"
+	"github.com/stuart/mousagetes/internal/events"
+	"github.com/stuart/mousagetes/internal/models"
+	"github.com/stuart/mousagetes/internal/quota"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type focusArea int
+
+const (
+	focusPrompt focusArea = iota
+	focusDrawer
+)
+
+type drawerTab int
+
+const (
+	tabWorktrees drawerTab = iota
+	tabMemory
+	tabQuotas
+)
+
+type modalKind int
+
+const (
+	modalNone modalKind = iota
+	modalOrchestrator
+	modalHandoff
+)
+
+type transcriptItem struct {
+	RunID   string
+	Role    string // user | assistant | tool | handoff | system | error
+	Agent   string
+	Text    string
+	Created time.Time
+}
+
+// --- Bubble Tea Messages ---
+
+type stateSnapshotMsg struct {
+	agents     []adapter.HealthStatus
+	models     []models.ModelInfo
+	quotas     []quota.PoolStatus
+	workspaces []*store.Workspace
+	merges     []*store.PendingMerge
+	memory     []*store.MemoryEntry
+	err        error
+}
+
+type sseConnectedMsg struct {
+	ch <-chan events.Envelope
+}
+
+type sseEventMsg struct {
+	env events.Envelope
+}
+
+type sseClosedMsg struct {
+	err error
+}
+
+type promptDoneMsg struct {
+	run *store.Run
+	err error
+}
+
+type actionResultMsg struct {
+	notice  string
+	err     error
+	session *store.Session
+	diff    string
+	refresh bool
+}
+
+type tickMsg time.Time
+
+// --- Model ---
+
+type Model struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	cl     *client.Client
+
+	project *store.Project
+	session *store.Session
+
+	width  int
+	height int
+
+	focus      focusArea
+	showDrawer bool
+	drawerTab  drawerTab
+	selected   int
+
+	modal            modalKind
+	modalChoices     []string
+	modalChoiceIdx   int
+	handoffWS        *store.Workspace
+	handoffInput     textinput.Model
+	handoffSelecting bool // true = picking agent, false = typing instruction
+
+	promptInput textinput.Model
+	viewport    viewport.Model
+	spinner     spinner.Model
+	busy        bool
+	statusMsg   string
+	lastErr     string
+
+	transcript []transcriptItem
+	agents     []adapter.HealthStatus
+	models     []models.ModelInfo
+	quotas     []quota.PoolStatus
+	workspaces []*store.Workspace
+	merges     []*store.PendingMerge
+	memory     []*store.MemoryEntry
+
+	sseCh <-chan events.Envelope
+}
+
+func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	ti := textinput.New()
+	ti.Placeholder = "Prompt orchestrator or type /help..."
+	ti.Focus()
+	ti.CharLimit = 8192
+
+	hi := textinput.New()
+	hi.Placeholder = "Handoff instructions for incoming agent..."
+	hi.CharLimit = 2048
+
+	sp := spinner.New()
+	sp.Spinner = spinner.Dot
+
+	vp := viewport.New(80, 20)
+
+	m := Model{
+		ctx:          ctx,
+		cancel:       cancel,
+		cl:           cl,
+		project:      proj,
+		session:      sess,
+		width:        120,
+		height:       34,
+		focus:        focusPrompt,
+		showDrawer:   true,
+		drawerTab:    tabWorktrees,
+		promptInput:  ti,
+		handoffInput: hi,
+		viewport:     vp,
+		spinner:      sp,
+		transcript: []transcriptItem{
+			{
+				Role:    "system",
+				Text:    fmt.Sprintf("Connected to %s (orchestrator: %s). Press Ctrl+O to switch orchestrator, Ctrl+B to toggle drawer, or type /help.", proj.Name, sess.OrchestratorAgent),
+				Created: time.Now(),
+			},
+		},
+	}
+	m.rebuildViewport()
+	return m
+}
+
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(
+		textinput.Blink,
+		m.spinner.Tick,
+		m.fetchStateCmd(),
+		m.connectSSECmd(),
+		tickCmd(),
+	)
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	var cmds []tea.Cmd
+
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.resizeLayout()
+		m.rebuildViewport()
+		return m, nil
+
+	case spinner.TickMsg:
+		if m.busy {
+			var cmd tea.Cmd
+			m.spinner, cmd = m.spinner.Update(msg)
+			cmds = append(cmds, cmd)
+		}
+		return m, tea.Batch(cmds...)
+
+	case tickMsg:
+		cmds = append(cmds, tickCmd(), m.fetchStateCmd())
+		return m, tea.Batch(cmds...)
+
+	case stateSnapshotMsg:
+		if msg.err != nil {
+			m.lastErr = msg.err.Error()
+		} else {
+			m.agents = msg.agents
+			m.models = msg.models
+			m.quotas = msg.quotas
+			m.workspaces = msg.workspaces
+			m.merges = msg.merges
+			m.memory = msg.memory
+			m.clampSelection()
+		}
+		return m, nil
+
+	case sseConnectedMsg:
+		m.sseCh = msg.ch
+		return m, waitSSECmd(m.sseCh)
+
+	case sseEventMsg:
+		m.handleSSEEvent(msg.env)
+		cmds = append(cmds, waitSSECmd(m.sseCh))
+		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" {
+			cmds = append(cmds, m.fetchStateCmd())
+		}
+		return m, tea.Batch(cmds...)
+
+	case sseClosedMsg:
+		// Reconnect gracefully after a short pause if the TUI is still running.
+		if m.ctx.Err() == nil {
+			return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+				ch, err := m.cl.StreamEvents(m.ctx, m.session.ID)
+				if err != nil {
+					return sseClosedMsg{err: err}
+				}
+				return sseConnectedMsg{ch: ch}
+			})
+		}
+		return m, nil
+
+	case promptDoneMsg:
+		m.busy = false
+		if msg.err != nil {
+			m.lastErr = msg.err.Error()
+			m.appendTranscript(transcriptItem{
+				Role:    "error",
+				Text:    msg.err.Error(),
+				Created: time.Now(),
+			})
+		} else if msg.run != nil && msg.run.FinalOutput != "" {
+			// If SSE didn't already stream text for this run, append the final output.
+			if !m.hasRunText(msg.run.ID) {
+				m.appendTranscript(transcriptItem{
+					RunID:   msg.run.ID,
+					Role:    "assistant",
+					Agent:   msg.run.AgentID,
+					Text:    msg.run.FinalOutput,
+					Created: time.Now(),
+				})
+			}
+		}
+		return m, m.fetchStateCmd()
+
+	case actionResultMsg:
+		if msg.err != nil {
+			m.lastErr = msg.err.Error()
+			m.appendTranscript(transcriptItem{Role: "error", Text: msg.err.Error(), Created: time.Now()})
+		} else {
+			m.lastErr = ""
+			if msg.session != nil {
+				m.session = msg.session
+			}
+			if msg.notice != "" {
+				m.statusMsg = msg.notice
+				m.appendTranscript(transcriptItem{Role: "system", Text: msg.notice, Created: time.Now()})
+			}
+			if msg.diff != "" {
+				m.appendTranscript(transcriptItem{Role: "system", Text: msg.diff, Created: time.Now()})
+			}
+		}
+		if msg.refresh {
+			return m, m.fetchStateCmd()
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+
+	return m, nil
+}
+
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+
+	if key == "ctrl+c" || key == "ctrl+q" {
+		m.cancel()
+		return m, tea.Quit
+	}
+
+	// Modal handling takes priority.
+	if m.modal != modalNone {
+		return m.handleModalKey(msg)
+	}
+
+	switch key {
+	case "ctrl+b":
+		m.showDrawer = !m.showDrawer
+		if !m.showDrawer {
+			m.focus = focusPrompt
+			m.promptInput.Focus()
+		}
+		m.resizeLayout()
+		m.rebuildViewport()
+		return m, nil
+
+	case "ctrl+o":
+		m.openOrchestratorModal()
+		return m, nil
+
+	case "tab":
+		if m.showDrawer {
+			if m.focus == focusPrompt {
+				m.focus = focusDrawer
+				m.promptInput.Blur()
+			} else {
+				m.focus = focusPrompt
+				m.promptInput.Focus()
+			}
+		}
+		return m, nil
+
+	case "pgup", "pgdown":
+		var cmd tea.Cmd
+		m.viewport, cmd = m.viewport.Update(msg)
+		return m, cmd
+	}
+
+	if m.focus == focusDrawer {
+		return m.handleDrawerKey(msg)
+	}
+
+	// Prompt input focused.
+	switch key {
+	case "enter":
+		raw := strings.TrimSpace(m.promptInput.Value())
+		if raw == "" {
+			return m, nil
+		}
+		m.promptInput.SetValue("")
+		if strings.HasPrefix(raw, "/") {
+			return m.executeSlashCommand(raw)
+		}
+		if m.busy {
+			m.statusMsg = "Orchestrator is still running..."
+			return m, nil
+		}
+		m.busy = true
+		m.lastErr = ""
+		m.appendTranscript(transcriptItem{
+			Role:    "user",
+			Text:    raw,
+			Created: time.Now(),
+		})
+		return m, tea.Batch(m.spinner.Tick, m.sendPromptCmd(raw))
+	}
+
+	var cmd tea.Cmd
+	m.promptInput, cmd = m.promptInput.Update(msg)
+	return m, cmd
+}
+
+func (m Model) handleDrawerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.focus = focusPrompt
+		m.promptInput.Focus()
+		return m, nil
+	case "1":
+		m.drawerTab = tabWorktrees
+		m.selected = 0
+		return m, nil
+	case "2":
+		m.drawerTab = tabMemory
+		m.selected = 0
+		return m, nil
+	case "3":
+		m.drawerTab = tabQuotas
+		m.selected = 0
+		return m, nil
+	case "up", "k":
+		if m.selected > 0 {
+			m.selected--
+		}
+		return m, nil
+	case "down", "j":
+		m.selected++
+		m.clampSelection()
+		return m, nil
+	case "r":
+		m.statusMsg = "Refreshing..."
+		return m, m.fetchStateCmd()
+	}
+
+	switch m.drawerTab {
+	case tabWorktrees:
+		switch msg.String() {
+		case "d":
+			if ws := m.selectedWorkspace(); ws != nil {
+				return m, m.workspaceDiffCmd(ws)
+			}
+		case "h":
+			if ws := m.selectedWorkspace(); ws != nil && !ws.IsMain {
+				m.openHandoffModal(ws)
+			} else {
+				m.statusMsg = "Select a non-main worktree to hand off."
+			}
+		case "a":
+			if pm := m.selectedPendingMerge(); pm != nil {
+				return m, m.approveMergeCmd(pm.ID)
+			}
+		case "x":
+			if pm := m.selectedPendingMerge(); pm != nil {
+				return m, m.rejectMergeCmd(pm.ID)
+			}
+		}
+
+	case tabMemory:
+		if entry := m.selectedMemory(); entry != nil {
+			switch msg.String() {
+			case "p":
+				return m, m.promoteMemoryCmd(entry.ID, store.MemoryStatusCanonical)
+			case "x":
+				return m, m.promoteMemoryCmd(entry.ID, store.MemoryStatusArchived)
+			}
+		}
+	}
+	return m, nil
+}
+
+func (m *Model) openOrchestratorModal() {
+	choices := m.availableAgentIDs()
+	idx := 0
+	for i, c := range choices {
+		if c == m.session.OrchestratorAgent {
+			idx = i
+			break
+		}
+	}
+	m.modal = modalOrchestrator
+	m.modalChoices = choices
+	m.modalChoiceIdx = idx
+	m.promptInput.Blur()
+}
+
+func (m *Model) openHandoffModal(ws *store.Workspace) {
+	m.modal = modalHandoff
+	m.handoffWS = ws
+	m.modalChoices = m.availableAgentIDs()
+	m.modalChoiceIdx = 0
+	m.handoffSelecting = true
+	m.handoffInput.SetValue("")
+	m.handoffInput.Blur()
+	m.promptInput.Blur()
+}
+
+func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	key := msg.String()
+	if key == "esc" {
+		m.modal = modalNone
+		m.handoffInput.Blur()
+		if m.focus == focusPrompt {
+			m.promptInput.Focus()
+		}
+		return m, nil
+	}
+
+	switch m.modal {
+	case modalOrchestrator:
+		switch key {
+		case "up", "k":
+			if m.modalChoiceIdx > 0 {
+				m.modalChoiceIdx--
+			}
+		case "down", "j":
+			if m.modalChoiceIdx < len(m.modalChoices)-1 {
+				m.modalChoiceIdx++
+			}
+		case "enter":
+			if len(m.modalChoices) > 0 {
+				agent := m.modalChoices[m.modalChoiceIdx]
+				m.modal = modalNone
+				m.promptInput.Focus()
+				m.focus = focusPrompt
+				return m, m.switchOrchestratorCmd(agent, "")
+			}
+		}
+
+	case modalHandoff:
+		if m.handoffSelecting {
+			switch key {
+			case "up", "k":
+				if m.modalChoiceIdx > 0 {
+					m.modalChoiceIdx--
+				}
+			case "down", "j":
+				if m.modalChoiceIdx < len(m.modalChoices)-1 {
+					m.modalChoiceIdx++
+				}
+			case "enter":
+				m.handoffSelecting = false
+				m.handoffInput.Focus()
+			}
+			return m, nil
+		}
+		if key == "enter" {
+			instr := strings.TrimSpace(m.handoffInput.Value())
+			if instr == "" {
+				instr = "Pick up the remaining work in this worktree."
+			}
+			ws := m.handoffWS
+			toAgent := m.modalChoices[m.modalChoiceIdx]
+			m.modal = modalNone
+			m.handoffInput.Blur()
+			m.focus = focusPrompt
+			m.promptInput.Focus()
+			return m, m.handoffCmd(ws, toAgent, instr)
+		}
+		var cmd tea.Cmd
+		m.handoffInput, cmd = m.handoffInput.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m *Model) handleSSEEvent(env events.Envelope) {
+	payloadBytes, _ := json.Marshal(env.Payload)
+	switch env.Type {
+	case "run.text":
+		var ev adapter.StreamEvent
+		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Text != "" {
+			if len(m.transcript) > 0 && m.transcript[len(m.transcript)-1].RunID == env.RunID && m.transcript[len(m.transcript)-1].Role == "assistant" {
+				m.transcript[len(m.transcript)-1].Text += ev.Text
+				m.rebuildViewport()
+				return
+			}
+			m.appendTranscript(transcriptItem{
+				RunID:   env.RunID,
+				Role:    "assistant",
+				Agent:   m.session.OrchestratorAgent,
+				Text:    ev.Text,
+				Created: env.Timestamp,
+			})
+		}
+
+	case "run.tool_call":
+		var ev adapter.StreamEvent
+		if json.Unmarshal(payloadBytes, &ev) == nil {
+			args := ev.ToolArgs
+			if len(args) > 120 {
+				args = args[:120] + "..."
+			}
+			m.appendTranscript(transcriptItem{
+				RunID:   env.RunID,
+				Role:    "tool",
+				Text:    fmt.Sprintf("%s(%s)", ev.ToolName, args),
+				Created: env.Timestamp,
+			})
+		}
+
+	case "run.handoff":
+		var p map[string]any
+		if json.Unmarshal(payloadBytes, &p) == nil {
+			m.appendTranscript(transcriptItem{
+				RunID:   env.RunID,
+				Role:    "handoff",
+				Text:    fmt.Sprintf("Handed off %v -> %v (checkpoint %v)", p["workspace"], p["to_agent"], p["checkpoint_id"]),
+				Created: env.Timestamp,
+			})
+		}
+
+	case "run.error":
+		var p map[string]any
+		if json.Unmarshal(payloadBytes, &p) == nil {
+			m.appendTranscript(transcriptItem{
+				RunID:   env.RunID,
+				Role:    "error",
+				Text:    fmt.Sprintf("%v", p["error"]),
+				Created: env.Timestamp,
+			})
+		}
+
+	case "merge.pending":
+		var pm store.PendingMerge
+		if json.Unmarshal(payloadBytes, &pm) == nil {
+			m.appendTranscript(transcriptItem{
+				Role:    "system",
+				Text:    fmt.Sprintf("Merge approval requested: %s (strategy=%s). Open Worktrees drawer or run /merge approve %s", pm.ID, pm.Strategy, pm.ID),
+				Created: env.Timestamp,
+			})
+		}
+
+	case "workspace.merged":
+		var p map[string]any
+		if json.Unmarshal(payloadBytes, &p) == nil {
+			m.appendTranscript(transcriptItem{
+				Role:    "system",
+				Text:    fmt.Sprintf("Merged %v -> %v", p["workspace"], p["commit_sha"]),
+				Created: env.Timestamp,
+			})
+		}
+
+	case "session.orchestrator_switched":
+		var sess store.Session
+		if json.Unmarshal(payloadBytes, &sess) == nil && sess.ID == m.session.ID {
+			m.session = &sess
+		}
+	}
+}
+
+func (m *Model) appendTranscript(item transcriptItem) {
+	m.transcript = append(m.transcript, item)
+	m.rebuildViewport()
+	m.viewport.GotoBottom()
+}
+
+func (m *Model) hasRunText(runID string) bool {
+	for i := len(m.transcript) - 1; i >= 0; i-- {
+		if m.transcript[i].RunID == runID && m.transcript[i].Role == "assistant" {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) availableAgentIDs() []string {
+	if len(m.agents) == 0 {
+		return []string{"claude", "codex", "opencode", "agy"}
+	}
+	out := make([]string, 0, len(m.agents))
+	for _, a := range m.agents {
+		out = append(out, a.AgentID)
+	}
+	return out
+}
+
+func (m *Model) selectedWorkspace() *store.Workspace {
+	if m.drawerTab != tabWorktrees || m.selected < 0 || m.selected >= len(m.workspaces) {
+		return nil
+	}
+	return m.workspaces[m.selected]
+}
+
+func (m *Model) selectedPendingMerge() *store.PendingMerge {
+	if m.drawerTab != tabWorktrees {
+		return nil
+	}
+	idx := m.selected - len(m.workspaces)
+	if idx < 0 || idx >= len(m.merges) {
+		return nil
+	}
+	return m.merges[idx]
+}
+
+func (m *Model) selectedMemory() *store.MemoryEntry {
+	if m.drawerTab != tabMemory || m.selected < 0 || m.selected >= len(m.memory) {
+		return nil
+	}
+	return m.memory[m.selected]
+}
+
+func (m *Model) clampSelection() {
+	var total int
+	switch m.drawerTab {
+	case tabWorktrees:
+		total = len(m.workspaces) + len(m.merges)
+	case tabMemory:
+		total = len(m.memory)
+	case tabQuotas:
+		total = len(m.quotas)
+	}
+	if total == 0 {
+		m.selected = 0
+		return
+	}
+	if m.selected >= total {
+		m.selected = total - 1
+	}
+	if m.selected < 0 {
+		m.selected = 0
+	}
+}
+
+func (m *Model) resizeLayout() {
+	drawerW := 0
+	if m.showDrawer && m.width >= 90 {
+		drawerW = max(36, m.width/3)
+	}
+	mainW := max(30, m.width-drawerW-4)
+	bodyH := max(8, m.height-9)
+	m.viewport.Width = mainW
+	m.viewport.Height = bodyH
+	m.promptInput.Width = max(20, m.width-6)
+	m.handoffInput.Width = min(60, max(24, m.width-20))
+}

@@ -1,0 +1,392 @@
+package client
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/adapter"
+	"github.com/stuart/mousagetes/internal/events"
+	"github.com/stuart/mousagetes/internal/models"
+	"github.com/stuart/mousagetes/internal/quota"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type FleetInfo struct {
+	Agents []adapter.HealthStatus `json:"agents"`
+	Models []models.ModelInfo     `json:"models"`
+	Quotas []quota.PoolStatus     `json:"quotas"`
+}
+
+type HealthResponse struct {
+	Status string    `json:"status"`
+	Fleet  FleetInfo `json:"fleet"`
+}
+
+type Client struct {
+	baseURL    string
+	httpClient *http.Client
+	sseClient  *http.Client
+}
+
+func New(baseURL string) *Client {
+	base := strings.TrimRight(baseURL, "/")
+	if !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		base = "http://" + base
+	}
+	return &Client{
+		baseURL:    base,
+		httpClient: &http.Client{Timeout: 10 * time.Minute},
+		sseClient:  &http.Client{},
+	}
+}
+
+func (c *Client) WithHTTPClient(hc *http.Client) *Client {
+	if hc != nil {
+		c.httpClient = hc
+		c.sseClient = hc
+	}
+	return c
+}
+
+func (c *Client) BaseURL() string { return c.baseURL }
+
+func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
+	var out HealthResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/health", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) CreateSession(ctx context.Context, projectDir, title, orchestrator, model string) (*store.Project, *store.Session, error) {
+	var out struct {
+		Project *store.Project `json:"project"`
+		Session *store.Session `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions", map[string]any{
+		"project_dir":  projectDir,
+		"title":        title,
+		"orchestrator": orchestrator,
+		"model":        model,
+	}, &out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out.Project, out.Session, nil
+}
+
+func (c *Client) ListSessions(ctx context.Context, projectID string) ([]*store.Session, error) {
+	var out struct {
+		Sessions []*store.Session `json:"sessions"`
+	}
+	path := "/api/v1/sessions?project_id=" + url.QueryEscape(projectID)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Sessions, nil
+}
+
+func (c *Client) GetSession(ctx context.Context, sessionID string) (*store.Session, []*store.Run, error) {
+	var out struct {
+		Session *store.Session `json:"session"`
+		Runs    []*store.Run   `json:"runs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID), nil, &out); err != nil {
+		return nil, nil, err
+	}
+	return out.Session, out.Runs, nil
+}
+
+func (c *Client) SendPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
+	var out struct {
+		Run *store.Run `json:"run"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prompt", map[string]any{
+		"prompt": prompt,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Run, nil
+}
+
+func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model string) (*store.Session, error) {
+	var out struct {
+		Session *store.Session `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/orchestrator", map[string]any{
+		"agent": agent,
+		"model": model,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Session, nil
+}
+
+func (c *Client) CancelRun(ctx context.Context, runID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
+}
+
+func (c *Client) ListWorkspaces(ctx context.Context, projectID string) ([]*store.Workspace, error) {
+	var out struct {
+		Workspaces []*store.Workspace `json:"workspaces"`
+	}
+	path := "/api/v1/workspaces?project_id=" + url.QueryEscape(projectID)
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Workspaces, nil
+}
+
+func (c *Client) WorkspaceDiff(ctx context.Context, workspaceID, against string) (stat, patch string, err error) {
+	var out struct {
+		Stat  string `json:"stat"`
+		Patch string `json:"patch"`
+	}
+	path := "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/diff"
+	if against != "" {
+		path += "?against=" + url.QueryEscape(against)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return "", "", err
+	}
+	return out.Stat, out.Patch, nil
+}
+
+func (c *Client) HandoffWorkspace(ctx context.Context, workspaceID, sessionID, toAgent, model, instruction string, async bool) (map[string]any, error) {
+	var out map[string]any
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/handoff", map[string]any{
+		"session_id":  sessionID,
+		"to_agent":    toAgent,
+		"model":       model,
+		"instruction": instruction,
+		"async":       async,
+	}, &out)
+	return out, err
+}
+
+func (c *Client) ListMerges(ctx context.Context, projectID, status string) ([]*store.PendingMerge, error) {
+	var out struct {
+		Merges []*store.PendingMerge `json:"merges"`
+	}
+	q := url.Values{}
+	q.Set("project_id", projectID)
+	if status != "" {
+		q.Set("status", status)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/merges?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Merges, nil
+}
+
+func (c *Client) ApproveMerge(ctx context.Context, mergeID string) (string, error) {
+	var out struct {
+		CommitSHA string `json:"commit_sha"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/merges/"+url.PathEscape(mergeID)+"/approve", nil, &out); err != nil {
+		return "", err
+	}
+	return out.CommitSHA, nil
+}
+
+func (c *Client) RejectMerge(ctx context.Context, mergeID string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/merges/"+url.PathEscape(mergeID)+"/reject", nil, nil)
+}
+
+func (c *Client) ListMemory(ctx context.Context, projectID, query, kind, status string) ([]*store.MemoryEntry, error) {
+	var out struct {
+		Entries []*store.MemoryEntry `json:"entries"`
+	}
+	q := url.Values{}
+	q.Set("project_id", projectID)
+	if query != "" {
+		q.Set("q", query)
+	}
+	if kind != "" {
+		q.Set("kind", kind)
+	}
+	if status != "" {
+		q.Set("status", status)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/memory?"+q.Encode(), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Entries, nil
+}
+
+func (c *Client) PutMemory(ctx context.Context, projectID, topicKey, kind, content string, tags []string) (*store.MemoryEntry, error) {
+	var out struct {
+		Entry *store.MemoryEntry `json:"entry"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/memory", map[string]any{
+		"project_id": projectID,
+		"topic_key":  topicKey,
+		"kind":       kind,
+		"content":    content,
+		"tags":       tags,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Entry, nil
+}
+
+func (c *Client) PromoteMemory(ctx context.Context, id, status string) (*store.MemoryEntry, error) {
+	var out struct {
+		Entry *store.MemoryEntry `json:"entry"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/memory/"+url.PathEscape(id)+"/promote", map[string]any{
+		"status": status,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Entry, nil
+}
+
+func (c *Client) QuotaSummary(ctx context.Context) ([]quota.PoolStatus, error) {
+	var out struct {
+		Pools []quota.PoolStatus `json:"pools"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/quota", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Pools, nil
+}
+
+func (c *Client) CalibrateQuota(ctx context.Context, poolID, windowKind, resetsIn string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/quota/"+url.PathEscape(poolID)+"/calibrate", map[string]any{
+		"window_kind": windowKind,
+		"resets_in":   resetsIn,
+	}, nil)
+}
+
+// StreamEvents subscribes to the daemon's SSE event stream until ctx is cancelled.
+func (c *Client) StreamEvents(ctx context.Context, sessionID string) (<-chan events.Envelope, error) {
+	u := c.baseURL + "/api/v1/events"
+	if sessionID != "" {
+		u += "?session_id=" + url.QueryEscape(sessionID)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := c.sseClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("connect SSE %s: %w", u, err)
+	}
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		return nil, fmt.Errorf("SSE HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	ch := make(chan events.Envelope, 64)
+	go func() {
+		defer resp.Body.Close()
+		defer close(ch)
+
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 32*1024), 4*1024*1024)
+		var eventName string
+		var dataLines []string
+
+		flush := func() {
+			if len(dataLines) == 0 {
+				eventName = ""
+				return
+			}
+			raw := strings.Join(dataLines, "\n")
+			dataLines = nil
+			if eventName == "connected" {
+				eventName = ""
+				return
+			}
+			var env events.Envelope
+			if err := json.Unmarshal([]byte(raw), &env); err == nil {
+				if env.Type == "" {
+					env.Type = eventName
+				}
+				select {
+				case ch <- env:
+				case <-ctx.Done():
+				}
+			}
+			eventName = ""
+		}
+
+		for scanner.Scan() {
+			line := scanner.Text()
+			if line == "" {
+				flush()
+				continue
+			}
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if strings.HasPrefix(line, "event:") {
+				eventName = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			} else if strings.HasPrefix(line, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+		flush()
+	}()
+	return ch, nil
+}
+
+func (c *Client) doJSON(ctx context.Context, method, path string, body any, dst any) error {
+	var bodyReader io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build request %s %s: %w", method, path, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("%s %s: %w", method, path, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return fmt.Errorf("read response %s %s: %w", method, path, err)
+	}
+	if resp.StatusCode >= 300 {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errPayload) == nil && errPayload.Error != "" {
+			return fmt.Errorf("%s", errPayload.Error)
+		}
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	if dst != nil && len(raw) > 0 {
+		if err := json.Unmarshal(raw, dst); err != nil {
+			return fmt.Errorf("decode response %s %s: %w", method, path, err)
+		}
+	}
+	return nil
+}

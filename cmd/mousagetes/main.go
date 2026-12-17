@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/stuart/mousagetes/internal/adapter"
 	"github.com/stuart/mousagetes/internal/api"
+	"github.com/stuart/mousagetes/internal/client"
 	"github.com/stuart/mousagetes/internal/config"
 	"github.com/stuart/mousagetes/internal/coordinator"
 	"github.com/stuart/mousagetes/internal/events"
@@ -23,6 +25,7 @@ import (
 	"github.com/stuart/mousagetes/internal/models"
 	"github.com/stuart/mousagetes/internal/quota"
 	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/mousagetes/internal/tui"
 )
 
 func main() {
@@ -33,15 +36,26 @@ func main() {
 }
 
 func run(args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
+	if len(args) > 0 && (args[0] == "help" || args[0] == "-h" || args[0] == "--help") {
 		printUsage()
 		return nil
+	}
+
+	subcmd := "tui"
+	var subArgs []string
+	if len(args) > 0 {
+		subcmd = args[0]
+		subArgs = args[1:]
 	}
 
 	cwd, _ := os.Getwd()
 	cfg, err := config.Load(cwd)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+
+	if subcmd == "tui" {
+		return cmdTUI(cfg, cwd, subArgs)
 	}
 
 	st, err := store.Open(cfg.Daemon.DBPath)
@@ -51,35 +65,38 @@ func run(args []string) error {
 	defer st.Close()
 
 	ctx := context.Background()
-	qe := quota.NewEngine(st)
-	if err := qe.SyncConfigPools(ctx, cfg); err != nil {
-		return fmt.Errorf("sync quota pools: %w", err)
+	coord, gitMgr, err := initCoordinator(ctx, cfg, st)
+	if err != nil {
+		return err
 	}
-	bus := events.NewBus(st)
-	gitMgr := gitwt.NewManager(st, cfg.Daemon.WorktreeRoot)
-	modelClient := models.NewClient(cfg, qe)
 
-	adapters := buildAdapters(cfg)
-	coord := coordinator.New(cfg, st, gitMgr, bus, qe, modelClient, adapters)
-
-	switch args[0] {
+	switch subcmd {
 	case "daemon":
 		return runDaemon(cfg, coord)
 	case "status":
 		return cmdStatus(ctx, coord)
 	case "quota":
-		return cmdQuota(ctx, coord, args[1:])
+		return cmdQuota(ctx, coord, subArgs)
 	case "memory":
-		return cmdMemory(ctx, coord, gitMgr, cwd, args[1:])
+		return cmdMemory(ctx, coord, gitMgr, cwd, subArgs)
 	case "worktree":
-		return cmdWorktree(ctx, coord, gitMgr, cwd, args[1:])
-	case "help", "-h", "--help":
-		printUsage()
-		return nil
+		return cmdWorktree(ctx, coord, gitMgr, cwd, subArgs)
 	default:
 		printUsage()
-		return fmt.Errorf("unknown command %q", args[0])
+		return fmt.Errorf("unknown command %q", subcmd)
 	}
+}
+
+func initCoordinator(ctx context.Context, cfg *config.Config, st *store.Store) (*coordinator.Coordinator, *gitwt.Manager, error) {
+	qe := quota.NewEngine(st)
+	if err := qe.SyncConfigPools(ctx, cfg); err != nil {
+		return nil, nil, fmt.Errorf("sync quota pools: %w", err)
+	}
+	bus := events.NewBus(st)
+	gitMgr := gitwt.NewManager(st, cfg.Daemon.WorktreeRoot)
+	modelClient := models.NewClient(cfg, qe)
+	coord := coordinator.New(cfg, st, gitMgr, bus, qe, modelClient, buildAdapters(cfg))
+	return coord, gitMgr, nil
 }
 
 func buildAdapters(cfg *config.Config) map[string]adapter.AgentAdapter {
@@ -99,9 +116,77 @@ func buildAdapters(cfg *config.Config) map[string]adapter.AgentAdapter {
 	return out
 }
 
+func cmdTUI(cfg *config.Config, cwd string, args []string) error {
+	fs := flag.NewFlagSet("tui", flag.ContinueOnError)
+	orch := fs.String("orchestrator", cfg.Daemon.DefaultOrchestrator, "primary orchestrator agent (claude, codex, opencode, agy)")
+	model := fs.String("model", "", "optional model override for the orchestrator")
+	title := fs.String("title", "", "optional session title")
+	daemonURL := fs.String("daemon", "http://"+cfg.Daemon.Listen, "daemon base URL")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	cl := client.New(*daemonURL)
+	var stopEmbedded func()
+
+	// Probe whether mousagetesd is already running; if not, start an embedded daemon for this TUI.
+	probeCtx, probeCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
+	_, probeErr := cl.Health(probeCtx)
+	probeCancel()
+
+	if probeErr != nil {
+		st, err := store.Open(cfg.Daemon.DBPath)
+		if err != nil {
+			return fmt.Errorf("open store for embedded daemon: %w", err)
+		}
+		coord, _, err := initCoordinator(context.Background(), cfg, st)
+		if err != nil {
+			st.Close()
+			return err
+		}
+
+		ln, err := net.Listen("tcp", cfg.Daemon.Listen)
+		if err != nil {
+			ln, err = net.Listen("tcp", "127.0.0.1:0")
+			if err != nil {
+				st.Close()
+				return fmt.Errorf("listen embedded daemon: %w", err)
+			}
+		}
+		addr := ln.Addr().String()
+		coord.SetMCPBaseURL("http://" + addr + "/mcp")
+		httpSrv := &http.Server{
+			Handler:           api.NewServer(coord),
+			ReadHeaderTimeout: 10 * time.Second,
+		}
+		go func() {
+			_ = httpSrv.Serve(ln)
+		}()
+		cl = client.New("http://" + addr)
+		stopEmbedded = func() {
+			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = httpSrv.Shutdown(shutCtx)
+			_ = st.Close()
+		}
+		defer stopEmbedded()
+	}
+
+	proj, sess, err := cl.CreateSession(context.Background(), cwd, *title, *orch, *model)
+	if err != nil {
+		return fmt.Errorf("start session in %s: %w", cwd, err)
+	}
+	return tui.Run(cl, proj, sess)
+}
+
 func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
+	ln, err := net.Listen("tcp", cfg.Daemon.Listen)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", cfg.Daemon.Listen, err)
+	}
+	coord.SetMCPBaseURL("http://" + ln.Addr().String() + "/mcp")
+
 	httpSrv := &http.Server{
-		Addr:              cfg.Daemon.Listen,
 		Handler:           api.NewServer(coord),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -111,8 +196,8 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Printf("mousagetesd listening on http://%s (MCP at /mcp/<token>)\n", cfg.Daemon.Listen)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fmt.Printf("mousagetesd listening on http://%s (MCP at /mcp/<token>)\n", ln.Addr().String())
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
@@ -310,6 +395,7 @@ func printUsage() {
 	fmt.Println(`mousagetes — multi-agent orchestration harness
 
 Usage:
+  mousagetes [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
   mousagetes daemon                              Start mousagetesd (HTTP/SSE + scoped MCP server)
   mousagetes status                              Show agent health, models, and quota pools
   mousagetes quota [calibrate ...]               View or calibrate subscription quota reset timers
