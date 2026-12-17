@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { api, formatTokens } from '../api'
+import { askConfirm } from '../composables/useConfirm'
 import type { AgentHealth, Run, Session, SSEEnvelope } from '../types'
 
 const props = defineProps<{
@@ -220,6 +221,35 @@ async function submitPrompt() {
   }
 }
 
+const cancelling = ref<Set<string>>(new Set())
+
+function isActive(run: Run): boolean {
+  return run.status === 'running' || run.status === 'queued'
+}
+
+async function cancelRun(run: Run) {
+  const { confirmed } = await askConfirm({
+    title: 'Cancel run?',
+    message: `Stop the ${run.role} run on ${run.agent_id} (${run.id}). Work in progress is interrupted and the worktree lock is released.`,
+    confirmLabel: 'Cancel Run',
+    cancelLabel: 'Keep Running',
+    danger: true,
+  })
+  if (!confirmed) return
+  cancelling.value = new Set(cancelling.value).add(run.id)
+  try {
+    await api.cancelRun(run.id)
+    emit('notify', `Cancelled run ${run.id}`)
+    emit('refresh')
+  } catch (err) {
+    emit('notify', (err as Error).message, 'error')
+  } finally {
+    const next = new Set(cancelling.value)
+    next.delete(run.id)
+    cancelling.value = next
+  }
+}
+
 function statusBadge(st: string): string {
   if (st === 'completed') return 'green'
   if (st === 'running' || st === 'queued') return 'amber'
@@ -255,7 +285,19 @@ function statusBadge(st: string): string {
           <div class="bubble assistant">
             <div class="bubble-meta">
               <span class="mono">{{ run.agent_id }}</span>
-              <span class="badge" :class="statusBadge(run.status)">{{ run.status }}</span>
+              <span class="run-status">
+                <button
+                  v-if="isActive(run)"
+                  type="button"
+                  class="danger cancel-btn"
+                  :disabled="cancelling.has(run.id)"
+                  :aria-label="`Cancel run ${run.id}`"
+                  @click="cancelRun(run)"
+                >
+                  {{ cancelling.has(run.id) ? 'Cancelling…' : 'Cancel' }}
+                </button>
+                <span class="badge" :class="statusBadge(run.status)">{{ run.status }}</span>
+              </span>
             </div>
             <div v-if="run.error_text" class="err-text">{{ run.error_text }}</div>
             <pre v-else class="bubble-body">{{ run.final_output || (run.status === 'running' ? 'Working...' : '') }}</pre>
@@ -287,7 +329,19 @@ function statusBadge(st: string): string {
           <div v-for="w in workerRuns" :key="w.id" class="worker-item">
             <div class="worker-head">
               <span class="mono"><strong>{{ w.agent_id }}</strong></span>
-              <span class="badge" :class="statusBadge(w.status)">{{ w.status }}</span>
+              <span class="run-status">
+                <button
+                  v-if="isActive(w)"
+                  type="button"
+                  class="danger cancel-btn"
+                  :disabled="cancelling.has(w.id)"
+                  :aria-label="`Cancel worker run ${w.id}`"
+                  @click="cancelRun(w)"
+                >
+                  {{ cancelling.has(w.id) ? 'Cancelling…' : 'Cancel' }}
+                </button>
+                <span class="badge" :class="statusBadge(w.status)">{{ w.status }}</span>
+              </span>
             </div>
             <div class="muted" style="font-size: 12px">{{ w.prompt }}</div>
             <div v-if="w.final_output" class="worker-out mono">{{ w.final_output.slice(0, 240) }}</div>
@@ -319,7 +373,7 @@ function statusBadge(st: string): string {
 <style scoped>
 .console-grid {
   display: grid;
-  grid-template-columns: 1.5fr 1fr;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
   gap: 14px;
   flex: 1;
   min-height: 0;
@@ -418,6 +472,15 @@ function statusBadge(st: string): string {
   color: var(--text-muted);
   white-space: pre-wrap;
 }
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cancel-btn {
+  padding: 1px 8px;
+  font-size: 11.5px;
+}
 .clear-btn {
   padding: 3px 8px;
   font-size: 12px;
@@ -454,5 +517,18 @@ function statusBadge(st: string): string {
 .event-detail {
   font-size: 11px;
   word-break: break-word;
+}
+@media (max-width: 900px) {
+  .console-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .chat-panel {
+    min-height: 420px;
+  }
+}
+@media (max-width: 600px) {
+  .composer {
+    flex-direction: column;
+  }
 }
 </style>

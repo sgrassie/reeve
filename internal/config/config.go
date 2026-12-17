@@ -36,6 +36,18 @@ type DaemonConfig struct {
 	WorktreeRoot         string `toml:"worktree_root"`
 	DefaultOrchestrator  string `toml:"default_orchestrator"`
 	RequireMergeApproval *bool  `toml:"require_merge_approval"`
+	// APITokenPath overrides where the daemon API token is stored
+	// (default: daemon.token next to db_path).
+	APITokenPath string `toml:"api_token_path"`
+	// DevCORS allows cross-origin requests from http://localhost:* and
+	// http://127.0.0.1:* origins. Only enable it for local frontend development.
+	DevCORS bool `toml:"dev_cors"`
+	// MaxConcurrentRuns caps how many agent subprocesses may run at once
+	// (0 means the default of 4).
+	MaxConcurrentRuns int `toml:"max_concurrent_runs"`
+	// EventRetentionDays prunes run events, usage events and quota snapshots
+	// older than this many days (0 means the default of 30; negative disables pruning).
+	EventRetentionDays int `toml:"event_retention_days"`
 }
 
 func (d DaemonConfig) MergeApprovalRequired() bool {
@@ -212,6 +224,18 @@ func mergeConfig(dst, src *Config) {
 	}
 	if src.Daemon.RequireMergeApproval != nil {
 		dst.Daemon.RequireMergeApproval = boolPtr(*src.Daemon.RequireMergeApproval)
+	}
+	if src.Daemon.APITokenPath != "" {
+		dst.Daemon.APITokenPath = src.Daemon.APITokenPath
+	}
+	if src.Daemon.DevCORS {
+		dst.Daemon.DevCORS = true
+	}
+	if src.Daemon.MaxConcurrentRuns != 0 {
+		dst.Daemon.MaxConcurrentRuns = src.Daemon.MaxConcurrentRuns
+	}
+	if src.Daemon.EventRetentionDays != 0 {
+		dst.Daemon.EventRetentionDays = src.Daemon.EventRetentionDays
 	}
 	for k, v := range src.Pools {
 		existing := dst.Pools[k]

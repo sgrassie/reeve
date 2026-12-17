@@ -1,6 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api, subscribeEvents } from './api'
+import { connection } from './connection'
+import { confirmState } from './composables/useConfirm'
+import ConfirmDialog from './components/ConfirmDialog.vue'
 import ConsoleView from './components/ConsoleView.vue'
 import MemoryView from './components/MemoryView.vue'
 import ProjectBrowserModal from './components/ProjectBrowserModal.vue'
@@ -43,6 +46,13 @@ const memory = ref<MemoryEntry[]>([])
 const toast = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
 let stopSSE: (() => void) | null = null
 let pollTimer: number | null = null
+const POLL_MS = 20_000
+
+// bootstrapped is false until the first full load succeeds; until then Retry
+// re-runs bootstrap() rather than a plain refresh.
+const bootstrapped = ref(false)
+const bootstrapError = ref('')
+const retrying = ref(false)
 
 function notify(text: string, kind: 'info' | 'error' = 'info') {
   toast.value = { kind, text }
@@ -53,6 +63,37 @@ function notify(text: string, kind: 'info' | 'error' = 'info') {
 
 const pendingMergeCount = computed(() => merges.value.length)
 
+const selectedAgentHealth = computed(() =>
+  activeSession.value ? agents.value.find((a) => a.agent_id === activeSession.value!.orchestrator_agent) : undefined,
+)
+
+const orchestratorHealth = computed<{ level: 'green' | 'amber' | 'red'; text: string }>(() => {
+  const agentId = activeSession.value?.orchestrator_agent || ''
+  const a = selectedAgentHealth.value
+  if (!a) {
+    return agents.value.length === 0
+      ? { level: 'amber', text: 'Agent health not loaded yet' }
+      : { level: 'amber', text: `${agentId} is not in the configured fleet` }
+  }
+  if (!a.installed) return { level: 'red', text: `${a.agent_id} CLI is missing (${a.binary || 'binary not found'})` }
+  if (a.error) return { level: 'red', text: `${a.agent_id} is unhealthy: ${a.error}` }
+  return { level: 'green', text: `${a.agent_id} is installed (${a.binary})` }
+})
+
+const connectionBanner = computed<{ kind: 'auth' | 'offline'; text: string } | null>(() => {
+  if (connection.unauthorised) return { kind: 'auth', text: '' }
+  if (connection.apiDown) {
+    return { kind: 'offline', text: 'Cannot reach the mousagetes daemon. Check that it is running.' }
+  }
+  if (!bootstrapped.value && bootstrapError.value) {
+    return { kind: 'offline', text: `Could not load the dashboard: ${bootstrapError.value}` }
+  }
+  if (connection.streamDown) {
+    return { kind: 'offline', text: 'Live event stream disconnected. Reconnecting…' }
+  }
+  return null
+})
+
 async function refreshFleet() {
   const h = await api.health()
   agents.value = h.fleet.agents || []
@@ -60,42 +101,80 @@ async function refreshFleet() {
   quotas.value = h.fleet.quotas || []
 }
 
+// Fetches project data needed by the current view. Sessions, pending merges and
+// memory feed sidebar badges, so they always refresh; workspaces and session
+// runs only refresh when their tab is shown (switching tab triggers a refresh).
 async function refreshProjectData() {
   if (!activeProject.value) return
   const pid = activeProject.value.id
+  const tab = activeTab.value
   const [wsList, mrgList, memList, sessList] = await Promise.all([
-    api.listWorkspaces(pid),
+    tab === 'worktrees' ? api.listWorkspaces(pid) : Promise.resolve(null),
     api.listMerges(pid, 'pending'),
     api.listMemory(pid),
     api.listSessions(pid),
   ])
-  workspaces.value = wsList
+  if (activeProject.value?.id !== pid) return
+  if (wsList) workspaces.value = wsList
   merges.value = mrgList
   memory.value = memList
   sessions.value = sessList
-  if (activeSession.value) {
+  if (activeSession.value && tab === 'console') {
     const detail = await api.getSession(activeSession.value.id)
-    activeSession.value = detail.session
-    runs.value = detail.runs || []
+    if (activeSession.value?.id === detail.session.id) {
+      activeSession.value = detail.session
+      runs.value = detail.runs || []
+    }
   }
+}
+
+function reportError(err: unknown) {
+  // Connection-level failures already show the persistent banner.
+  if (connection.unauthorised || connection.apiDown) return
+  notify((err as Error).message, 'error')
+}
+
+function safeRefreshProjectData() {
+  return refreshProjectData().catch(reportError)
+}
+
+function safeRefreshFleet() {
+  return refreshFleet().catch(reportError)
+}
+
+async function refreshAll() {
+  await Promise.all([refreshFleet(), refreshProjectData()])
 }
 
 function attachSSE(sessionId: string) {
   if (stopSSE) stopSSE()
-  stopSSE = subscribeEvents(sessionId, (env) => {
-    liveEvents.value = [...liveEvents.value.slice(-199), env]
-    if (env.type === 'quota.updated') {
-      void refreshFleet()
-    } else if (
-      env.type === 'merge.pending' ||
-      env.type === 'workspace.merged' ||
-      env.type === 'merge.rejected' ||
-      env.type === 'run.status' ||
-      env.type === 'run.handoff' ||
-      env.type === 'session.orchestrator_switched'
-    ) {
-      void refreshProjectData()
-    }
+  let wasDown = false
+  stopSSE = subscribeEvents(sessionId, {
+    onEvent: (env) => {
+      liveEvents.value = [...liveEvents.value.slice(-199), env]
+      if (env.type === 'quota.updated') {
+        void refreshFleet().catch(() => {})
+      } else if (
+        env.type === 'merge.pending' ||
+        env.type === 'workspace.merged' ||
+        env.type === 'merge.rejected' ||
+        env.type === 'run.status' ||
+        env.type === 'run.handoff' ||
+        env.type === 'session.orchestrator_switched'
+      ) {
+        void refreshProjectData().catch(() => {})
+      }
+    },
+    onOpen: () => {
+      // Events may have been missed while disconnected: catch up once.
+      if (wasDown) {
+        wasDown = false
+        void refreshAll().catch(() => {})
+      }
+    },
+    onError: () => {
+      wasDown = true
+    },
   })
 }
 
@@ -113,6 +192,7 @@ async function selectProject(project: Project) {
   activeSession.value = null
   runs.value = []
   liveEvents.value = []
+  workspaces.value = []
   await refreshProjectData()
   if (sessions.value.length > 0) {
     await selectSession(sessions.value[0])
@@ -166,6 +246,7 @@ async function switchOrchestrator(agent: string) {
 }
 
 async function bootstrap() {
+  bootstrapError.value = ''
   try {
     const [bs, projs] = await Promise.all([api.bootstrap(), api.listProjects(), refreshFleet()])
     defaultProjectDir.value = bs.default_project_dir
@@ -183,22 +264,68 @@ async function bootstrap() {
     } else if (defaultProjectDir.value) {
       await createSession({ projectDir: defaultProjectDir.value, orchestrator: defaultOrchestrator.value })
     }
+    bootstrapped.value = true
   } catch (err) {
-    notify((err as Error).message, 'error')
+    bootstrapError.value = (err as Error).message
   }
 }
 
+async function retryConnection() {
+  if (retrying.value) return
+  retrying.value = true
+  try {
+    if (!bootstrapped.value) {
+      await bootstrap()
+    } else {
+      await refreshAll()
+      // Reopen the event stream straight away rather than waiting for its backoff.
+      if (connection.streamDown && activeSession.value) attachSSE(activeSession.value.id)
+    }
+  } catch {
+    // The banner reflects the failure via the shared connection state.
+  } finally {
+    retrying.value = false
+  }
+}
+
+// Poll only while the page is visible; refresh once on becoming visible again.
+function startPolling() {
+  if (pollTimer !== null) return
+  pollTimer = window.setInterval(() => {
+    if (document.hidden || !bootstrapped.value) return
+    void refreshAll().catch(() => {})
+  }, POLL_MS)
+}
+
+function stopPolling() {
+  if (pollTimer !== null) window.clearInterval(pollTimer)
+  pollTimer = null
+}
+
+function onVisibilityChange() {
+  if (document.hidden) {
+    stopPolling()
+    return
+  }
+  if (bootstrapped.value) void refreshAll().catch(() => {})
+  startPolling()
+}
+
+// Data for the newly shown tab may be stale because polling skips hidden tabs.
+watch(activeTab, () => {
+  void refreshProjectData().catch((err) => notify((err as Error).message, 'error'))
+})
+
 onMounted(() => {
   void bootstrap()
-  pollTimer = window.setInterval(() => {
-    void refreshFleet()
-    void refreshProjectData()
-  }, 20_000)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  if (!document.hidden) startPolling()
 })
 
 onBeforeUnmount(() => {
   if (stopSSE) stopSSE()
-  if (pollTimer) window.clearInterval(pollTimer)
+  stopPolling()
+  document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
 
@@ -214,11 +341,30 @@ onBeforeUnmount(() => {
       </div>
       <QuotaPillBar
         :quotas="quotas"
-        @refresh="refreshFleet"
+        @refresh="safeRefreshFleet"
         @open-quotas="activeTab = 'quotas'"
         @notify="notify"
       />
     </header>
+
+    <div
+      v-if="connectionBanner"
+      class="conn-banner"
+      :class="connectionBanner.kind"
+      role="alert"
+    >
+      <div v-if="connectionBanner.kind === 'auth'" class="conn-text">
+        <strong>Not authorised.</strong>
+        Open the Web UI with <code>mousagetes web</code>, or append
+        <code>?token=&lt;token&gt;</code> from <code>&lt;state dir&gt;/daemon.token</code> to the URL.
+      </div>
+      <div v-else class="conn-text">
+        <strong>Disconnected.</strong> {{ connectionBanner.text }}
+      </div>
+      <button type="button" class="conn-retry" :disabled="retrying" @click="retryConnection">
+        {{ retrying ? 'Retrying…' : 'Retry' }}
+      </button>
+    </div>
 
     <div class="layout">
       <aside class="sidebar">
@@ -255,15 +401,30 @@ onBeforeUnmount(() => {
         </nav>
 
         <div class="sidebar-section" v-if="activeSession">
-          <div class="section-label">Primary Orchestrator</div>
+          <div class="section-row">
+            <label class="section-label" for="orch-select">Primary Orchestrator</label>
+            <span
+              class="health-dot"
+              :class="orchestratorHealth.level"
+              role="img"
+              :aria-label="orchestratorHealth.text"
+              :title="orchestratorHealth.text"
+            />
+          </div>
           <select
+            id="orch-select"
             :value="activeSession.orchestrator_agent"
+            :aria-describedby="orchestratorHealth.level !== 'green' ? 'orch-health' : undefined"
             @change="switchOrchestrator(($event.target as HTMLSelectElement).value)"
           >
             <option v-for="a in agents" :key="a.agent_id" :value="a.agent_id">
-              {{ a.agent_id }}{{ a.installed ? '' : ' (missing)' }}
+              {{ a.agent_id }}{{ a.installed ? (a.error ? ' (unhealthy)' : '') : ' (missing)' }}
             </option>
           </select>
+          <div v-if="orchestratorHealth.level !== 'green'" id="orch-health" class="health-warn" :class="orchestratorHealth.level">
+            {{ orchestratorHealth.text }}
+            <button type="button" class="link-btn" @click="activeTab = 'quotas'">Fleet health</button>
+          </div>
         </div>
 
         <div class="sidebar-section">
@@ -291,8 +452,10 @@ onBeforeUnmount(() => {
       </aside>
 
       <main class="content">
-        <div v-if="toast" class="toast" :class="toast.kind">
-          {{ toast.text }}
+        <div class="toast-region" role="status" aria-live="polite" aria-atomic="true">
+          <div v-if="toast" class="toast" :class="toast.kind">
+            {{ toast.text }}
+          </div>
         </div>
 
         <ConsoleView
@@ -301,7 +464,7 @@ onBeforeUnmount(() => {
           :runs="runs"
           :live-events="liveEvents"
           :agents="agents"
-          @refresh="refreshProjectData"
+          @refresh="safeRefreshProjectData"
           @notify="notify"
         />
 
@@ -312,7 +475,8 @@ onBeforeUnmount(() => {
           :workspaces="workspaces"
           :merges="merges"
           :agents="agents"
-          @refresh="refreshProjectData"
+          :live-events="liveEvents"
+          @refresh="safeRefreshProjectData"
           @notify="notify"
         />
 
@@ -320,7 +484,7 @@ onBeforeUnmount(() => {
           v-else-if="activeTab === 'memory'"
           :project="activeProject"
           :entries="memory"
-          @refresh="refreshProjectData"
+          @refresh="safeRefreshProjectData"
           @notify="notify"
         />
 
@@ -329,7 +493,7 @@ onBeforeUnmount(() => {
           :quotas="quotas"
           :agents="agents"
           :models="models"
-          @refresh="refreshFleet"
+          @refresh="safeRefreshFleet"
           @notify="notify"
         />
       </main>
@@ -343,6 +507,8 @@ onBeforeUnmount(() => {
       @added="onProjectAdded"
       @notify="notify"
     />
+
+    <ConfirmDialog v-if="confirmState.open && confirmState.options" />
   </div>
 </template>
 
@@ -386,7 +552,7 @@ onBeforeUnmount(() => {
 }
 .layout {
   display: grid;
-  grid-template-columns: 230px 1fr;
+  grid-template-columns: 230px minmax(0, 1fr);
   flex: 1;
   min-height: 0;
 }
@@ -469,6 +635,72 @@ onBeforeUnmount(() => {
   flex-direction: column;
   min-height: 0;
 }
+.conn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  background: #231116;
+  color: var(--red);
+  font-size: 13px;
+}
+.conn-banner.offline {
+  border-bottom-color: rgba(251, 191, 36, 0.45);
+  background: #221c0e;
+  color: var(--amber);
+}
+.conn-text {
+  min-width: 0;
+  word-break: break-word;
+}
+.conn-text code {
+  font-family: var(--font-mono);
+  background: rgba(0, 0, 0, 0.3);
+  padding: 0 4px;
+  border-radius: 4px;
+}
+.conn-retry {
+  flex-shrink: 0;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+.health-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--green);
+  box-shadow: 0 0 0 2px var(--green-bg);
+}
+.health-dot.amber {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--amber-bg);
+}
+.health-dot.red {
+  background: var(--red);
+  box-shadow: 0 0 0 2px var(--red-bg);
+}
+.health-warn {
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.health-warn.amber {
+  color: var(--amber);
+}
+.health-warn.red {
+  color: var(--red);
+}
+.link-btn {
+  border: none;
+  background: transparent;
+  padding: 0 0 0 4px;
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: 12px;
+}
 .toast {
   position: fixed;
   bottom: 20px;
@@ -484,5 +716,39 @@ onBeforeUnmount(() => {
   border-color: var(--red);
   color: var(--red);
   background: #231116;
+}
+
+@media (max-width: 900px) {
+  .shell {
+    height: auto;
+    min-height: 100vh;
+  }
+  .layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .sidebar {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow-y: visible;
+  }
+  .nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .nav button {
+    flex: 1 1 140px;
+  }
+  .session-list {
+    max-height: 160px;
+  }
+  .content {
+    overflow-y: visible;
+    padding: 12px;
+  }
+  .toast {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+  }
 }
 </style>

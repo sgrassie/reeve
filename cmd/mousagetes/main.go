@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +32,11 @@ import (
 )
 
 func main() {
+	level := slog.LevelInfo
+	if os.Getenv("MOUSAGETES_LOG") == "debug" {
+		level = slog.LevelDebug
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "mousagetes: %v\n", err)
 		os.Exit(1)
@@ -130,7 +136,11 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		return err
 	}
 
-	cl := client.New(*daemonURL)
+	token, err := cfg.Daemon.LoadOrCreateAPIToken()
+	if err != nil {
+		return err
+	}
+	cl := client.New(*daemonURL).WithToken(token)
 	var stopEmbedded func()
 
 	// Probe whether mousagetesd is already running; if not, start an embedded daemon for this TUI.
@@ -161,14 +171,15 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		coord.SetMCPBaseURL("http://" + addr + "/mcp")
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
+		coord.StartRetentionLoop(probeLoopCtx)
 		httpSrv := &http.Server{
-			Handler:           api.NewServer(coord).WithDefaultProjectDir(cwd),
+			Handler:           newAPIHandler(cfg, coord, cwd, token),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {
 			_ = httpSrv.Serve(ln)
 		}()
-		cl = client.New("http://" + addr)
+		cl = client.New("http://" + addr).WithToken(token)
 		stopEmbedded = func() {
 			probeLoopCancel()
 			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -186,7 +197,24 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	return tui.Run(cl, proj, sess)
 }
 
+func newAPIHandler(cfg *config.Config, coord *coordinator.Coordinator, cwd, token string) http.Handler {
+	return api.NewServer(coord).
+		WithDefaultProjectDir(cwd).
+		WithAuthToken(token).
+		WithDevCORS(cfg.Daemon.DevCORS)
+}
+
 func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) error {
+	token, err := cfg.Daemon.LoadOrCreateAPIToken()
+	if err != nil {
+		return err
+	}
+	if !cfg.Daemon.ListenIsLoopback() {
+		slog.Warn("daemon is listening on a non-loopback address; the API is reachable from the network (token-protected, plain HTTP)", "listen", cfg.Daemon.Listen)
+	}
+	if cfg.Daemon.DevCORS {
+		slog.Warn("daemon.dev_cors is enabled; cross-origin requests from localhost origins are allowed")
+	}
 	ln, err := net.Listen("tcp", cfg.Daemon.Listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Daemon.Listen, err)
@@ -194,7 +222,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 	coord.SetMCPBaseURL("http://" + ln.Addr().String() + "/mcp")
 
 	httpSrv := &http.Server{
-		Handler:           api.NewServer(coord).WithDefaultProjectDir(cwd),
+		Handler:           logRequests(newAPIHandler(cfg, coord, cwd, token)),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -202,10 +230,12 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 	defer stop()
 
 	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
+	coord.StartRetentionLoop(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Printf("mousagetesd listening on http://%s (Web UI at /, MCP at /mcp/<token>)\n", ln.Addr().String())
+		slog.Info("mousagetesd listening", "url", "http://"+ln.Addr().String(), "token_file", cfg.Daemon.TokenPath())
+		fmt.Printf("Web UI: http://%s/?token=%s\n", ln.Addr().String(), token)
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -229,15 +259,20 @@ func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args
 		return err
 	}
 
+	token, err := cfg.Daemon.LoadOrCreateAPIToken()
+	if err != nil {
+		return err
+	}
 	baseURL := "http://" + cfg.Daemon.Listen
+	loginURL := baseURL + "/?token=" + token
 	probeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
-	_, err := client.New(baseURL).Health(probeCtx)
+	_, err = client.New(baseURL).WithToken(token).Health(probeCtx)
 	cancel()
 
 	if err == nil {
 		fmt.Printf("Mousagetes Web UI is already running at %s\n", baseURL)
 		if !*noOpen {
-			openBrowser(baseURL)
+			openBrowser(loginURL)
 		}
 		return nil
 	}
@@ -245,7 +280,7 @@ func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args
 	if !*noOpen {
 		go func() {
 			time.Sleep(350 * time.Millisecond)
-			openBrowser(baseURL)
+			openBrowser(loginURL)
 		}()
 	}
 	return runDaemon(cfg, coord, cwd)
@@ -463,4 +498,41 @@ Usage:
   mousagetes quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   mousagetes memory [list|search|put|promote]    Manage shared project memory
   mousagetes worktree [list|diff|approve-merge]  Inspect and merge agent git worktrees`)
+}
+
+// statusRecorder captures the response status for request logging.
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (r *statusRecorder) WriteHeader(code int) {
+	r.status = code
+	r.ResponseWriter.WriteHeader(code)
+}
+
+// Flush keeps SSE streaming working through the logging wrapper.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// logRequests logs each API request at debug level and failures at warn level.
+// MCP paths are logged without the run token.
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/mcp/") {
+			p = "/mcp/<token>"
+		}
+		level := slog.LevelDebug
+		if rec.status >= 400 {
+			level = slog.LevelWarn
+		}
+		slog.Log(r.Context(), level, "http request", "method", r.Method, "path", p, "status", rec.status, "duration", time.Since(start))
+	})
 }

@@ -65,3 +65,14 @@ func TestClaudeAndCodexAndAgyJSONLParsers(t *testing.T) {
 		t.Fatalf("unexpected agy parse result: %+v", agRes)
 	}
 }
+
+func TestSplitMCPURLKeepsTokenOutOfURL(t *testing.T) {
+	base, tok := splitMCPURL("http://127.0.0.1:7420/mcp/tok_abc")
+	if base != "http://127.0.0.1:7420/mcp/" || tok != "tok_abc" {
+		t.Fatalf("unexpected split: %q %q", base, tok)
+	}
+	base, tok = splitMCPURL("http://127.0.0.1:7420/other")
+	if base != "http://127.0.0.1:7420/other" || tok != "" {
+		t.Fatalf("unexpected split for non-mcp URL: %q %q", base, tok)
+	}
+}

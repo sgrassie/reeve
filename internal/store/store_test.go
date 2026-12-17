@@ -158,3 +158,36 @@ func TestStoreQuotaUsageAndSnapshots(t *testing.T) {
 		t.Fatalf("unexpected snapshot: %+v", snaps["5h"])
 	}
 }
+
+func TestPruneBeforeKeepsLatestQuotaSnapshot(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO quota_pools (id, display_name, provider, plan_type) VALUES ('p', 'P', 'x', 'sub_5h_7d')`); err != nil {
+		t.Fatal(err)
+	}
+	old := formatTime(time.Now().Add(-60 * 24 * time.Hour))
+	for i := 0; i < 3; i++ {
+		if _, err := st.db.ExecContext(ctx, `INSERT INTO quota_snapshots (pool_id, window_kind, source, observed_at) VALUES ('p', '5h', 'manual', ?)`, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO usage_events (pool_id, agent_id, created_at) VALUES ('p', 'a', ?)`, old); err != nil {
+		t.Fatal(err)
+	}
+	stats, err := st.PruneBefore(ctx, time.Now().Add(-30*24*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stats.QuotaSnapshots != 2 || stats.UsageEvents != 1 {
+		t.Fatalf("unexpected prune stats %+v", stats)
+	}
+	var n int
+	_ = st.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM quota_snapshots`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("expected latest snapshot kept, have %d", n)
+	}
+}

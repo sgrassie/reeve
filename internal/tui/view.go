@@ -17,27 +17,21 @@ func (m Model) View() string {
 	}
 
 	topBar := m.renderTopBar()
-
-	drawerW := 0
-	if m.showDrawer && m.width >= 90 {
-		drawerW = max(36, m.width/3)
-	}
-	mainW := max(30, m.width-drawerW-2)
-	bodyH := max(8, m.height-9)
+	l := m.layout()
 
 	mainBox := paneStyle
 	if m.focus == focusPrompt && m.modal == modalNone {
 		mainBox = paneFocusedStyle
 	}
-	mainPane := mainBox.Width(mainW).Height(bodyH + 2).Render(m.viewport.View())
+	mainPane := mainBox.Width(l.mainPaneW).Height(l.bodyH).MaxHeight(l.bodyH + 2).Render(m.viewport.View())
 
 	body := mainPane
-	if drawerW > 0 {
+	if l.drawerW > 0 {
 		dBox := paneStyle
 		if m.focus == focusDrawer && m.modal == modalNone {
 			dBox = paneFocusedStyle
 		}
-		drawerPane := dBox.Width(drawerW - 2).Height(bodyH + 2).MaxHeight(bodyH + 4).Render(m.renderDrawer(drawerW-6, bodyH))
+		drawerPane := dBox.Width(l.drawerW - 2).Height(l.bodyH).MaxHeight(l.bodyH + 2).Render(m.renderDrawer(l.drawerW-4, l.bodyH))
 		body = lipgloss.JoinHorizontal(lipgloss.Top, mainPane, drawerPane)
 	}
 
@@ -46,7 +40,7 @@ func (m Model) View() string {
 		promptBox = paneFocusedStyle
 	}
 	promptPrefix := "> "
-	if m.busy {
+	if m.spinning() {
 		promptPrefix = m.spinner.View() + " "
 	}
 	promptBar := promptBox.Width(m.width - 2).Render(promptPrefix + m.promptInput.View())
@@ -157,6 +151,9 @@ func (m *Model) rebuildViewport() {
 	m.viewport.SetContent(strings.TrimRight(b.String(), "\n"))
 }
 
+// drawerItem is one selectable block of drawer lines.
+type drawerItem []string
+
 func (m Model) renderDrawer(width, height int) string {
 	tabs := []struct {
 		t     drawerTab
@@ -174,119 +171,167 @@ func (m Model) renderDrawer(width, height int) string {
 			tabParts = append(tabParts, tabInactiveStyle.Render(tb.label))
 		}
 	}
-	header := strings.Join(tabParts, "  ")
-
-	var body strings.Builder
-	body.WriteString(header + "\n")
-	body.WriteString(mutedStyle.Render(strings.Repeat("─", max(10, width))) + "\n")
-
-	switch m.drawerTab {
-	case tabWorktrees:
-		body.WriteString(m.renderWorktreesTab(width))
-	case tabMemory:
-		body.WriteString(m.renderMemoryTab(width))
-	case tabQuotas:
-		body.WriteString(m.renderQuotasTab(width))
+	header := []string{
+		strings.Join(tabParts, "  "),
+		mutedStyle.Render(strings.Repeat("─", max(10, width))),
 	}
 
-	lines := strings.Split(body.String(), "\n")
+	var items []drawerItem
+	var footer []string
+	sel := m.selected
+	switch m.drawerTab {
+	case tabWorktrees:
+		items, footer = m.worktreeItems(width)
+	case tabMemory:
+		items, footer = m.memoryItems(width)
+	case tabQuotas:
+		items = m.quotaItems(width)
+		sel = m.selected + 1 // item 0 is the agents/models summary
+	}
+
+	lines := append([]string{}, header...)
+	lines = append(lines, windowDrawerItems(items, sel, height-len(header)-len(footer), width)...)
+	lines = append(lines, footer...)
 	if len(lines) > height {
 		lines = lines[:height]
 	}
 	return strings.Join(lines, "\n")
 }
 
-func (m Model) renderWorktreesTab(width int) string {
-	var b strings.Builder
+// windowDrawerItems returns the lines of the items that fit in avail lines,
+// scrolled so the selected item is visible, with "↑ N more" / "↓ N more"
+// indicators when items are hidden.
+func windowDrawerItems(items []drawerItem, sel, avail, width int) []string {
+	if len(items) == 0 || avail <= 0 {
+		return nil
+	}
+	total := 0
+	for _, it := range items {
+		total += len(it)
+	}
+	if total <= avail {
+		var out []string
+		for _, it := range items {
+			out = append(out, it...)
+		}
+		return out
+	}
+
+	sel = min(max(sel, 0), len(items)-1)
+	room := max(1, avail-2) // reserve lines for the scroll indicators
+	start := 0
+	used := 0
+	for i := start; i <= sel; i++ {
+		used += len(items[i])
+	}
+	for used > room && start < sel {
+		used -= len(items[start])
+		start++
+	}
+	end := sel + 1
+	for end < len(items) && used+len(items[end]) <= room {
+		used += len(items[end])
+		end++
+	}
+
+	var out []string
+	if start > 0 {
+		out = append(out, mutedStyle.Render(truncateLine(fmt.Sprintf("  ↑ %d more", start), width)))
+	}
+	for _, it := range items[start:end] {
+		out = append(out, it...)
+	}
+	if hidden := len(items) - end; hidden > 0 {
+		out = append(out, mutedStyle.Render(truncateLine(fmt.Sprintf("  ↓ %d more", hidden), width)))
+	}
+	if len(out) > avail {
+		out = out[:avail]
+	}
+	return out
+}
+
+func (m Model) rowLines(selected bool, text string, width int) string {
+	marker := "  "
+	if selected {
+		marker = "▸ "
+	}
+	line := truncateLine(marker+text, width)
+	if selected {
+		return selectedRowStyle.Render(line)
+	}
+	return line
+}
+
+func (m Model) worktreeItems(width int) ([]drawerItem, []string) {
+	var items []drawerItem
+	focused := m.focus == focusDrawer
 	if len(m.workspaces) == 0 {
-		b.WriteString(mutedStyle.Render("No worktrees yet.") + "\n")
+		items = append(items, drawerItem{mutedStyle.Render("No worktrees yet.")})
 	}
 	for i, ws := range m.workspaces {
-		marker := "  "
-		if m.focus == focusDrawer && m.selected == i {
-			marker = "▸ "
-		}
 		lock := ""
 		if ws.LockRunID != "" {
 			lock = " [locked]"
 		}
-		line := fmt.Sprintf("%s%s (%s)%s", marker, ws.Name, ws.Status, lock)
-		line = truncateLine(line, width)
-		if m.focus == focusDrawer && m.selected == i {
-			b.WriteString(selectedRowStyle.Render(line) + "\n")
-		} else {
-			b.WriteString(line + "\n")
-		}
-		b.WriteString(mutedStyle.Render(truncateLine("   branch: "+ws.Branch, width)) + "\n")
+		items = append(items, drawerItem{
+			m.rowLines(focused && m.selected == i, fmt.Sprintf("%s (%s)%s", ws.Name, ws.Status, lock), width),
+			mutedStyle.Render(truncateLine("   branch: "+ws.Branch, width)),
+		})
 	}
-
-	if len(m.merges) > 0 {
-		b.WriteString("\n" + quotaWarnStyle.Render("Pending Merges") + "\n")
-		for j, pm := range m.merges {
-			idx := len(m.workspaces) + j
-			marker := "  "
-			if m.focus == focusDrawer && m.selected == idx {
-				marker = "▸ "
-			}
-			line := truncateLine(fmt.Sprintf("%s%s (%s)", marker, pm.ID, pm.Strategy), width)
-			if m.focus == focusDrawer && m.selected == idx {
-				b.WriteString(selectedRowStyle.Render(line) + "\n")
-			} else {
-				b.WriteString(line + "\n")
-			}
+	for j, pm := range m.merges {
+		idx := len(m.workspaces) + j
+		it := drawerItem{}
+		if j == 0 {
+			it = append(it, "", quotaWarnStyle.Render("Pending Merges"))
 		}
+		it = append(it, m.rowLines(focused && m.selected == idx, fmt.Sprintf("%s (%s)", pm.ID, pm.Strategy), width))
+		items = append(items, it)
 	}
-
-	b.WriteString("\n" + mutedStyle.Render(truncateLine("Keys: [d]iff [h]andoff [a]pprove [x]reject", width)))
-	return b.String()
+	footer := []string{"", mutedStyle.Render(truncateLine("Keys: [d]iff [h]andoff [a]pprove [x]reject", width))}
+	return items, footer
 }
 
-func (m Model) renderMemoryTab(width int) string {
-	var b strings.Builder
+func (m Model) memoryItems(width int) ([]drawerItem, []string) {
 	if len(m.memory) == 0 {
-		b.WriteString(mutedStyle.Render("No project memory entries yet.\nUse /memory put <key> <kind> <text>") + "\n")
-		return b.String()
+		return []drawerItem{{
+			mutedStyle.Render("No project memory entries yet."),
+			mutedStyle.Render(truncateLine("Use /memory put <key> <kind> <text>", width)),
+		}}, nil
 	}
+	var items []drawerItem
+	focused := m.focus == focusDrawer
 	for i, e := range m.memory {
-		marker := "  "
-		if m.focus == focusDrawer && m.selected == i {
-			marker = "▸ "
-		}
 		statusTag := "canon"
 		if e.Status == store.MemoryStatusDraft {
 			statusTag = "DRAFT"
 		}
-		head := truncateLine(fmt.Sprintf("%s[%s/%s] %s", marker, statusTag, e.Kind, e.TopicKey), width)
-		if m.focus == focusDrawer && m.selected == i {
-			b.WriteString(selectedRowStyle.Render(head) + "\n")
-		} else {
-			b.WriteString(head + "\n")
-		}
-		b.WriteString(mutedStyle.Render(truncateLine("   "+e.AuthorAgent+": "+e.Content, width)) + "\n")
+		items = append(items, drawerItem{
+			m.rowLines(focused && m.selected == i, fmt.Sprintf("[%s/%s] %s", statusTag, e.Kind, e.TopicKey), width),
+			mutedStyle.Render(truncateLine("   "+e.AuthorAgent+": "+e.Content, width)),
+		})
 	}
-	b.WriteString("\n" + mutedStyle.Render("Keys: [p]romote draft  [x] archive"))
-	return b.String()
+	return items, []string{"", mutedStyle.Render(truncateLine("Keys: [p]romote draft  [x] archive", width))}
 }
 
-func (m Model) renderQuotasTab(width int) string {
-	var b strings.Builder
-	b.WriteString(orchStyle.Render("CLI Agents") + "\n")
+func (m Model) quotaItems(width int) []drawerItem {
+	summary := drawerItem{orchStyle.Render("CLI Agents")}
 	for _, a := range m.agents {
 		state := okStyle.Render("ok")
 		if !a.Installed {
 			state = errStyle.Render("missing")
 		}
-		b.WriteString(fmt.Sprintf("  %-10s %s (%s)\n", a.AgentID, state, a.Pool))
+		summary = append(summary, fmt.Sprintf("  %-10s %s (%s)", a.AgentID, state, a.Pool))
 	}
 	if len(m.models) > 0 {
-		b.WriteString("\n" + orchStyle.Render("Delegatable Models") + "\n")
+		summary = append(summary, "", orchStyle.Render("Delegatable Models"))
 		for _, md := range m.models {
-			b.WriteString(truncateLine(fmt.Sprintf("  %s -> %s (%s)", md.Alias, md.Model, md.Kind), width) + "\n")
+			summary = append(summary, truncateLine(fmt.Sprintf("  %s -> %s (%s)", md.Alias, md.Model, md.Kind), width))
 		}
 	}
-	b.WriteString("\n" + orchStyle.Render("Quota Pools") + "\n")
+	summary = append(summary, "", orchStyle.Render("Quota Pools"))
+	items := []drawerItem{summary}
 	for _, ps := range m.quotas {
-		b.WriteString(truncateLine(fmt.Sprintf("  %s [%s]", ps.Pool.DisplayName, ps.Pool.PlanType), width) + "\n")
+		it := drawerItem{truncateLine(fmt.Sprintf("  %s [%s]", ps.Pool.DisplayName, ps.Pool.PlanType), width)}
 		for _, wk := range []string{"5h", "7d", "shared", "local", "24h"} {
 			ws, ok := ps.Windows[wk]
 			if !ok {
@@ -297,10 +342,11 @@ func (m Model) renderQuotasTab(width int) string {
 				resetStr = formatShortDuration(time.Duration(*ws.ResetsInSec) * time.Second)
 			}
 			line := fmt.Sprintf("    %s: %s tok  ↻%s (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), resetStr, ws.Source)
-			b.WriteString(mutedStyle.Render(truncateLine(line, width)) + "\n")
+			it = append(it, mutedStyle.Render(truncateLine(line, width)))
 		}
+		items = append(items, it)
 	}
-	return b.String()
+	return items
 }
 
 func (m Model) renderModalOverlay(_ string) string {
@@ -350,15 +396,34 @@ func (m Model) renderModalOverlay(_ string) string {
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
 }
 
+// renderFooter renders two lines: a status line (confirmation prompt, quit
+// guard, pending operations, error or notice) and the keybinding hints, which
+// stay visible regardless of status.
 func (m Model) renderFooter() string {
+	w := max(10, m.width-2)
+	var status string
+	switch {
+	case m.confirm != nil:
+		status = quotaWarnStyle.Render(truncateLine(m.confirm.prompt+" Press y to confirm, any other key cancels.", w))
+	case m.quitArmed:
+		status = quotaWarnStyle.Render(truncateLine(m.statusMsg, w))
+	case m.pendingOps > 0:
+		label := m.pendingLabel
+		if m.pendingOps > 1 {
+			label = fmt.Sprintf("%s (+%d more)", label, m.pendingOps-1)
+		}
+		status = footerStyle.Render(truncateLine(m.spinner.View()+" Working: "+label, w))
+	case m.lastErr != "":
+		status = errStyle.Padding(0, 1).Render(truncateLine("Err: "+m.lastErr, w))
+	case m.statusMsg != "":
+		status = footerStyle.Render(truncateLine(m.statusMsg, w))
+	}
+
 	hints := "Ctrl+O switch orch │ Ctrl+B drawer │ Tab focus │ PgUp/PgDn scroll │ Ctrl+Q quit"
-	if m.lastErr != "" {
-		return errStyle.Render("Err: " + truncateLine(m.lastErr, m.width-6))
+	if m.busy {
+		hints = "Esc/Ctrl+X cancel run │ " + hints
 	}
-	if m.statusMsg != "" {
-		return footerStyle.Render(truncateLine(m.statusMsg+"  │  "+hints, m.width-2))
-	}
-	return footerStyle.Render(truncateLine(hints, m.width-2))
+	return status + "\n" + footerStyle.Render(truncateLine(hints, w))
 }
 
 func formatCompactTokens(n int64) string {
@@ -387,21 +452,41 @@ func formatShortDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm", max(1, int(d/time.Minute)))
 }
 
-func truncateLine(s string, maxLen int) string {
+// truncateLine flattens newlines and truncates s to at most maxWidth display
+// cells, appending "…" when shortened. It is rune and wide-character safe.
+func truncateLine(s string, maxWidth int) string {
 	s = strings.ReplaceAll(s, "\n", " ")
-	if maxLen <= 3 || len(s) <= maxLen {
+	if maxWidth <= 3 || lipgloss.Width(s) <= maxWidth {
 		return s
 	}
-	return s[:maxLen-1] + "…"
+	head, _ := splitAtWidth(s, maxWidth-1)
+	return head + "…"
 }
 
+// splitAtWidth splits s at the last rune boundary that keeps the head within
+// width display cells. The head always contains at least one rune when s is
+// non-empty, so callers make progress.
+func splitAtWidth(s string, width int) (string, string) {
+	used := 0
+	for i, r := range s {
+		rw := lipgloss.Width(string(r))
+		if used+rw > width && i > 0 {
+			return s[:i], s[i:]
+		}
+		used += rw
+	}
+	return s, ""
+}
+
+// wrapText word-wraps s to width display cells, hard-breaking words that are
+// longer than a full line.
 func wrapText(s string, width int) string {
 	if width <= 10 {
 		return s
 	}
 	var out []string
 	for _, para := range strings.Split(s, "\n") {
-		if len(para) <= width {
+		if lipgloss.Width(para) <= width {
 			out = append(out, para)
 			continue
 		}
@@ -410,14 +495,24 @@ func wrapText(s string, width int) string {
 			out = append(out, "")
 			continue
 		}
-		line := words[0]
-		for _, w := range words[1:] {
-			if len(line)+1+len(w) > width {
-				out = append(out, line)
-				line = w
-			} else {
+		line, lineW := "", 0
+		for _, w := range words {
+			ww := lipgloss.Width(w)
+			if lineW > 0 && lineW+1+ww <= width {
 				line += " " + w
+				lineW += 1 + ww
+				continue
 			}
+			if lineW > 0 {
+				out = append(out, line)
+			}
+			for ww > width {
+				var head string
+				head, w = splitAtWidth(w, width)
+				out = append(out, head)
+				ww = lipgloss.Width(w)
+			}
+			line, lineW = w, ww
 		}
 		out = append(out, line)
 	}

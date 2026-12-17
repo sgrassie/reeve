@@ -64,6 +64,15 @@ func (m Model) sendPromptCmd(prompt string) tea.Cmd {
 	}
 }
 
+func (m Model) cancelRunCmd(runID string) tea.Cmd {
+	return func() tea.Msg {
+		if err := m.cl.CancelRun(m.ctx, runID); err != nil {
+			return actionResultMsg{err: fmt.Errorf("cancel run %s: %w", runID, err)}
+		}
+		return actionResultMsg{notice: fmt.Sprintf("Cancellation requested for run %s", runID)}
+	}
+}
+
 func (m Model) switchOrchestratorCmd(agent, model string) tea.Cmd {
 	return func() tea.Msg {
 		sess, err := m.cl.SwitchOrchestrator(m.ctx, m.session.ID, agent, model)
@@ -180,7 +189,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		if len(fields) >= 3 {
 			model = fields[2]
 		}
-		return m, m.switchOrchestratorCmd(fields[1], model)
+		return m.withOp("switch orchestrator to "+fields[1], m.switchOrchestratorCmd(fields[1], model))
 
 	case "/handoff":
 		if len(fields) < 4 {
@@ -191,7 +200,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		instr := strings.Join(fields[3:], " ")
 		for _, ws := range m.workspaces {
 			if ws.Name == wsName {
-				return m, m.handoffCmd(ws, toAgent, instr)
+				return m.withOp("hand off "+ws.Name+" to "+toAgent, m.handoffCmd(ws, toAgent, instr))
 			}
 		}
 		m.appendTranscript(transcriptItem{Role: "error", Text: fmt.Sprintf("Workspace %q not found", wsName), Created: time.Now()})
@@ -204,7 +213,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		}
 		for _, ws := range m.workspaces {
 			if ws.Name == fields[1] {
-				return m, m.workspaceDiffCmd(ws)
+				return m.withOp("diff "+ws.Name, m.workspaceDiffCmd(ws))
 			}
 		}
 		m.appendTranscript(transcriptItem{Role: "error", Text: fmt.Sprintf("Workspace %q not found", fields[1]), Created: time.Now()})
@@ -214,37 +223,37 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		if len(fields) >= 5 && fields[1] == "put" {
 			key, kind := fields[2], fields[3]
 			content := strings.Join(fields[4:], " ")
-			return m, func() tea.Msg {
+			return m.withOp("save memory "+key, func() tea.Msg {
 				e, err := m.cl.PutMemory(m.ctx, m.project.ID, key, kind, content, nil)
 				if err != nil {
 					return actionResultMsg{err: err}
 				}
 				return actionResultMsg{notice: fmt.Sprintf("Saved canonical memory %s (%s)", e.ID, e.TopicKey), refresh: true}
-			}
+			})
 		}
 		if len(fields) >= 3 && fields[1] == "promote" {
 			st := store.MemoryStatusCanonical
 			if len(fields) >= 4 {
 				st = fields[3]
 			}
-			return m, m.promoteMemoryCmd(fields[2], st)
+			return m.withOp("set memory "+fields[2]+" to "+st, m.promoteMemoryCmd(fields[2], st))
 		}
 		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /memory put <key> <kind> <text> | /memory promote <id> [canonical|archived]", Created: time.Now()})
 		return m, nil
 
 	case "/merge":
 		if len(fields) == 3 && fields[1] == "approve" {
-			return m, m.approveMergeCmd(fields[2])
+			return m.withOp("approve merge "+fields[2], m.approveMergeCmd(fields[2]))
 		}
 		if len(fields) == 3 && fields[1] == "reject" {
-			return m, m.rejectMergeCmd(fields[2])
+			return m.withOp("reject merge "+fields[2], m.rejectMergeCmd(fields[2]))
 		}
 		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /merge approve <id> | /merge reject <id>", Created: time.Now()})
 		return m, nil
 
 	case "/quota":
 		if len(fields) >= 2 && fields[1] == "probe" {
-			return m, func() tea.Msg {
+			return m.withOp("probe quotas", func() tea.Msg {
 				results, err := m.cl.ProbeQuotas(m.ctx)
 				if err != nil {
 					return actionResultMsg{err: err}
@@ -256,7 +265,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 					}
 				}
 				return actionResultMsg{notice: fmt.Sprintf("Probed quotas (%d pools updated)", updated), refresh: true}
-			}
+			})
 		}
 		if len(fields) >= 4 && fields[1] == "calibrate" {
 			poolID, resetsIn := fields[2], fields[3]
@@ -264,12 +273,12 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			if len(fields) >= 5 {
 				win = fields[4]
 			}
-			return m, func() tea.Msg {
+			return m.withOp("calibrate "+poolID, func() tea.Msg {
 				if err := m.cl.CalibrateQuota(m.ctx, poolID, win, resetsIn); err != nil {
 					return actionResultMsg{err: err}
 				}
 				return actionResultMsg{notice: fmt.Sprintf("Calibrated %s (%s) reset in %s", poolID, win, resetsIn), refresh: true}
-			}
+			})
 		}
 		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /quota probe | /quota calibrate <pool> <duration> [5h|7d]", Created: time.Now()})
 		return m, nil
@@ -283,7 +292,9 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 // Run launches the full-screen Bubble Tea TUI program.
 func Run(cl *client.Client, proj *store.Project, sess *store.Session) error {
 	m := NewModel(cl, proj, sess)
-	p := tea.NewProgram(m, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	// Mouse reporting is deliberately left off so the terminal's native text
+	// selection and copy keep working.
+	p := tea.NewProgram(m, tea.WithAltScreen())
 	_, err := p.Run()
 	return err
 }

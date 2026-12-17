@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatResetCountdown, formatTokens } from '../api'
+import { severityColour, worstSeverity } from '../severity'
 import type { PoolStatus, WindowStatus } from '../types'
 
 defineProps<{
@@ -37,13 +38,11 @@ function formatTinyTokens(n: number): string {
 }
 
 function pillClass(ps: PoolStatus): string {
-  const w5 = ps.windows['5h']
-  const w7 = ps.windows['7d']
-  const wl = ps.windows['local']
-  const pct = Math.max(w5?.utilization_pct ?? -1, w7?.utilization_pct ?? -1, wl?.utilization_pct ?? -1)
-  if (pct >= 85) return 'red'
-  if (pct >= 60) return 'amber'
-  return 'green'
+  return worstSeverity(
+    ps.windows['5h']?.utilization_pct,
+    ps.windows['7d']?.utilization_pct,
+    ps.windows['local']?.utilization_pct,
+  )
 }
 
 function pillSummary(ps: PoolStatus): string {
@@ -102,13 +101,6 @@ function windowTitle(kind: string): string {
     default:
       return `${kind} Window`
   }
-}
-
-function barColor(pct?: number): string {
-  if (pct === undefined) return 'var(--primary)'
-  if (pct >= 85) return 'var(--red)'
-  if (pct >= 60) return 'var(--amber)'
-  return 'var(--green)'
 }
 
 function formatResetClock(iso?: string): string {
@@ -219,7 +211,7 @@ onBeforeUnmount(() => {
             <div v-if="w.utilization_pct !== undefined" class="progress-track">
               <div
                 class="progress-fill"
-                :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: barColor(w.utilization_pct) }"
+                :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
               />
             </div>
 
@@ -326,6 +318,7 @@ onBeforeUnmount(() => {
   top: calc(100% + 8px);
   right: 0;
   width: 310px;
+  max-width: calc(100vw - 24px);
   z-index: 60;
   background: var(--bg-elev);
   border: 1px solid var(--border-strong);
@@ -396,6 +389,18 @@ onBeforeUnmount(() => {
 .pop-btn {
   padding: 4px 10px;
   font-size: 12px;
+}
+@media (max-width: 700px) {
+  .popover {
+    position: fixed;
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    max-height: calc(100vh - 72px);
+    overflow-y: auto;
+  }
 }
 .pop-btn.link {
   color: var(--primary);

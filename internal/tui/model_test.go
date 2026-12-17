@@ -10,8 +10,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
+	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 	"github.com/stuart/mousagetes/internal/adapter"
 	"github.com/stuart/mousagetes/internal/api"
 	"github.com/stuart/mousagetes/internal/client"
@@ -87,6 +90,252 @@ func setupTestTUI(t *testing.T) (Model, *store.Store) {
 	return updated.(Model), st
 }
 
+// runCmd executes cmd (flattening batches, skipping spinner ticks) and feeds
+// each resulting message back into the model. Follow-up commands are ignored.
+func runCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	switch msg := cmd().(type) {
+	case tea.BatchMsg:
+		for _, c := range msg {
+			m = runCmd(t, m, c)
+		}
+	case spinner.TickMsg, nil:
+	default:
+		u, _ := m.Update(msg)
+		m = u.(Model)
+	}
+	return m
+}
+
+func key(t *testing.T, m Model, k tea.KeyMsg) (Model, tea.Cmd) {
+	t.Helper()
+	u, cmd := m.Update(k)
+	return u.(Model), cmd
+}
+
+func runeKey(r rune) tea.KeyMsg { return tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}} }
+
+func TestTUIDestructiveDrawerActionsNeedConfirmation(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	m.merges = []*store.PendingMerge{{ID: "pm_missing", Strategy: "squash"}}
+	m, _ = key(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.focus != focusDrawer {
+		t.Fatalf("expected drawer focus")
+	}
+
+	// First press only arms the confirmation.
+	m, cmd := key(t, m, runeKey('x'))
+	if cmd != nil || m.confirm == nil {
+		t.Fatalf("expected pending confirmation and no command, confirm=%v cmd=%v", m.confirm, cmd != nil)
+	}
+	if !strings.Contains(m.View(), "Reject merge pm_missing?") {
+		t.Fatalf("expected confirmation prompt in footer:\n%s", m.View())
+	}
+
+	// Any other key cancels.
+	m, cmd = key(t, m, runeKey('n'))
+	if cmd != nil || m.confirm != nil || m.statusMsg != "Cancelled." {
+		t.Fatalf("expected cancellation, confirm=%v status=%q", m.confirm, m.statusMsg)
+	}
+
+	// Approve also needs confirming; y executes it as a tracked operation.
+	m, _ = key(t, m, runeKey('a'))
+	if m.confirm == nil || !strings.Contains(m.confirm.prompt, "Approve merge pm_missing") {
+		t.Fatalf("expected approve confirmation, got %+v", m.confirm)
+	}
+	m, cmd = key(t, m, runeKey('y'))
+	if cmd == nil || m.pendingOps != 1 || m.confirm != nil {
+		t.Fatalf("expected confirmed op in flight, pendingOps=%d", m.pendingOps)
+	}
+	if !strings.Contains(m.View(), "Working: approve merge pm_missing") {
+		t.Fatalf("expected pending-op indicator:\n%s", m.View())
+	}
+	// The merge does not exist, so the daemon errors; the counter must still drain.
+	m = runCmd(t, m, cmd)
+	if m.pendingOps != 0 || m.lastErr == "" {
+		t.Fatalf("expected op drained with error, pendingOps=%d err=%q", m.pendingOps, m.lastErr)
+	}
+
+	// Memory archive is guarded too.
+	m.memory = []*store.MemoryEntry{{ID: "mem_1", TopicKey: "arch/x", Kind: "decision", Status: store.MemoryStatusDraft}}
+	m, _ = key(t, m, runeKey('2'))
+	m, cmd = key(t, m, runeKey('x'))
+	if cmd != nil || m.confirm == nil || !strings.Contains(m.confirm.prompt, "Archive memory entry arch/x") {
+		t.Fatalf("expected archive confirmation, got %+v", m.confirm)
+	}
+}
+
+func TestTUIQuitGuardWhileBusy(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	m.busy = true
+	m, cmd := key(t, m, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd != nil || !m.quitArmed {
+		t.Fatalf("expected first Ctrl+C to arm quit guard")
+	}
+	if !strings.Contains(m.View(), "press Ctrl+C or Ctrl+Q again") && !strings.Contains(m.View(), "Press Ctrl+C or Ctrl+Q again") {
+		t.Fatalf("expected quit warning in footer:\n%s", m.View())
+	}
+	// Another key disarms it.
+	m, _ = key(t, m, runeKey('a'))
+	if m.quitArmed {
+		t.Fatalf("expected other key to disarm quit guard")
+	}
+	m, _ = key(t, m, tea.KeyMsg{Type: tea.KeyCtrlQ})
+	_, cmd = key(t, m, tea.KeyMsg{Type: tea.KeyCtrlQ})
+	if cmd == nil {
+		t.Fatalf("expected second quit press to quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg")
+	}
+
+	idle, _ := setupTestTUI(t)
+	defer idle.cancel()
+	_, cmd = key(t, idle, tea.KeyMsg{Type: tea.KeyCtrlC})
+	if cmd == nil {
+		t.Fatalf("expected immediate quit when idle")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("expected tea.QuitMsg when idle")
+	}
+}
+
+func TestTUICancelInFlightRun(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	m.busy = true
+	m, cmd := key(t, m, tea.KeyMsg{Type: tea.KeyCtrlX})
+	if cmd != nil || !strings.Contains(m.statusMsg, "not started yet") {
+		t.Fatalf("expected feedback when run id unknown, status=%q", m.statusMsg)
+	}
+
+	u, _ := m.Update(sseEventMsg{env: events.Envelope{
+		Type:    "run.status",
+		RunID:   "run_live",
+		Payload: map[string]any{"status": store.RunRunning, "role": store.RoleOrchestrator},
+	}})
+	m = u.(Model)
+	if m.currentRunID != "run_live" {
+		t.Fatalf("expected current run id tracked, got %q", m.currentRunID)
+	}
+	m, cmd = key(t, m, tea.KeyMsg{Type: tea.KeyEsc})
+	if cmd == nil || m.pendingOps != 1 || !strings.Contains(m.pendingLabel, "run_live") {
+		t.Fatalf("expected cancel op in flight, pendingOps=%d label=%q", m.pendingOps, m.pendingLabel)
+	}
+
+	u, _ = m.Update(promptDoneMsg{})
+	m = u.(Model)
+	if m.busy || m.currentRunID != "" {
+		t.Fatalf("expected run tracking cleared on completion")
+	}
+}
+
+func TestTUIFocusSkipsHiddenDrawer(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	m = u.(Model)
+	m, _ = key(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.focus != focusPrompt {
+		t.Fatalf("expected Tab to skip hidden drawer")
+	}
+
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 130, Height: 30})
+	m = u.(Model)
+	m, _ = key(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	if m.focus != focusDrawer {
+		t.Fatalf("expected Tab to focus visible drawer")
+	}
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 30})
+	m = u.(Model)
+	if m.focus != focusPrompt || !m.promptInput.Focused() {
+		t.Fatalf("expected focus to return to prompt when drawer is hidden by shrinking")
+	}
+}
+
+func TestTUIPollErrorClearsAndHintsStayVisible(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	u, _ := m.Update(stateSnapshotMsg{err: context.DeadlineExceeded})
+	m = u.(Model)
+	view := m.View()
+	if !strings.Contains(view, "daemon poll failed") || !strings.Contains(view, "Ctrl+Q quit") {
+		t.Fatalf("expected error and hints together:\n%s", view)
+	}
+	u, _ = m.Update(m.fetchStateCmd()())
+	m = u.(Model)
+	if m.lastErr != "" {
+		t.Fatalf("expected poll error cleared after successful poll, got %q", m.lastErr)
+	}
+}
+
+func TestTUILayoutFitsAndDrawerScrolls(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	for i := 0; i < 40; i++ {
+		m.memory = append(m.memory, &store.MemoryEntry{
+			ID: "mem", TopicKey: "topic/" + string(rune('a'+i%26)), Kind: "fact",
+			Status: store.MemoryStatusCanonical, AuthorAgent: "claude", Content: "日本語の内容",
+		})
+	}
+	m, _ = key(t, m, tea.KeyMsg{Type: tea.KeyTab})
+	m, _ = key(t, m, runeKey('2'))
+
+	view := m.View()
+	if got := lipgloss.Height(view); got > m.height {
+		t.Fatalf("view height %d exceeds terminal height %d", got, m.height)
+	}
+	if got := lipgloss.Width(view); got > m.width {
+		t.Fatalf("view width %d exceeds terminal width %d", got, m.width)
+	}
+	if !strings.Contains(view, "↓") || strings.Contains(view, "↑ ") {
+		t.Fatalf("expected only a down scroll indicator at the top:\n%s", view)
+	}
+
+	for i := 0; i < 39; i++ {
+		m, _ = key(t, m, runeKey('j'))
+	}
+	view = m.View()
+	if !strings.Contains(view, "↑") || !strings.Contains(view, "▸ [canon/fact] topic/n") {
+		t.Fatalf("expected window to follow selection to the last entry:\n%s", view)
+	}
+}
+
+func TestTruncateAndWrapAreRuneSafe(t *testing.T) {
+	inputs := []string{"héllo wörld ünïcödé strings", "日本語のテキストを切り詰める", "emoji 🎉🎉🎉🎉🎉 party"}
+	for _, in := range inputs {
+		for w := 4; w < 20; w++ {
+			out := truncateLine(in, w)
+			if !utf8.ValidString(out) {
+				t.Fatalf("truncateLine(%q, %d) produced invalid UTF-8: %q", in, w, out)
+			}
+			if lipgloss.Width(out) > w {
+				t.Fatalf("truncateLine(%q, %d) width %d", in, w, lipgloss.Width(out))
+			}
+		}
+		wrapped := wrapText(in+" "+in, 12)
+		if !utf8.ValidString(wrapped) {
+			t.Fatalf("wrapText produced invalid UTF-8: %q", wrapped)
+		}
+		for _, line := range strings.Split(wrapped, "\n") {
+			if lipgloss.Width(line) > 12 {
+				t.Fatalf("wrapText line %q exceeds width", line)
+			}
+		}
+	}
+}
+
 func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	m, _ := setupTestTUI(t)
 	defer m.cancel()
@@ -102,8 +351,7 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	if cmd == nil {
 		t.Fatalf("expected calibrate cmd")
 	}
-	u, _ = m.Update(cmd())
-	m = u.(Model)
+	m = runCmd(t, m, cmd)
 
 	// Reload snapshot and inspect rendered top bar.
 	u, _ = m.Update(m.fetchStateCmd()())
@@ -122,8 +370,7 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	// Switch orchestrator via /orchestrator codex.
 	u, cmd = m.executeSlashCommand("/orchestrator codex")
 	m = u.(Model)
-	u, _ = m.Update(cmd())
-	m = u.(Model)
+	m = runCmd(t, m, cmd)
 	if m.session.OrchestratorAgent != "codex" {
 		t.Fatalf("expected orchestrator codex, got %q", m.session.OrchestratorAgent)
 	}
@@ -131,8 +378,10 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	// Add canonical memory via /memory put and switch drawer to Memory tab.
 	u, cmd = m.executeSlashCommand("/memory put arch/tui decision Bubble Tea console")
 	m = u.(Model)
-	u, _ = m.Update(cmd())
-	m = u.(Model)
+	m = runCmd(t, m, cmd)
+	if m.pendingOps != 0 {
+		t.Fatalf("expected pending ops to drain, got %d", m.pendingOps)
+	}
 	u, _ = m.Update(m.fetchStateCmd()())
 	m = u.(Model)
 

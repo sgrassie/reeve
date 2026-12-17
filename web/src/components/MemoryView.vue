@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { api } from '../api'
+import { askConfirm } from '../composables/useConfirm'
 import type { MemoryEntry, Project } from '../types'
 
 const props = defineProps<{
@@ -70,6 +71,16 @@ async function addMemory() {
 }
 
 async function setStatus(id: string, status: 'canonical' | 'archived') {
+  if (status === 'archived') {
+    const entry = filtered.value.find((e) => e.id === id)
+    const { confirmed } = await askConfirm({
+      title: 'Archive memory entry?',
+      message: `Archive "${entry?.topic_key || id}". Archived entries are excluded from searches and worker Project Briefs.`,
+      confirmLabel: 'Archive',
+      danger: true,
+    })
+    if (!confirmed) return
+  }
   try {
     await api.promoteMemory(id, status)
     emit('notify', `Memory ${id} -> ${status}`)
@@ -87,8 +98,8 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
       <div class="head-row">
         <strong>Shared Project Memory (FTS5)</strong>
         <div class="search-row">
-          <input v-model="query" placeholder="Search memory…" @keyup.enter="runSearch" />
-          <select v-model="statusFilter" @change="runSearch">
+          <input v-model="query" placeholder="Search memory…" aria-label="Search memory" @keyup.enter="runSearch" />
+          <select v-model="statusFilter" aria-label="Status filter" @change="runSearch">
             <option value="">Active (canonical + draft)</option>
             <option value="canonical">Canonical only</option>
             <option value="draft">Drafts only</option>
@@ -157,7 +168,7 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
 <style scoped>
 .mem-grid {
   display: grid;
-  grid-template-columns: 1.5fr 360px;
+  grid-template-columns: minmax(0, 1.5fr) 360px;
   gap: 14px;
 }
 .head-row {
@@ -170,6 +181,7 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
 }
 .search-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .mem-list {
@@ -185,6 +197,7 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
 }
 .mem-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -197,6 +210,7 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
 }
 .mem-content {
   white-space: pre-wrap;
+  word-break: break-word;
 }
 .add-form {
   display: flex;
@@ -209,5 +223,10 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
   gap: 4px;
   font-size: 12px;
   color: var(--text-muted);
+}
+@media (max-width: 900px) {
+  .mem-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

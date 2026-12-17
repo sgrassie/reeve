@@ -32,6 +32,7 @@ type HealthResponse struct {
 
 type Client struct {
 	baseURL    string
+	token      string
 	httpClient *http.Client
 	sseClient  *http.Client
 }
@@ -56,7 +57,19 @@ func (c *Client) WithHTTPClient(hc *http.Client) *Client {
 	return c
 }
 
+// WithToken sets the daemon API token sent as a bearer token on every request.
+func (c *Client) WithToken(token string) *Client {
+	c.token = token
+	return c
+}
+
 func (c *Client) BaseURL() string { return c.baseURL }
+
+func (c *Client) authorize(req *http.Request) {
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+}
 
 func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 	var out HealthResponse
@@ -292,6 +305,7 @@ func (c *Client) StreamEvents(ctx context.Context, sessionID string) (<-chan eve
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
+	c.authorize(req)
 
 	resp, err := c.sseClient.Do(req)
 	if err != nil {
@@ -373,6 +387,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, dst 
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	c.authorize(req)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {

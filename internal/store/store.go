@@ -546,8 +546,8 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, 
 		     final_output = CASE WHEN ? != '' THEN ? ELSE final_output END,
 		     error_text = CASE WHEN ? != '' THEN ? ELSE error_text END,
 		     ended_at = COALESCE(?, ended_at)
-		 WHERE id = ?`,
-		status, externalID, externalID, finalOutput, finalOutput, errText, errText, endedAt, runID,
+		 WHERE id = ? AND (status != 'cancelled' OR ? = 'cancelled')`,
+		status, externalID, externalID, finalOutput, finalOutput, errText, errText, endedAt, runID, status,
 	)
 	if err != nil {
 		return fmt.Errorf("update run status: %w", err)

@@ -24,6 +24,8 @@ type Server struct {
 	coord             *coordinator.Coordinator
 	mux               *http.ServeMux
 	defaultProjectDir string
+	authToken         string
+	devCORS           bool
 }
 
 func NewServer(coord *coordinator.Coordinator) *Server {
@@ -45,15 +47,18 @@ func (s *Server) WithDefaultProjectDir(dir string) *Server {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// Allow local Vite dev server during Phase 4 Web UI development.
-	if origin := r.Header.Get("Origin"); strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") {
+	// Cross-origin access is only for local frontend development (daemon.dev_cors).
+	if origin := r.Header.Get("Origin"); s.devCORS && (strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:")) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+	}
+	if !s.authorize(w, r) {
+		return
 	}
 	s.mux.ServeHTTP(w, r)
 }
@@ -88,6 +93,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/workspaces", s.handleListWorkspaces)
 	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/diff", s.handleWorkspaceDiff)
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/handoff", s.handleWorkspaceHandoff)
+	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints", s.handleListCheckpoints)
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/rollback", s.handleWorkspaceRollback)
 	s.mux.HandleFunc("GET /api/v1/merges", s.handleListMerges)
 	s.mux.HandleFunc("POST /api/v1/merges/{id}/approve", s.handleApproveMerge)
@@ -500,6 +506,23 @@ func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleListCheckpoints(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	cps, err := s.coord.Store().ListCheckpoints(r.Context(), ws.ID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if cps == nil {
+		cps = []*store.Checkpoint{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": cps})
 }
 
 func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request) {

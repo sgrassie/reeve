@@ -85,6 +85,16 @@ type actionResultMsg struct {
 	session *store.Session
 	diff    string
 	refresh bool
+	// op marks results of commands started via startOp, so the pending-ops
+	// counter can be decremented when they complete (success or error).
+	op bool
+}
+
+// confirmAction is a destructive drawer action awaiting a "y" keypress.
+type confirmAction struct {
+	prompt string  // shown in the status line
+	label  string  // pending-op label once confirmed
+	cmd    tea.Cmd // executed on confirmation
 }
 
 type tickMsg time.Time
@@ -120,6 +130,19 @@ type Model struct {
 	busy        bool
 	statusMsg   string
 	lastErr     string
+	pollErr     bool // lastErr originated from a background state poll
+
+	// currentRunID is the orchestrator run started by the in-flight prompt,
+	// learnt from the run.status SSE event (SendPrompt blocks until done).
+	currentRunID string
+
+	// pendingOps counts in-flight daemon actions (diff, handoff, merge,
+	// memory, orchestrator switch); pendingLabel describes the latest one.
+	pendingOps   int
+	pendingLabel string
+
+	confirm   *confirmAction
+	quitArmed bool
 
 	transcript []transcriptItem
 	agents     []adapter.HealthStatus
@@ -195,12 +218,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		if m.focus == focusDrawer && !m.drawerVisible() {
+			m.focus = focusPrompt
+			m.promptInput.Focus()
+		}
 		m.resizeLayout()
 		m.rebuildViewport()
 		return m, nil
 
 	case spinner.TickMsg:
-		if m.busy {
+		if m.spinning() {
 			var cmd tea.Cmd
 			m.spinner, cmd = m.spinner.Update(msg)
 			cmds = append(cmds, cmd)
@@ -213,8 +240,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case stateSnapshotMsg:
 		if msg.err != nil {
-			m.lastErr = msg.err.Error()
+			m.lastErr = "daemon poll failed: " + msg.err.Error()
+			m.pollErr = true
 		} else {
+			if m.pollErr {
+				m.lastErr = ""
+				m.pollErr = false
+			}
 			m.agents = msg.agents
 			m.models = msg.models
 			m.quotas = msg.quotas
@@ -252,8 +284,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case promptDoneMsg:
 		m.busy = false
+		m.currentRunID = ""
+		m.quitArmed = false
 		if msg.err != nil {
-			m.lastErr = msg.err.Error()
+			m.setErr(msg.err.Error())
 			m.appendTranscript(transcriptItem{
 				Role:    "error",
 				Text:    msg.err.Error(),
@@ -274,11 +308,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.fetchStateCmd()
 
 	case actionResultMsg:
+		if msg.op && m.pendingOps > 0 {
+			m.pendingOps--
+			if m.pendingOps == 0 {
+				m.pendingLabel = ""
+			}
+		}
 		if msg.err != nil {
-			m.lastErr = msg.err.Error()
+			m.setErr(msg.err.Error())
 			m.appendTranscript(transcriptItem{Role: "error", Text: msg.err.Error(), Created: time.Now()})
 		} else {
 			m.lastErr = ""
+			m.pollErr = false
 			if msg.session != nil {
 				m.session = msg.session
 			}
@@ -306,8 +347,34 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 
 	if key == "ctrl+c" || key == "ctrl+q" {
+		if m.busy && !m.quitArmed {
+			m.quitArmed = true
+			m.confirm = nil
+			m.statusMsg = "A prompt is still running. Press Ctrl+C or Ctrl+Q again to quit."
+			return m, nil
+		}
 		m.cancel()
 		return m, tea.Quit
+	}
+	if m.quitArmed {
+		m.quitArmed = false
+		m.statusMsg = ""
+	}
+
+	// A pending destructive action consumes the next keypress.
+	if m.confirm != nil {
+		c := m.confirm
+		m.confirm = nil
+		if key == "y" || key == "Y" {
+			m.statusMsg = ""
+			return m.withOp(c.label, c.cmd)
+		}
+		m.statusMsg = "Cancelled."
+		return m, nil
+	}
+
+	if key == "ctrl+x" && m.busy {
+		return m.cancelCurrentRun()
 	}
 
 	// Modal handling takes priority.
@@ -331,7 +398,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "tab":
-		if m.showDrawer {
+		if m.drawerVisible() {
 			if m.focus == focusPrompt {
 				m.focus = focusDrawer
 				m.promptInput.Blur()
@@ -354,6 +421,10 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	// Prompt input focused.
 	switch key {
+	case "esc":
+		if m.busy {
+			return m.cancelCurrentRun()
+		}
 	case "enter":
 		raw := strings.TrimSpace(m.promptInput.Value())
 		if raw == "" {
@@ -368,7 +439,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.busy = true
+		m.currentRunID = ""
 		m.lastErr = ""
+		m.pollErr = false
 		m.appendTranscript(transcriptItem{
 			Role:    "user",
 			Text:    raw,
@@ -419,7 +492,7 @@ func (m Model) handleDrawerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "d":
 			if ws := m.selectedWorkspace(); ws != nil {
-				return m, m.workspaceDiffCmd(ws)
+				return m.withOp("diff "+ws.Name, m.workspaceDiffCmd(ws))
 			}
 		case "h":
 			if ws := m.selectedWorkspace(); ws != nil && !ws.IsMain {
@@ -429,11 +502,11 @@ func (m Model) handleDrawerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 		case "a":
 			if pm := m.selectedPendingMerge(); pm != nil {
-				return m, m.approveMergeCmd(pm.ID)
+				m.askConfirm(fmt.Sprintf("Approve merge %s into the base branch?", pm.ID), "approve merge "+pm.ID, m.approveMergeCmd(pm.ID))
 			}
 		case "x":
 			if pm := m.selectedPendingMerge(); pm != nil {
-				return m, m.rejectMergeCmd(pm.ID)
+				m.askConfirm(fmt.Sprintf("Reject merge %s?", pm.ID), "reject merge "+pm.ID, m.rejectMergeCmd(pm.ID))
 			}
 		}
 
@@ -441,13 +514,68 @@ func (m Model) handleDrawerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if entry := m.selectedMemory(); entry != nil {
 			switch msg.String() {
 			case "p":
-				return m, m.promoteMemoryCmd(entry.ID, store.MemoryStatusCanonical)
+				return m.withOp("promote memory "+entry.TopicKey, m.promoteMemoryCmd(entry.ID, store.MemoryStatusCanonical))
 			case "x":
-				return m, m.promoteMemoryCmd(entry.ID, store.MemoryStatusArchived)
+				m.askConfirm(fmt.Sprintf("Archive memory entry %s (%s)?", entry.TopicKey, entry.ID), "archive memory "+entry.TopicKey, m.promoteMemoryCmd(entry.ID, store.MemoryStatusArchived))
 			}
 		}
 	}
 	return m, nil
+}
+
+// askConfirm arms a destructive action; the next "y" keypress executes it and
+// any other key cancels it.
+func (m *Model) askConfirm(prompt, label string, cmd tea.Cmd) {
+	m.confirm = &confirmAction{prompt: prompt, label: label, cmd: cmd}
+	m.statusMsg = ""
+}
+
+// startOp wraps an action command so the pending-ops indicator is shown until
+// its actionResultMsg arrives.
+func (m *Model) startOp(label string, cmd tea.Cmd) tea.Cmd {
+	if cmd == nil {
+		return nil
+	}
+	m.pendingOps++
+	m.pendingLabel = label
+	wrapped := func() tea.Msg {
+		res, ok := cmd().(actionResultMsg)
+		if !ok {
+			return actionResultMsg{op: true}
+		}
+		res.op = true
+		return res
+	}
+	return tea.Batch(m.spinner.Tick, wrapped)
+}
+
+// withOp starts a tracked operation and returns the updated model with its
+// command. Use it instead of `return m, m.startOp(...)`, whose evaluation
+// order between m and the pointer-receiver call is unspecified.
+func (m Model) withOp(label string, cmd tea.Cmd) (tea.Model, tea.Cmd) {
+	c := m.startOp(label, cmd)
+	return m, c
+}
+
+// spinning reports whether any in-flight work should animate the spinner.
+func (m Model) spinning() bool {
+	return m.busy || m.pendingOps > 0
+}
+
+// cancelCurrentRun requests cancellation of the in-flight orchestrator run.
+func (m Model) cancelCurrentRun() (tea.Model, tea.Cmd) {
+	if m.currentRunID == "" {
+		m.statusMsg = "The run has not started yet. Try cancelling again in a moment."
+		return m, nil
+	}
+	runID := m.currentRunID
+	m.statusMsg = "Cancelling run " + runID + "..."
+	return m.withOp("cancel run "+runID, m.cancelRunCmd(runID))
+}
+
+func (m *Model) setErr(text string) {
+	m.lastErr = text
+	m.pollErr = false
 }
 
 func (m *Model) openOrchestratorModal() {
@@ -504,7 +632,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.modal = modalNone
 				m.promptInput.Focus()
 				m.focus = focusPrompt
-				return m, m.switchOrchestratorCmd(agent, "")
+				return m.withOp("switch orchestrator to "+agent, m.switchOrchestratorCmd(agent, ""))
 			}
 		}
 
@@ -536,7 +664,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.handoffInput.Blur()
 			m.focus = focusPrompt
 			m.promptInput.Focus()
-			return m, m.handoffCmd(ws, toAgent, instr)
+			return m.withOp("hand off "+ws.Name+" to "+toAgent, m.handoffCmd(ws, toAgent, instr))
 		}
 		var cmd tea.Cmd
 		m.handoffInput, cmd = m.handoffInput.Update(msg)
@@ -548,6 +676,16 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleSSEEvent(env events.Envelope) {
 	payloadBytes, _ := json.Marshal(env.Payload)
 	switch env.Type {
+	case "run.status":
+		var p struct {
+			Status string `json:"status"`
+			Role   string `json:"role"`
+		}
+		if m.busy && json.Unmarshal(payloadBytes, &p) == nil &&
+			p.Status == store.RunRunning && p.Role == store.RoleOrchestrator {
+			m.currentRunID = env.RunID
+		}
+
 	case "run.text":
 		var ev adapter.StreamEvent
 		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Text != "" {
@@ -568,10 +706,7 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 	case "run.tool_call":
 		var ev adapter.StreamEvent
 		if json.Unmarshal(payloadBytes, &ev) == nil {
-			args := ev.ToolArgs
-			if len(args) > 120 {
-				args = args[:120] + "..."
-			}
+			args := truncateLine(ev.ToolArgs, 121)
 			m.appendTranscript(transcriptItem{
 				RunID:   env.RunID,
 				Role:    "tool",
@@ -703,15 +838,45 @@ func (m *Model) clampSelection() {
 	}
 }
 
-func (m *Model) resizeLayout() {
+// drawerVisible reports whether the drawer is both enabled and wide enough to render.
+func (m Model) drawerVisible() bool {
+	return m.showDrawer && m.width >= minDrawerTermWidth
+}
+
+const (
+	minDrawerTermWidth = 90
+	// chromeHeight is the fixed vertical overhead around the body panes:
+	// top bar (2 lines + border), body pane borders (2), prompt bar (3),
+	// footer status line and hints line (2).
+	chromeHeight = 3 + 2 + 3 + 2
+)
+
+// layoutDims holds the computed pane geometry shared by View and resizeLayout.
+type layoutDims struct {
+	drawerW      int // total rendered drawer width including border; 0 when hidden
+	mainPaneW    int // lipgloss Width() of the main pane (content + padding)
+	mainContentW int // usable transcript width inside the main pane
+	bodyH        int // content height of the body panes
+}
+
+func (m Model) layout() layoutDims {
 	drawerW := 0
-	if m.showDrawer && m.width >= 90 {
+	if m.drawerVisible() {
 		drawerW = max(36, m.width/3)
 	}
-	mainW := max(30, m.width-drawerW-4)
-	bodyH := max(8, m.height-9)
-	m.viewport.Width = mainW
-	m.viewport.Height = bodyH
+	paneW := max(30, m.width-drawerW-2)
+	return layoutDims{
+		drawerW:      drawerW,
+		mainPaneW:    paneW,
+		mainContentW: paneW - 2,
+		bodyH:        max(6, m.height-chromeHeight),
+	}
+}
+
+func (m *Model) resizeLayout() {
+	l := m.layout()
+	m.viewport.Width = l.mainContentW
+	m.viewport.Height = l.bodyH
 	m.promptInput.Width = max(20, m.width-6)
 	m.handoffInput.Width = min(60, max(24, m.width-20))
 }

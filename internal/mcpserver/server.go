@@ -120,11 +120,19 @@ func (s *Server) ScopedServer(token string) (*mcp.Server, bool) {
 }
 
 // ServeHTTP dispatches /mcp/<token> requests to the matching run's scoped MCP handler.
+// A request to the bare /mcp/ endpoint may instead carry the run token as an
+// "Authorization: Bearer <token>" header, so adapters can keep the token out of
+// process arguments.
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.URL.Path, "/mcp/")
 	token = strings.Trim(token, "/")
 	if idx := strings.IndexByte(token, '/'); idx >= 0 {
 		token = token[:idx]
+	}
+	if token == "" {
+		if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+			token = strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+		}
 	}
 
 	s.mu.RLock()
@@ -432,7 +440,7 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, any, error) {
-	b, err := json.MarshalIndent(v, "", "  ")
+	b, err := json.Marshal(v)
 	if err != nil {
 		return nil, nil, err
 	}

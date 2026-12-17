@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { api, formatResetCountdown, formatTokens } from '../api'
+import { severityColour } from '../severity'
 import type { AgentHealth, ModelInfo, PoolStatus, WindowStatus } from '../types'
 
 defineProps<{
@@ -40,13 +41,6 @@ async function calibrate() {
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
   }
-}
-
-function barColor(pct?: number): string {
-  if (pct === undefined) return 'var(--primary)'
-  if (pct >= 85) return 'var(--red)'
-  if (pct >= 60) return 'var(--amber)'
-  return 'var(--green)'
 }
 
 function parseMeta(raw?: string): Record<string, unknown> {
@@ -102,7 +96,7 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
           <div v-if="w.utilization_pct !== undefined" class="progress-track">
             <div
               class="progress-fill"
-              :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: barColor(w.utilization_pct) }"
+              :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
             />
           </div>
 
@@ -124,8 +118,8 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
             </div>
             <div class="row-badges">
               <span class="badge">{{ a.pool }}</span>
-              <span class="badge" :class="a.installed ? 'green' : 'red'">
-                {{ a.installed ? 'installed' : 'missing' }}
+              <span class="badge" :class="a.installed && !a.error ? 'green' : 'red'" :title="a.error || undefined">
+                {{ a.installed ? (a.error ? 'unhealthy' : 'installed') : 'missing' }}
               </span>
             </div>
           </div>
@@ -147,14 +141,14 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
         </div>
 
         <form class="cal-form" @submit.prevent="calibrate">
-          <select v-model="calPool">
+          <select v-model="calPool" aria-label="Quota pool">
             <option v-for="ps in quotas" :key="ps.pool.id" :value="ps.pool.id">{{ ps.pool.id }}</option>
           </select>
-          <select v-model="calWindow">
+          <select v-model="calWindow" aria-label="Window">
             <option value="5h">5h</option>
             <option value="7d">7d</option>
           </select>
-          <input v-model="calResetsIn" placeholder="e.g. 3h15m" style="width: 96px" />
+          <input v-model="calResetsIn" aria-label="Resets in" placeholder="e.g. 3h15m" style="width: 96px" />
           <button type="submit" style="white-space: nowrap">Calibrate Reset</button>
         </form>
       </section>
@@ -170,6 +164,8 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
 }
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: space-between;
   align-items: center;
 }
@@ -205,7 +201,7 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
 }
 .bottom-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 14px;
 }
 .list-rows {
@@ -246,5 +242,11 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+@media (max-width: 700px) {
+  .pool-grid,
+  .bottom-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

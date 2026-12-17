@@ -25,6 +25,11 @@
   box-sizing: border-box;
 }
 
+pre {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
 html, body, #app {
   margin: 0;
   padding: 0;
@@ -53,6 +58,11 @@ button {
 button:hover:not(:disabled) {
   background: var(--bg-hover);
   border-color: var(--border-strong);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
 }
 
 button:disabled {
@@ -154,6 +164,7 @@ input:focus, select:focus, textarea:focus {
   font-size: 12px;
   line-height: 1.45;
   white-space: pre;
+  max-width: 100%;
 }
 
 .diff-line-add { color: var(--green); background: rgba(74, 222, 128, 0.08); }

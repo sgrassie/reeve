@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { api } from '../api'
+import { useModalFocus } from '../composables/useModalFocus'
 import type { BrowseEntry, Project } from '../types'
 
 const props = defineProps<{
@@ -80,41 +81,50 @@ async function addFolder(dirPath: string) {
   }
 }
 
-function onKeydown(ev: KeyboardEvent) {
-  if (ev.key === 'Escape') emit('close')
-}
+const dialogEl = ref<HTMLElement | null>(null)
+const pathInputEl = ref<HTMLInputElement | null>(null)
+// Initial focus on the path field; Escape closes; Tab stays inside the dialog.
+useModalFocus(dialogEl, () => emit('close'), pathInputEl)
 
 onMounted(() => {
-  document.addEventListener('keydown', onKeydown)
   void loadDir(props.initialPath || '')
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown)
 })
 </script>
 
 <template>
   <div class="backdrop" @click.self="emit('close')">
-    <div class="modal card" role="dialog" aria-modal="true" aria-label="Add Project">
+    <div
+      ref="dialogEl"
+      class="modal card"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="project-browser-title"
+      tabindex="-1"
+    >
       <div class="modal-head">
         <div>
-          <strong>Add Project</strong>
+          <strong id="project-browser-title">Add Project</strong>
           <div class="muted" style="font-size: 12px">
             Browse to any git repository folder on this machine.
           </div>
         </div>
-        <button type="button" @click="emit('close')">✕</button>
+        <button type="button" aria-label="Close" title="Close" @click="emit('close')">✕</button>
       </div>
 
       <form class="path-bar" @submit.prevent="loadDir(pathInput)">
-        <button type="button" :disabled="!parentPath || loading" title="Parent folder" @click="loadDir(parentPath)">
+        <button type="button" :disabled="!parentPath || loading" title="Parent folder" aria-label="Parent folder" @click="loadDir(parentPath)">
           ↑ Up
         </button>
-        <button type="button" :disabled="!homePath || loading" title="Home folder" @click="loadDir(homePath)">
+        <button type="button" :disabled="!homePath || loading" title="Home folder" aria-label="Home folder" @click="loadDir(homePath)">
           ~
         </button>
-        <input v-model="pathInput" class="mono path-input" placeholder="/Users/..." />
+        <input
+          ref="pathInputEl"
+          v-model="pathInput"
+          class="mono path-input"
+          aria-label="Folder path"
+          placeholder="/Users/..."
+        />
         <button type="submit" :disabled="loading">Go</button>
       </form>
 
@@ -134,10 +144,11 @@ onBeforeUnmount(() => {
       <input
         v-model="filterText"
         class="filter-input"
+        aria-label="Filter folders"
         placeholder="Filter folders in current directory…"
       />
 
-      <div v-if="errorMsg" class="err-box">{{ errorMsg }}</div>
+      <div v-if="errorMsg" class="err-box" role="alert">{{ errorMsg }}</div>
 
       <div class="dir-list">
         <div v-if="loading" class="muted pad">Loading folders…</div>
@@ -148,7 +159,7 @@ onBeforeUnmount(() => {
           class="dir-row"
         >
           <button type="button" class="dir-open" @click="loadDir(entry.path)">
-            <span class="folder-icon">{{ entry.is_git_repo ? '⎇' : '▸' }}</span>
+            <span class="folder-icon" aria-hidden="true">{{ entry.is_git_repo ? '⎇' : '▸' }}</span>
             <span class="mono dir-name">{{ entry.name }}</span>
             <span v-if="entry.is_git_repo" class="badge green">git</span>
             <span v-if="existingSet.has(entry.path)" class="badge">added</span>
@@ -199,6 +210,9 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 20px;
+}
+.modal:focus {
+  outline: none;
 }
 .modal {
   width: min(680px, 100%);
@@ -326,5 +340,17 @@ onBeforeUnmount(() => {
 .foot-actions {
   display: flex;
   gap: 8px;
+}
+@media (max-width: 600px) {
+  .modal-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .foot-actions {
+    justify-content: flex-end;
+  }
+  .modal {
+    max-height: 92vh;
+  }
 }
 </style>

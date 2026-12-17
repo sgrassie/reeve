@@ -10,6 +10,20 @@ import (
 	"github.com/stuart/mousagetes/internal/config"
 )
 
+// codexMCPTokenEnv names the environment variable Codex reads the MCP bearer token from.
+const codexMCPTokenEnv = "MOUSAGETES_MCP_TOKEN"
+
+// splitMCPURL splits a scoped ".../mcp/<token>" URL into the bare endpoint
+// (".../mcp/") and the run token. URLs without a token are returned unchanged.
+func splitMCPURL(raw string) (baseURL, token string) {
+	trimmed := strings.TrimRight(raw, "/")
+	idx := strings.LastIndex(trimmed, "/")
+	if idx < 0 || !strings.HasSuffix(trimmed[:idx], "/mcp") {
+		return raw, ""
+	}
+	return trimmed[:idx+1], trimmed[idx+1:]
+}
+
 type CodexAdapter struct {
 	cfg config.AgentConfig
 }
@@ -60,14 +74,24 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 		args = append(args, "--sandbox", "danger-full-access")
 	}
 
+	env := mergeEnv(a.cfg.Env, req.Env)
 	if req.MCPURL != "" {
-		args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.url=%q`, req.MCPURL))
+		// Keep the run token out of argv (visible to every local user via ps):
+		// point Codex at the bare endpoint and hand it the token via the environment.
+		baseURL, token := splitMCPURL(req.MCPURL)
+		args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.url=%q`, baseURL))
+		if token != "" {
+			args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.bearer_token_env_var=%q`, codexMCPTokenEnv))
+			if env == nil {
+				env = make(map[string]string, 1)
+			}
+			env[codexMCPTokenEnv] = token
+		}
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
 	args = append(args, prompt)
 
-	env := mergeEnv(a.cfg.Env, req.Env)
 	result := &RunResult{}
 	var textBuf strings.Builder
 	stderrText, err := runJSONLCommand(ctx, a.cfg.Binary, args, req.WorkDir, env, func(line string) {

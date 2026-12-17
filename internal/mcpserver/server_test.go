@@ -13,15 +13,21 @@ import (
 
 type stubControlPlane struct{}
 
-func (stubControlPlane) ListAgents(context.Context) (any, error)                        { return nil, nil }
-func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) { return nil, nil }
-func (stubControlPlane) Handoff(context.Context, RunScope, HandoffInput) (any, error)   { return nil, nil }
-func (stubControlPlane) TaskStatus(context.Context, string) (any, error)                { return nil, nil }
+func (stubControlPlane) ListAgents(context.Context) (any, error) { return nil, nil }
+func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) {
+	return nil, nil
+}
+func (stubControlPlane) Handoff(context.Context, RunScope, HandoffInput) (any, error) {
+	return nil, nil
+}
+func (stubControlPlane) TaskStatus(context.Context, string) (any, error) { return nil, nil }
 func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string) (any, error) {
 	return nil, nil
 }
-func (stubControlPlane) CancelRun(context.Context, string) error                             { return nil }
-func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error)  { return nil, nil }
+func (stubControlPlane) CancelRun(context.Context, string) error { return nil }
+func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error) {
+	return nil, nil
+}
 func (stubControlPlane) DiffWorkspace(context.Context, string, string, string) (string, string, error) {
 	return "", "", nil
 }
@@ -79,6 +85,22 @@ func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
 	mcpSrv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for invalid token, got %d", rec.Code)
+	}
+
+	// Bare /mcp/ with a bearer token resolves the same scoped handler.
+	req = httptest.NewRequest(http.MethodPost, "/mcp/", nil)
+	req.Header.Set("Authorization", "Bearer invalid_token")
+	rec = httptest.NewRecorder()
+	mcpSrv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid bearer token, got %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/mcp/", nil)
+	req.Header.Set("Authorization", "Bearer "+workerTok)
+	rec = httptest.NewRecorder()
+	mcpSrv.ServeHTTP(rec, req)
+	if rec.Code == http.StatusUnauthorized {
+		t.Fatalf("valid bearer token was rejected")
 	}
 
 	// Verify worker cannot see fleet_* or memory_promote.

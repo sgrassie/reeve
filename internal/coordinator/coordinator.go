@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/stuart/mousagetes/internal/adapter"
@@ -31,8 +33,30 @@ type Coordinator struct {
 
 	mu         sync.RWMutex
 	mcpBaseURL string
-	cancels    map[string]context.CancelFunc
+	active     map[string]*activeRun
+
+	// workerSlots caps concurrently executing worker runs. Orchestrator runs are
+	// not capped: they may block on synchronous delegations, so capping them
+	// could deadlock.
+	workerSlots chan struct{}
 }
+
+// activeRun tracks an in-flight adapter invocation so cancellation can wait for
+// the subprocess to exit before releasing workspace locks.
+type activeRun struct {
+	cancel    context.CancelFunc
+	done      chan struct{}
+	cancelled atomic.Bool
+}
+
+const (
+	defaultRetentionDays     = 30
+	minRetentionDays         = 8
+	defaultMaxConcurrentRuns = 4
+	// cancelWaitTimeout bounds how long CancelRun waits for an agent subprocess
+	// to exit (adapters escalate SIGTERM to SIGKILL after 2s).
+	cancelWaitTimeout = 15 * time.Second
+)
 
 func New(
 	cfg *config.Config,
@@ -53,8 +77,13 @@ func New(
 		models:     modelClient,
 		adapters:   adapters,
 		mcpBaseURL: "http://" + cfg.Daemon.Listen + "/mcp",
-		cancels:    make(map[string]context.CancelFunc),
+		active:     make(map[string]*activeRun),
 	}
+	maxRuns := cfg.Daemon.MaxConcurrentRuns
+	if maxRuns <= 0 {
+		maxRuns = defaultMaxConcurrentRuns
+	}
+	c.workerSlots = make(chan struct{}, maxRuns)
 	c.mcp = mcpserver.New(st, modelClient, c)
 	return c
 }
@@ -81,6 +110,46 @@ func (c *Coordinator) StartQuotaProbeLoop(ctx context.Context, interval time.Dur
 				return
 			case <-ticker.C:
 				c.ProbeQuotas(ctx)
+			}
+		}
+	}()
+}
+
+// StartRetentionLoop prunes old run events, usage events and quota snapshots
+// once at start-up and then daily, following daemon.event_retention_days.
+func (c *Coordinator) StartRetentionLoop(ctx context.Context) {
+	days := c.cfg.Daemon.EventRetentionDays
+	if days < 0 {
+		return
+	}
+	if days == 0 {
+		days = defaultRetentionDays
+	}
+	if days < minRetentionDays {
+		// Usage events feed the rolling 7-day quota windows.
+		days = minRetentionDays
+	}
+	prune := func() {
+		cutoff := time.Now().UTC().AddDate(0, 0, -days)
+		stats, err := c.store.PruneBefore(ctx, cutoff)
+		if err != nil {
+			slog.Warn("retention prune failed", "err", err)
+			return
+		}
+		if stats.RunEvents+stats.UsageEvents+stats.QuotaSnapshots > 0 {
+			slog.Info("retention prune", "run_events", stats.RunEvents, "usage_events", stats.UsageEvents, "quota_snapshots", stats.QuotaSnapshots, "retention_days", days)
+		}
+	}
+	go func() {
+		prune()
+		ticker := time.NewTicker(24 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				prune()
 			}
 		}
 	}()
@@ -529,19 +598,38 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 	return map[string]any{"run_id": updated.ID, "status": updated.Status, "output": updated.FinalOutput}, nil
 }
 
+// CancelRun stops a run. For a live run it waits until the agent subprocess has
+// exited before releasing the workspace lock, so no second writer can start in
+// the same worktree while the old process is still alive.
 func (c *Coordinator) CancelRun(ctx context.Context, runID string) error {
-	c.mu.RLock()
-	cancel, ok := c.cancels[runID]
-	c.mu.RUnlock()
-	if ok {
-		cancel()
-	}
 	run, err := c.store.GetRun(ctx, runID)
 	if err != nil {
 		return err
 	}
-	_ = c.store.ReleaseWorkspaceLock(ctx, run.WorkspaceID, runID)
-	return c.store.UpdateRunStatus(ctx, runID, store.RunCancelled, "", "", "cancelled", true)
+	c.mu.RLock()
+	ar, live := c.active[runID]
+	c.mu.RUnlock()
+	if live {
+		ar.cancelled.Store(true)
+		ar.cancel()
+		timer := time.NewTimer(cancelWaitTimeout)
+		defer timer.Stop()
+		select {
+		case <-ar.done:
+		case <-timer.C:
+			return fmt.Errorf("run %s did not stop within %s; workspace lock retained", runID, cancelWaitTimeout)
+		case <-ctx.Done():
+			return fmt.Errorf("wait for run %s to stop: %w", runID, ctx.Err())
+		}
+	}
+	if err := c.store.UpdateRunStatus(ctx, runID, store.RunCancelled, "", "", "cancelled", true); err != nil {
+		return err
+	}
+	if err := c.store.ReleaseWorkspaceLock(ctx, run.WorkspaceID, runID); err != nil {
+		return err
+	}
+	c.bus.PublishRunEvent(ctx, run.SessionID, runID, "status", map[string]any{"status": store.RunCancelled})
+	return nil
 }
 
 func (c *Coordinator) ListWorkspaces(ctx context.Context, projectID string) ([]*store.Workspace, error) {
@@ -661,16 +749,39 @@ func (c *Coordinator) executeRun(
 	systemAppend string,
 ) (*adapter.RunResult, error) {
 	runCtx, cancel := context.WithCancel(ctx)
+	ar := &activeRun{cancel: cancel, done: make(chan struct{})}
 	c.mu.Lock()
-	c.cancels[run.ID] = cancel
+	c.active[run.ID] = ar
 	mcpBase := c.mcpBaseURL
 	c.mu.Unlock()
 	defer func() {
 		cancel()
 		c.mu.Lock()
-		delete(c.cancels, run.ID)
+		delete(c.active, run.ID)
 		c.mu.Unlock()
+		c.bus.EndRun(run.ID)
+		close(ar.done)
 	}()
+
+	if run.Role == store.RoleWorker {
+		select {
+		case c.workerSlots <- struct{}{}:
+		default:
+			c.bus.PublishRunEvent(ctx, run.SessionID, run.ID, "status", map[string]any{
+				"status": "queued",
+				"agent":  ad.ID(),
+				"reason": "waiting for a free worker slot (daemon.max_concurrent_runs)",
+			})
+			select {
+			case c.workerSlots <- struct{}{}:
+			case <-runCtx.Done():
+				err := runCtx.Err()
+				_ = c.store.UpdateRunStatus(context.Background(), run.ID, store.RunCancelled, "", "", err.Error(), true)
+				return nil, err
+			}
+		}
+		defer func() { <-c.workerSlots }()
+	}
 
 	tok := c.mcp.RegisterRun(mcpserver.RunScope{
 		ProjectID:     ws.ProjectID,
@@ -749,16 +860,23 @@ func (c *Coordinator) executeRun(
 		}
 	}
 
+	if err == nil && ar.cancelled.Load() {
+		// The process finished inside the termination grace window; the user's
+		// cancellation still wins.
+		err = context.Canceled
+	}
 	if err != nil {
 		status := store.RunFailed
-		if errors.Is(err, context.Canceled) {
+		if errors.Is(err, context.Canceled) || ar.cancelled.Load() {
 			status = store.RunCancelled
 		}
 		extID := ""
 		if res != nil {
 			extID = res.ExternalID
 		}
-		_ = c.store.UpdateRunStatus(context.Background(), run.ID, status, extID, "", err.Error(), true)
+		if uerr := c.store.UpdateRunStatus(context.Background(), run.ID, status, extID, "", err.Error(), true); uerr != nil {
+			slog.Warn("record run failure", "run_id", run.ID, "err", uerr)
+		}
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "error", map[string]any{"error": err.Error()})
 		return res, err
 	}
@@ -768,7 +886,9 @@ func (c *Coordinator) executeRun(
 		extID = res.ExternalID
 		out = res.FinalOutput
 	}
-	_ = c.store.UpdateRunStatus(context.Background(), run.ID, store.RunCompleted, extID, out, "", true)
+	if uerr := c.store.UpdateRunStatus(context.Background(), run.ID, store.RunCompleted, extID, out, "", true); uerr != nil {
+		slog.Warn("record run completion", "run_id", run.ID, "err", uerr)
+	}
 	c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "status", map[string]any{
 		"status": store.RunCompleted,
 		"agent":  ad.ID(),

@@ -1,3 +1,4 @@
+import { connection } from './connection'
 import type {
   BootstrapResponse,
   BrowseResponse,
@@ -12,15 +13,49 @@ import type {
   Workspace,
 } from './types'
 
+/** Error raised for a non-2xx API response; status is 0 for network failures. */
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(message: string, status: number) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  })
+  let res: Response
+  try {
+    // Same-origin requests carry the daemon's HttpOnly session cookie automatically.
+    res = await fetch(path, {
+      credentials: 'same-origin',
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
+    })
+  } catch (err) {
+    connection.apiDown = true
+    connection.lastError = (err as Error).message || 'Network error'
+    throw new ApiError(`Cannot reach the mousagetes daemon: ${connection.lastError}`, 0)
+  }
+  connection.apiDown = false
+  if (res.status === 401) {
+    connection.unauthorised = true
+    throw new ApiError('Not authorised', 401)
+  }
+  connection.unauthorised = false
   const text = await res.text()
-  const data = text ? JSON.parse(text) : {}
+  let data: Record<string, unknown> = {}
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      if (!res.ok) throw new ApiError(text.slice(0, 200) || `HTTP ${res.status}`, res.status)
+      throw new ApiError(`Invalid JSON from ${path}`, res.status)
+    }
+  }
   if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`)
+    throw new ApiError(typeof data.error === 'string' ? data.error : `HTTP ${res.status}`, res.status)
   }
   return data as T
 }
@@ -67,6 +102,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ agent, model }),
     }).then((r) => r.session),
+  cancelRun: (runId: string) =>
+    req<{ cancelled: boolean }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
 
   listWorkspaces: (projectId: string) =>
     req<{ workspaces: Workspace[] }>(`/api/v1/workspaces?project_id=${encodeURIComponent(projectId)}`).then(
@@ -83,6 +120,17 @@ export const api = {
     req<Record<string, unknown>>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/handoff`, {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  listCheckpoints: (workspaceId: string) =>
+    req<{ checkpoints: { id: string; summary: string; created_at: string }[] }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`,
+    ),
+
+  rollbackWorkspace: (workspaceId: string, checkpointId: string) =>
+    req<{ rolled_back: boolean }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ checkpoint_id: checkpointId }),
     }),
 
   listMerges: (projectId: string, status = 'pending') =>
@@ -125,9 +173,23 @@ export const api = {
     }),
 }
 
-export function subscribeEvents(sessionId: string, onEvent: (env: SSEEnvelope) => void): () => void {
+export interface EventStreamHandlers {
+  onEvent: (env: SSEEnvelope) => void
+  /** Called when the stream (re)connects. */
+  onOpen?: () => void
+  /** Called when the stream drops; the browser or this helper will retry. */
+  onError?: () => void
+}
+
+const SSE_RETRY_MS = 5_000
+
+/**
+ * Subscribes to the daemon's SSE stream. EventSource retries transient drops by
+ * itself; when the browser gives up (readyState CLOSED, e.g. after a 401 or the
+ * daemon restarting), this helper reopens the stream after a short delay.
+ */
+export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers): () => void {
   const url = sessionId ? `/api/v1/events?session_id=${encodeURIComponent(sessionId)}` : '/api/v1/events'
-  const es = new EventSource(url)
   const types = [
     'run.text',
     'run.thought',
@@ -141,17 +203,53 @@ export function subscribeEvents(sessionId: string, onEvent: (env: SSEEnvelope) =
     'merge.rejected',
     'session.orchestrator_switched',
   ]
-  for (const t of types) {
-    es.addEventListener(t, (ev: MessageEvent) => {
-      try {
-        const parsed = JSON.parse(ev.data) as SSEEnvelope
-        onEvent(parsed)
-      } catch {
-        // ignore malformed frames
+  let es: EventSource | null = null
+  let retryTimer: number | null = null
+  let stopped = false
+
+  const markUp = () => {
+    connection.streamDown = false
+    handlers.onOpen?.()
+  }
+
+  function open() {
+    if (stopped) return
+    es = new EventSource(url, { withCredentials: true })
+    es.addEventListener('open', markUp)
+    es.addEventListener('connected', markUp)
+    es.addEventListener('error', () => {
+      connection.streamDown = true
+      connection.lastError = 'Live event stream disconnected'
+      handlers.onError?.()
+      if (es && es.readyState === EventSource.CLOSED && !stopped) {
+        es.close()
+        es = null
+        if (retryTimer === null) {
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null
+            open()
+          }, SSE_RETRY_MS)
+        }
       }
     })
+    for (const t of types) {
+      es.addEventListener(t, (ev: MessageEvent) => {
+        try {
+          handlers.onEvent(JSON.parse(ev.data) as SSEEnvelope)
+        } catch {
+          // ignore malformed frames
+        }
+      })
+    }
   }
-  return () => es.close()
+
+  open()
+  return () => {
+    stopped = true
+    if (retryTimer !== null) window.clearTimeout(retryTimer)
+    es?.close()
+    es = null
+  }
 }
 
 export function formatTokens(n: number): string {

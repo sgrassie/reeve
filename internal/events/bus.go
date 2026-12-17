@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -60,25 +61,64 @@ func (b *Bus) Unsubscribe(id int) {
 	}
 }
 
-// PublishRunEvent persists a run event to SQLite and broadcasts it to all live subscribers.
+// PublishRunEvent persists a run event to SQLite and broadcasts it to all live
+// subscribers. Likely secrets (API keys, bearer tokens, private keys) are
+// redacted from the payload before it is stored or streamed.
 func (b *Bus) PublishRunEvent(ctx context.Context, sessionID, runID, kind string, payload any) {
-	b.mu.Lock()
-	b.runSeq[runID]++
-	seq := b.runSeq[runID]
-	b.mu.Unlock()
+	seq := b.nextSeq(ctx, runID)
 
-	raw, _ := json.Marshal(payload)
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		slog.Warn("marshal run event", "run_id", runID, "kind", kind, "err", err)
+		raw = []byte("null")
+	}
+	redacted, changed := RedactSecrets(string(raw))
+	var out any = payload
+	if changed {
+		out = json.RawMessage(redacted)
+	}
 	if b.store != nil && runID != "" {
-		_, _ = b.store.AppendRunEvent(ctx, runID, seq, kind, string(raw))
+		if _, err := b.store.AppendRunEvent(ctx, runID, seq, kind, redacted); err != nil {
+			slog.Warn("persist run event", "run_id", runID, "seq", seq, "kind", kind, "err", err)
+		}
 	}
 	b.broadcast(Envelope{
 		Type:      "run." + kind,
 		SessionID: sessionID,
 		RunID:     runID,
 		Seq:       seq,
-		Payload:   payload,
+		Payload:   out,
 		Timestamp: time.Now().UTC(),
 	})
+}
+
+// nextSeq returns the next event sequence number for a run. Runs not tracked in
+// memory (finished, or from before a restart) resume from the persisted maximum.
+func (b *Bus) nextSeq(ctx context.Context, runID string) int {
+	b.mu.Lock()
+	seq, ok := b.runSeq[runID]
+	b.mu.Unlock()
+	if !ok && b.store != nil && runID != "" {
+		if persisted, err := b.store.MaxRunEventSeq(ctx, runID); err == nil {
+			seq = persisted
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cur, ok := b.runSeq[runID]; ok && cur > seq {
+		seq = cur
+	}
+	seq++
+	b.runSeq[runID] = seq
+	return seq
+}
+
+// EndRun drops the in-memory sequence counter for a finished run so the map
+// does not grow for the life of the process.
+func (b *Bus) EndRun(runID string) {
+	b.mu.Lock()
+	delete(b.runSeq, runID)
+	b.mu.Unlock()
 }
 
 // Publish broadcasts a non-run system event (quota update, workspace change, merge request).
