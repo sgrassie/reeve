@@ -54,12 +54,14 @@ func TestClaudeAndCodexAndAgyJSONLParsers(t *testing.T) {
 		t.Fatalf("unexpected codex rate limit: %+v", cxRes.RateLimits[0])
 	}
 
-	// Antigravity stream-json
+	// Antigravity stream-json (v1.6.0 NDJSON envelope)
 	ag := NewAntigravity(config.AgentConfig{Pool: "agy-sub"})
 	var agRes RunResult
 	var agBuf strings.Builder
-	ag.parseLine(`{"conversation_id":"agy-uuid-9","response":"Refactored handler.","usage":{"input_tokens":1000,"output_tokens":150,"thinking_tokens":400,"cache_read_tokens":250}}`, &agRes, &agBuf, nil)
-	if agRes.ExternalID != "agy-uuid-9" || agRes.FinalOutput != "Refactored handler." || agRes.Usage.ThinkingTokens != 400 {
+	ag.parseLine(`{"event":"init","conversation_id":"agy-uuid-9"}`, &agRes, &agBuf, nil)
+	ag.parseLine(`{"event":"step_update","step_update":{"conversation_id":"agy-uuid-9","step_type":"agent_response","text_delta":"Refactored handler."}}`, &agRes, &agBuf, nil)
+	ag.parseLine(`{"event":"result","result":{"conversation_id":"agy-uuid-9","status":"SUCCESS","response":"Refactored handler.\n","usage":{"input_tokens":1000,"output_tokens":150,"thinking_tokens":400,"cache_read_tokens":250}}}`, &agRes, &agBuf, nil)
+	if agRes.ExternalID != "agy-uuid-9" || agRes.FinalOutput != "Refactored handler." || agRes.Usage.ThinkingTokens != 400 || agRes.Usage.InputTokens != 1000 {
 		t.Fatalf("unexpected agy parse result: %+v", agRes)
 	}
 }

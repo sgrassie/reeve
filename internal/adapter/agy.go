@@ -98,16 +98,64 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 	if cid, ok := raw["conversation_id"].(string); ok && cid != "" {
 		res.ExternalID = cid
 	}
+
+	evName, _ := raw["event"].(string)
+	switch evName {
+	case "step_update":
+		su, _ := raw["step_update"].(map[string]any)
+		if su == nil {
+			return
+		}
+		if cid, ok := su["conversation_id"].(string); ok && cid != "" {
+			res.ExternalID = cid
+		}
+		if td, ok := su["text_delta"].(string); ok && td != "" {
+			textBuf.WriteString(td)
+			if emit != nil {
+				emit(StreamEvent{Kind: "text", Text: td})
+			}
+		}
+		if th, ok := su["thinking_delta"].(string); ok && th != "" && emit != nil {
+			emit(StreamEvent{Kind: "thought", Text: th})
+		}
+		if toolName, ok := su["tool_name"].(string); ok && toolName != "" && emit != nil {
+			argsBytes, _ := json.Marshal(su["tool_args"])
+			emit(StreamEvent{Kind: "tool_call", ToolName: toolName, ToolArgs: string(argsBytes)})
+		}
+		return
+
+	case "result":
+		rr, _ := raw["result"].(map[string]any)
+		if rr == nil {
+			return
+		}
+		if cid, ok := rr["conversation_id"].(string); ok && cid != "" {
+			res.ExternalID = cid
+		}
+		if resp, ok := rr["response"].(string); ok && resp != "" {
+			res.FinalOutput = strings.TrimSpace(resp)
+		}
+		if uMap, ok := rr["usage"].(map[string]any); ok {
+			u := UsageDelta{
+				InputTokens:     asInt64(uMap["input_tokens"]),
+				OutputTokens:    asInt64(uMap["output_tokens"]),
+				ThinkingTokens:  asInt64(uMap["thinking_tokens"]),
+				CacheReadTokens: asInt64(uMap["cache_read_tokens"]),
+			}
+			res.Usage.Add(u)
+			if emit != nil {
+				emit(StreamEvent{Kind: "usage", Usage: &u})
+			}
+		}
+		return
+	}
+
+	// Fallback for flat `--output-format json` objects.
 	if resp, ok := raw["response"].(string); ok && resp != "" {
-		res.FinalOutput = resp
+		res.FinalOutput = strings.TrimSpace(resp)
 		textBuf.WriteString(resp)
 		if emit != nil {
 			emit(StreamEvent{Kind: "text", Text: resp})
-		}
-	} else if delta, ok := raw["delta"].(string); ok && delta != "" {
-		textBuf.WriteString(delta)
-		if emit != nil {
-			emit(StreamEvent{Kind: "text", Text: delta})
 		}
 	}
 	if uMap, ok := raw["usage"].(map[string]any); ok {
