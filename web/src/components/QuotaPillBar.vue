@@ -1,0 +1,376 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { api, formatResetCountdown, formatTokens } from '../api'
+import type { PoolStatus, WindowStatus } from '../types'
+
+defineProps<{
+  quotas: PoolStatus[]
+}>()
+
+const emit = defineEmits<{
+  refresh: []
+  openQuotas: []
+  notify: [text: string, kind?: 'info' | 'error']
+}>()
+
+const openPoolId = ref<string | null>(null)
+const probing = ref(false)
+const rootEl = ref<HTMLElement | null>(null)
+
+const pillLabels: Record<string, string> = {
+  'agy-sub': 'Antigravity',
+  'claude-sub': 'Claude',
+  'codex-sub': 'Codex',
+  'local-llama': 'local-llama',
+}
+
+function pillLabel(ps: PoolStatus): string {
+  return pillLabels[ps.pool.id] || ps.pool.display_name || ps.pool.id
+}
+
+function pillClass(ps: PoolStatus): string {
+  const w5 = ps.windows['5h']
+  const w7 = ps.windows['7d']
+  const wl = ps.windows['local']
+  const pct = Math.max(w5?.utilization_pct ?? -1, w7?.utilization_pct ?? -1, wl?.utilization_pct ?? -1)
+  if (pct >= 85) return 'red'
+  if (pct >= 60) return 'amber'
+  return 'green'
+}
+
+function pillSummary(ps: PoolStatus): string {
+  const label = pillLabel(ps)
+  if (ps.pool.plan_type === 'sub_shared') {
+    const w = ps.windows['shared']
+    return `${label} ${formatTokens(w?.usage.total_tokens ?? 0)}`
+  }
+  if (ps.pool.plan_type === 'local') {
+    const w = ps.windows['local']
+    const slots = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}% slots` : 'local'
+    return `${label} · ${slots}`
+  }
+  const w5 = ps.windows['5h']
+  const pct = w5?.utilization_pct !== undefined ? ` ${w5.utilization_pct.toFixed(0)}%` : ''
+  const tok = w5?.utilization_pct === undefined ? ` ${formatTokens(w5?.usage.total_tokens ?? 0)}` : ''
+  const reset = w5?.resets_in_sec ? ` ↻${formatResetCountdown(w5.resets_in_sec)}` : ''
+  return `${label}${pct}${tok}${reset}`
+}
+
+function orderedWindows(ps: PoolStatus): WindowStatus[] {
+  const order = ['5h', '7d', 'shared', 'local', '24h']
+  return order.filter((k) => ps.windows[k]).map((k) => ps.windows[k])
+}
+
+function windowTitle(kind: string): string {
+  switch (kind) {
+    case '5h':
+      return '5-Hour Window'
+    case '7d':
+      return '7-Day Window'
+    case 'local':
+      return 'Local Inference Server'
+    case 'shared':
+      return 'Shared Workspace Pool'
+    default:
+      return `${kind} Window`
+  }
+}
+
+function barColor(pct?: number): string {
+  if (pct === undefined) return 'var(--primary)'
+  if (pct >= 85) return 'var(--red)'
+  if (pct >= 60) return 'var(--amber)'
+  return 'var(--green)'
+}
+
+function formatResetClock(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const now = new Date()
+  const sameDay = d.toDateString() === now.toDateString()
+  if (sameDay) {
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  }
+  return d.toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })
+}
+
+function parseMeta(raw?: string): Record<string, unknown> {
+  if (!raw) return {}
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return {}
+  }
+}
+
+function basename(path: unknown): string {
+  if (typeof path !== 'string' || !path) return ''
+  const parts = path.split('/')
+  return parts[parts.length - 1] || path
+}
+
+function togglePool(poolId: string) {
+  openPoolId.value = openPoolId.value === poolId ? null : poolId
+}
+
+async function probeNow() {
+  probing.value = true
+  try {
+    await api.probeQuotas()
+    emit('refresh')
+    emit('notify', 'Probed live quotas')
+  } catch (err) {
+    emit('notify', (err as Error).message, 'error')
+  } finally {
+    probing.value = false
+  }
+}
+
+function openQuotasTab() {
+  openPoolId.value = null
+  emit('openQuotas')
+}
+
+function onDocClick(ev: MouseEvent) {
+  if (!openPoolId.value) return
+  if (rootEl.value && !rootEl.value.contains(ev.target as Node)) {
+    openPoolId.value = null
+  }
+}
+
+function onDocKey(ev: KeyboardEvent) {
+  if (ev.key === 'Escape' && openPoolId.value) {
+    openPoolId.value = null
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKey)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKey)
+})
+</script>
+
+<template>
+  <div ref="rootEl" class="quota-strip">
+    <div v-for="ps in quotas" :key="ps.pool.id" class="pill-wrap">
+      <button
+        type="button"
+        class="quota-pill mono"
+        :class="[pillClass(ps), { active: openPoolId === ps.pool.id }]"
+        :aria-expanded="openPoolId === ps.pool.id"
+        @click.stop="togglePool(ps.pool.id)"
+      >
+        <span>{{ pillSummary(ps) }}</span>
+        <span class="caret">{{ openPoolId === ps.pool.id ? '▴' : '▾' }}</span>
+      </button>
+
+      <div v-if="openPoolId === ps.pool.id" class="popover" @click.stop>
+        <div class="pop-header">
+          <div>
+            <div class="pop-title">{{ pillLabel(ps) }}</div>
+            <div class="muted mono pop-sub">{{ ps.pool.display_name }} · {{ ps.pool.provider }}</div>
+          </div>
+          <span class="badge">{{ ps.pool.plan_type }}</span>
+        </div>
+
+        <div class="pop-windows">
+          <div v-for="w in orderedWindows(ps)" :key="w.window_kind" class="pop-win">
+            <div class="pop-win-head">
+              <strong>{{ windowTitle(w.window_kind) }}</strong>
+              <span class="badge" :class="w.source === 'cli_live' || w.source === 'local_probe' ? 'green' : ''">
+                {{ w.source }}
+              </span>
+            </div>
+
+            <div v-if="w.utilization_pct !== undefined" class="progress-track">
+              <div
+                class="progress-fill"
+                :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: barColor(w.utilization_pct) }"
+              />
+            </div>
+
+            <div class="pop-metrics mono">
+              <span v-if="w.utilization_pct !== undefined">
+                <strong>{{ w.utilization_pct.toFixed(1) }}%</strong> used
+              </span>
+              <span>{{ formatTokens(w.usage.total_tokens) }} tok</span>
+            </div>
+
+            <div
+              v-if="ps.pool.plan_type !== 'sub_shared' && ps.pool.plan_type !== 'local'"
+              class="pop-reset"
+            >
+              <template v-if="w.resets_in_sec">
+                <span class="muted">Resets in</span>
+                <strong class="mono">{{ formatResetCountdown(w.resets_in_sec) }}</strong>
+                <span v-if="w.resets_at" class="muted mono">({{ formatResetClock(w.resets_at) }})</span>
+              </template>
+              <span v-else class="muted">Reset time not reported yet</span>
+            </div>
+
+            <div
+              v-if="ps.pool.plan_type === 'local' && parseMeta(w.raw_meta_json).n_ctx"
+              class="pop-extra muted mono"
+            >
+              <div>Model: {{ basename(parseMeta(w.raw_meta_json).model_path) || 'loaded' }}</div>
+              <div>
+                Slots: {{ parseMeta(w.raw_meta_json).active_slots ?? 0 }}/{{ parseMeta(w.raw_meta_json).total_slots }}
+                · Context: {{ parseMeta(w.raw_meta_json).n_ctx }}
+              </div>
+            </div>
+
+            <div
+              v-if="parseMeta(w.raw_meta_json)[`cli_messages_${w.window_kind}`]"
+              class="pop-extra muted mono"
+            >
+              {{ parseMeta(w.raw_meta_json)[`cli_messages_${w.window_kind}`] }} msgs
+              <template v-if="parseMeta(w.raw_meta_json)[`cli_cache_read_${w.window_kind}`]">
+                · {{ formatTokens(Number(parseMeta(w.raw_meta_json)[`cli_cache_read_${w.window_kind}`])) }} cache read
+              </template>
+            </div>
+          </div>
+        </div>
+
+        <div class="pop-footer">
+          <button type="button" class="pop-btn" :disabled="probing" @click="probeNow">
+            {{ probing ? 'Probing…' : 'Probe Now' }}
+          </button>
+          <button type="button" class="pop-btn link" @click="openQuotasTab">
+            Quotas &amp; Fleet →
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.quota-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.pill-wrap {
+  position: relative;
+}
+.quota-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+}
+.quota-pill.green {
+  color: var(--green);
+  border-color: rgba(74, 222, 128, 0.4);
+  background: var(--green-bg);
+}
+.quota-pill.amber {
+  color: var(--amber);
+  border-color: rgba(251, 191, 36, 0.45);
+  background: var(--amber-bg);
+}
+.quota-pill.red {
+  color: var(--red);
+  border-color: rgba(248, 113, 113, 0.45);
+  background: var(--red-bg);
+}
+.quota-pill.active {
+  box-shadow: 0 0 0 2px rgba(167, 139, 250, 0.45);
+}
+.caret {
+  font-size: 10px;
+  opacity: 0.75;
+}
+.popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 310px;
+  z-index: 60;
+  background: var(--bg-elev);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 12px 14px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.pop-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pop-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+.pop-sub {
+  font-size: 11px;
+}
+.pop-windows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.pop-win {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pop-win-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+.pop-metrics {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+}
+.pop-reset {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.pop-extra {
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.pop-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.pop-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+}
+.pop-btn.link {
+  color: var(--primary);
+  border-color: rgba(167, 139, 250, 0.35);
+  background: var(--primary-bg);
+}
+</style>

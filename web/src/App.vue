@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { api, formatResetCountdown, formatTokens, subscribeEvents } from './api'
+import { api, subscribeEvents } from './api'
 import ConsoleView from './components/ConsoleView.vue'
 import MemoryView from './components/MemoryView.vue'
+import QuotaPillBar from './components/QuotaPillBar.vue'
 import QuotasView from './components/QuotasView.vue'
 import WorktreesView from './components/WorktreesView.vue'
 import type {
@@ -156,30 +157,6 @@ async function bootstrap() {
   }
 }
 
-function pillClass(ps: PoolStatus): string {
-  const w = ps.windows['5h'] || ps.windows['local'] || ps.windows['shared']
-  if (!w || w.utilization_pct === undefined) return 'green'
-  if (w.utilization_pct >= 85) return 'red'
-  if (w.utilization_pct >= 60) return 'amber'
-  return 'green'
-}
-
-function pillSummary(ps: PoolStatus): string {
-  if (ps.pool.plan_type === 'sub_shared') {
-    const w = ps.windows['shared']
-    return `${ps.pool.id} ${formatTokens(w?.usage.total_tokens ?? 0)} (shared)`
-  }
-  if (ps.pool.plan_type === 'local') {
-    const w = ps.windows['local']
-    const slots = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}% slots` : 'local'
-    return `${ps.pool.id} ${formatTokens(w?.usage.total_tokens ?? 0)} · ${slots}`
-  }
-  const w5 = ps.windows['5h']
-  const pct = w5?.utilization_pct !== undefined ? ` ${w5.utilization_pct.toFixed(0)}%` : ''
-  const reset = w5?.resets_in_sec ? ` ↻${formatResetCountdown(w5.resets_in_sec)}` : ''
-  return `${ps.pool.id} ${formatTokens(w5?.usage.total_tokens ?? 0)}${pct}${reset}`
-}
-
 onMounted(() => {
   void bootstrap()
   pollTimer = window.setInterval(() => {
@@ -204,11 +181,12 @@ onBeforeUnmount(() => {
           orch: {{ activeSession.orchestrator_agent }}
         </span>
       </div>
-      <div class="quota-strip">
-        <span v-for="ps in quotas" :key="ps.pool.id" class="badge mono" :class="pillClass(ps)">
-          {{ pillSummary(ps) }}
-        </span>
-      </div>
+      <QuotaPillBar
+        :quotas="quotas"
+        @refresh="refreshFleet"
+        @open-quotas="activeTab = 'quotas'"
+        @notify="notify"
+      />
     </header>
 
     <div class="layout">
