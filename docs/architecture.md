@@ -258,7 +258,7 @@ Each CLI adapter implements `AgentAdapter` (`ID`, `Health`, `StartRun`, `ProbeQu
 | `agy` | `agy -p --output-format stream-json` | `--conversation <id>` | `.agents/mcp_config.json` (excluded in `.git/info/exclude`) | `--mode accept-edits --sandbox` |
 | `codex` | `codex exec --json` | `codex exec resume <id>` | `-c mcp_servers...` / temp config | `--sandbox workspace-write` |
 
-The Claude adapter pre-approves the scoped MCP tools for the run's role through `--allowedTools`. `workspace_merge` is deliberately excluded for the orchestrator, so merging into the base branch needs a human decision; the other `workspace_*` and `fleet_*` tools are pre-approved. A test in `internal/mcpserver` keeps the list in step with the registered tools.
+The Claude adapter pre-approves the scoped MCP tools for the run's role through `--allowedTools`. For the orchestrator, `workspace_merge` is pre-approved only when `require_merge_approval = true`: the call then queues a pending merge and the user's approval lands it. When `require_merge_approval = false` the tool is withheld, so a Claude orchestrator cannot merge into the base branch directly. The other `workspace_*` and `fleet_*` tools are pre-approved in both cases. A test in `internal/mcpserver` keeps the list in step with the registered tools.
 
 Quota truth hierarchy per pool: `cli_live` > `rate_limit_snapped` > `manual` (`reeve quota calibrate`) > `estimated` (SQLite rolling 5h/7d ledger), plus `local_probe` (`/props`, `/slots`) for `llama-server`.
 

@@ -70,7 +70,7 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 		}
 		defer os.Remove(tmpFile)
 		args = append(args, "--mcp-config", tmpFile)
-		args = append(args, "--allowedTools", strings.Join(ClaudeAllowedTools(req.Role), ","))
+		args = append(args, "--allowedTools", strings.Join(ClaudeAllowedTools(req.Role, req.MergeNeedsApproval), ","))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
@@ -207,8 +207,9 @@ func asInt64(v any) int64 {
 
 // ClaudeAllowedTools returns the --allowedTools entries for the reeve MCP
 // server for the given role. It must match the tools the scoped MCP server
-// registers for that role; a test in internal/mcpserver enforces this.
-func ClaudeAllowedTools(role string) []string {
+// registers for that role, less ClaudeWithheldTools; a test in
+// internal/mcpserver enforces this.
+func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
 	names := []string{
 		"model_list", "model_complete",
 		"memory_search", "memory_get", "memory_list", "memory_put",
@@ -219,10 +220,13 @@ func ClaudeAllowedTools(role string) []string {
 			"fleet_list_agents", "fleet_delegate", "fleet_handoff",
 			"fleet_task_status", "fleet_wait", "fleet_message_worker", "fleet_cancel",
 			"memory_promote",
-			// workspace_merge is deliberately not pre-approved: merging into
-			// the base branch needs a human decision (see ClaudeWithheldTools).
 			"workspace_checkpoint", "workspace_rollback",
 		)
+		if mergeNeedsApproval {
+			// The call only queues a pending merge; the user's approval in
+			// the TUI or Web UI is what lands it on the base branch.
+			names = append(names, "workspace_merge")
+		}
 	}
 	out := make([]string, len(names))
 	for i, n := range names {
@@ -232,5 +236,11 @@ func ClaudeAllowedTools(role string) []string {
 }
 
 // ClaudeWithheldTools lists scoped-server tools deliberately left out of the
-// Claude allowlist.
-var ClaudeWithheldTools = []string{"workspace_merge"}
+// Claude allowlist. workspace_merge is withheld while it would merge into the
+// base branch directly, so that step always has a human decision behind it.
+func ClaudeWithheldTools(mergeNeedsApproval bool) []string {
+	if mergeNeedsApproval {
+		return nil
+	}
+	return []string{"workspace_merge"}
+}

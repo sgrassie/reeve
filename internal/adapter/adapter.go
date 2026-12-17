@@ -71,6 +71,9 @@ type RunRequest struct {
 	ExtraArgs        []string
 	Env              map[string]string
 	EnsureExclude    func(ctx context.Context, worktreePath, relPath string) error
+	// MergeNeedsApproval reports whether workspace_merge queues a pending
+	// merge for the user (require_merge_approval) and does not merge directly.
+	MergeNeedsApproval bool
 	// OnProcessStart is called once after the subprocess starts; may be nil.
 	OnProcessStart func(pid int)
 }

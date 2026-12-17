@@ -296,7 +296,10 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	proj, _ := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	proj, err := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := New(st, stubControlPlane{})
 
 	for _, role := range []string{store.RoleWorker, store.RoleOrchestrator} {
@@ -306,30 +309,36 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		registered := map[string]bool{}
-		var want []string
-		for _, tool := range tools.Tools {
-			registered[tool.Name] = true
-			if !slices.Contains(adapter.ClaudeWithheldTools, tool.Name) {
-				want = append(want, "mcp__reeve__"+tool.Name)
+		for _, mergeNeedsApproval := range []bool{false, true} {
+			// workspace_merge is the one tool withheld from Claude, and only
+			// while a merge would land without the user's approval.
+			withheld := adapter.ClaudeWithheldTools(mergeNeedsApproval)
+			if mergeNeedsApproval && len(withheld) != 0 {
+				t.Fatalf("no tool should be withheld when merges need approval, got %v", withheld)
 			}
-		}
-		if role == store.RoleOrchestrator {
-			for _, w := range adapter.ClaudeWithheldTools {
-				if !registered[w] {
-					t.Fatalf("withheld tool %q is not registered for the orchestrator", w)
+			if !mergeNeedsApproval && !slices.Equal(withheld, []string{"workspace_merge"}) {
+				t.Fatalf("withheld tools without merge approval = %v", withheld)
+			}
+			registered := map[string]bool{}
+			var want []string
+			for _, tool := range tools.Tools {
+				registered[tool.Name] = true
+				if !slices.Contains(withheld, tool.Name) {
+					want = append(want, "mcp__reeve__"+tool.Name)
 				}
 			}
-		}
-		got := adapter.ClaudeAllowedTools(role)
-		sort.Strings(want)
-		sort.Strings(got)
-		if len(want) != len(got) {
-			t.Fatalf("%s: allowlist %v, scoped tools %v", role, got, want)
-		}
-		for i := range want {
-			if want[i] != got[i] {
-				t.Fatalf("%s: allowlist %v, scoped tools %v", role, got, want)
+			if role == store.RoleOrchestrator {
+				for _, w := range withheld {
+					if !registered[w] {
+						t.Fatalf("withheld tool %q is not registered for the orchestrator", w)
+					}
+				}
+			}
+			got := adapter.ClaudeAllowedTools(role, mergeNeedsApproval)
+			sort.Strings(want)
+			sort.Strings(got)
+			if !slices.Equal(want, got) {
+				t.Fatalf("%s (merge approval %v): allowlist %v, scoped tools %v", role, mergeNeedsApproval, got, want)
 			}
 		}
 	}

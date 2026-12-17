@@ -363,7 +363,12 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	b.WriteString("For substantial work, identify subtasks worth delegating and use fleet_list_agents to discover installed CLI workers and configured model aliases. Handle simple questions directly.\n")
 	b.WriteString("Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree. Give each worker a clear task and expected result.\n")
 	b.WriteString("Use model_complete for bounded tasks such as summarisation, analysis, or a second opinion. Endpoints receive the prompt and any attached files. Send only relevant context and exclude credentials and secrets.\n")
-	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_wait to block on several runs, or fleet_task_status to poll one. Inspect changes with workspace_diff and use workspace_merge when the user requests integration. Use memory tools for durable project decisions.\n")
+	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_wait to block on several runs, or fleet_task_status to poll one. Inspect changes with workspace_diff. Use memory tools for durable project decisions.\n")
+	if c.cfg.Daemon.MergeApprovalRequired() {
+		b.WriteString("Use workspace_merge when the user requests integration; it queues the merge for the user's approval and does not merge by itself.\n")
+	} else {
+		b.WriteString("Use workspace_merge when the user requests integration; it merges into the base branch immediately. If the tool is not available to you, tell the user so they can merge the worktree themselves.\n")
+	}
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)
@@ -996,18 +1001,19 @@ func (c *Coordinator) executeRun(
 
 	start := time.Now()
 	res, err := ad.Run(ctx, adapter.RunRequest{
-		OnProcessStart:   onProcessStart,
-		RunID:            run.ID,
-		Role:             run.Role,
-		Prompt:           run.Prompt,
-		WorkDir:          ws.Path,
-		Model:            run.Model,
-		SafetyTier:       run.SafetyTier,
-		ResumeExternalID: resumeExtID,
-		MCPURL:           mcpBase + "/" + tok,
-		MCPToken:         tok,
-		SystemAppend:     systemAppend,
-		EnsureExclude:    c.git.EnsurePrivateExclude,
+		OnProcessStart:     onProcessStart,
+		RunID:              run.ID,
+		Role:               run.Role,
+		Prompt:             run.Prompt,
+		WorkDir:            ws.Path,
+		Model:              run.Model,
+		SafetyTier:         run.SafetyTier,
+		ResumeExternalID:   resumeExtID,
+		MCPURL:             mcpBase + "/" + tok,
+		MCPToken:           tok,
+		SystemAppend:       systemAppend,
+		EnsureExclude:      c.git.EnsurePrivateExclude,
+		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
 	}, func(ev adapter.StreamEvent) {
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, ev.Kind, ev)
 		if ev.RateLimit != nil && ad.Pool() != "" {

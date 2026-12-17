@@ -57,6 +57,34 @@ func TestClaudeScopedMCPPermissions(t *testing.T) {
 	}
 }
 
+// TestClaudeMergeToolFollowsApproval checks that the Claude orchestrator may
+// call workspace_merge only when the merge would be queued for the user's
+// approval, and that a worker never may.
+func TestClaudeMergeToolFollowsApproval(t *testing.T) {
+	const mergeTool = "mcp__reeve__workspace_merge"
+	for _, tc := range []struct {
+		role               string
+		mergeNeedsApproval bool
+		want               bool
+	}{
+		{store.RoleOrchestrator, true, true},
+		{store.RoleOrchestrator, false, false},
+		{store.RoleWorker, true, false},
+		{store.RoleWorker, false, false},
+	} {
+		args := captureAgentArguments(t, func(cfg config.AgentConfig) AgentAdapter { return NewClaude(cfg) }, RunRequest{
+			Role:               tc.role,
+			SafetyTier:         config.SafetyReadOnly,
+			MCPURL:             "http://127.0.0.1/mcp/test",
+			Prompt:             "turn",
+			MergeNeedsApproval: tc.mergeNeedsApproval,
+		})
+		if got := strings.Contains(args, mergeTool); got != tc.want {
+			t.Errorf("role %s, merge approval %v: workspace_merge allowed = %v, want %v", tc.role, tc.mergeNeedsApproval, got, tc.want)
+		}
+	}
+}
+
 func captureAgentArguments(t *testing.T, newAdapter func(config.AgentConfig) AgentAdapter, req RunRequest) string {
 	t.Helper()
 	dir := t.TempDir()
