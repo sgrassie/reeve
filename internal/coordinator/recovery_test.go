@@ -192,3 +192,64 @@ func TestRecoverNoop(t *testing.T) {
 		t.Fatalf("stats = %+v, want zero", stats)
 	}
 }
+
+// TestRunRecordsAndClearsProcess pins the executeRun wiring: the agent PID is
+// recorded while the run is live and removed once it finishes.
+func TestRunRecordsAndClearsProcess(t *testing.T) {
+	ctx := context.Background()
+	started := make(chan int, 1)
+	release := make(chan struct{})
+	worker := adapter.NewMock("codex", "codex-sub", func(hctx context.Context, req adapter.RunRequest, emit func(adapter.StreamEvent)) (*adapter.RunResult, error) {
+		cmd, _ := startSleeper(t)
+		if req.OnProcessStart == nil {
+			t.Error("OnProcessStart is nil")
+		} else {
+			req.OnProcessStart(cmd.Process.Pid)
+		}
+		started <- cmd.Process.Pid
+		select {
+		case <-release:
+		case <-hctx.Done():
+			return nil, hctx.Err()
+		}
+		return &adapter.RunResult{FinalOutput: "ok"}, nil
+	})
+	coord, proj, sess := newTestCoordinator(t, 2, worker)
+	res, err := coord.Delegate(ctx, mcpserver.RunScope{ProjectID: proj.ID, SessionID: sess.ID, Role: store.RoleOrchestrator},
+		mcpserver.DelegateInput{Agent: "codex", Prompt: "work", WorkspaceName: "feat", Async: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runID := res.(map[string]any)["run_id"].(string)
+	var pid int
+	select {
+	case pid = <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler never started")
+	}
+
+	procs, err := coord.Store().ListRunProcesses(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(procs) != 1 || procs[0].RunID != runID || procs[0].PID != pid {
+		t.Fatalf("run processes = %+v, want one for %s pid %d", procs, runID, pid)
+	}
+	want, err := adapter.ProcessStartTime(ctx, pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if procs[0].StartedAt != want {
+		t.Fatalf("StartedAt = %q, want %q", procs[0].StartedAt, want)
+	}
+
+	close(release)
+	waitFor(t, func() bool {
+		r, err := coord.Store().GetRun(ctx, runID)
+		return err == nil && r.Status == store.RunCompleted
+	})
+	waitFor(t, func() bool {
+		left, err := coord.Store().ListRunProcesses(ctx)
+		return err == nil && len(left) == 0
+	})
+}
