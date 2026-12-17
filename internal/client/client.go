@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type FleetInfo struct {

@@ -7,6 +7,7 @@ import type {
   PoolStatus,
   Project,
   Run,
+  RunEvent,
   Session,
   SSEEnvelope,
   Workspace,
@@ -57,6 +58,8 @@ export const api = {
     }),
   getSession: (sessionId: string) =>
     req<{ session: Session; runs: Run[] }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`),
+  runEvents: (runId: string) =>
+    req<{ events: RunEvent[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/events`).then((r) => r.events || []),
   sendPrompt: (sessionId: string, prompt: string) =>
     req<{ run: Run }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, {
       method: 'POST',
@@ -125,13 +128,20 @@ export const api = {
     }),
 }
 
-export function subscribeEvents(sessionId: string, onEvent: (env: SSEEnvelope) => void): () => void {
+export function subscribeEvents(
+  sessionId: string,
+  onEvent: (env: SSEEnvelope) => void,
+  onConnection: (connected: boolean) => void,
+): () => void {
   const url = sessionId ? `/api/v1/events?session_id=${encodeURIComponent(sessionId)}` : '/api/v1/events'
   const es = new EventSource(url)
   const types = [
     'run.text',
     'run.thought',
     'run.tool_call',
+    'run.tool_result',
+    'run.usage',
+    'run.rate_limit',
     'run.handoff',
     'run.status',
     'run.error',
@@ -141,6 +151,8 @@ export function subscribeEvents(sessionId: string, onEvent: (env: SSEEnvelope) =
     'merge.rejected',
     'session.orchestrator_switched',
   ]
+  es.addEventListener('connected', () => onConnection(true))
+  es.onerror = () => onConnection(false)
   for (const t of types) {
     es.addEventListener(t, (ev: MessageEvent) => {
       try {

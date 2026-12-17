@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/coordinator"
-	"github.com/stuart/mousagetes/internal/mcpserver"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
-	"github.com/stuart/mousagetes/web"
+	"github.com/stuart/reeve/internal/coordinator"
+	"github.com/stuart/reeve/internal/mcpserver"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
+	"github.com/stuart/reeve/web"
 )
 
 type Server struct {
@@ -386,6 +386,10 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
 	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -404,6 +408,10 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 	}
 	sess, err := s.coord.SwitchOrchestrator(r.Context(), id, body.Agent, body.Model)
 	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

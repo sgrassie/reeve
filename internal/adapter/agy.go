@@ -3,13 +3,16 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
-	"path/filepath"
+	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
 )
 
 type AntigravityAdapter struct {
@@ -29,7 +32,7 @@ func (a *AntigravityAdapter) Health(_ context.Context) HealthStatus {
 	return checkBinaryHealth("agy", a.cfg.Pool, a.cfg.Binary)
 }
 
-func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (*RunResult, error) {
+func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (_ *RunResult, runErr error) {
 	prompt := req.Prompt
 	if strings.TrimSpace(req.SystemAppend) != "" {
 		prompt = req.SystemAppend + "\n\n" + prompt
@@ -66,7 +69,11 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		if err != nil {
 			return nil, fmt.Errorf("inject agy mcp config: %w", err)
 		}
-		defer cleanup()
+		defer func() {
+			if err := cleanup(); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("restore agy mcp config: %w", err))
+			}
+		}()
 	}
 
 	args = append(args, a.cfg.ExtraArgs...)
@@ -172,42 +179,175 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 	}
 }
 
-func injectAntigravityMCP(ctx context.Context, workDir, mcpURL string, ensureExclude func(context.Context, string, string) error) (func(), error) {
-	relPath := ".agents/mcp_config.json"
-	if ensureExclude != nil {
-		if err := ensureExclude(ctx, workDir, relPath); err != nil {
-			return nil, err
-		}
-	}
-	fullPath := filepath.Join(workDir, relPath)
-	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
+const (
+	agyConfigName  = "mcp_config.json"
+	agyStagingDir  = ".reeve-mcp"
+	agyReplacement = agyStagingDir + "/injected.json"
+	agyBackup      = agyStagingDir + "/original.json"
+)
+
+func injectAntigravityMCP(ctx context.Context, workDir, mcpURL string, ensureExclude func(context.Context, string, string) error) (func() error, error) {
+	root, err := os.OpenRoot(workDir)
+	if err != nil {
 		return nil, err
 	}
-	prevData, prevErr := os.ReadFile(fullPath)
+	defer root.Close()
+	if err := root.Mkdir(".agents", 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, err
+	}
+	dirInfo, err := root.Lstat(".agents")
+	if err != nil {
+		return nil, err
+	}
+	if !dirInfo.IsDir() {
+		return nil, fmt.Errorf(".agents must be a real directory")
+	}
+	dir, err := root.OpenRoot(".agents")
+	if err != nil {
+		return nil, err
+	}
+	lock, err := dir.Open(".")
+	if err != nil {
+		dir.Close()
+		return nil, err
+	}
+	release := func() {
+		lock.Close()
+		dir.Close()
+	}
+	installed := false
+	defer func() {
+		if !installed {
+			release()
+		}
+	}()
+	openedDir, err := lock.Stat()
+	if err != nil || !os.SameFile(dirInfo, openedDir) {
+		return nil, fmt.Errorf("cannot safely open .agents directory")
+	}
+	// Lock the directory inode so aliases and separate daemon processes share
+	// the exclusion. Never wait on a parent run that may be delegating here.
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errors.New("Antigravity is already using this worktree's MCP config. Choose another agent or worktree, or retry when the run finishes")
+		}
+		return nil, fmt.Errorf("lock .agents directory: %w", err)
+	}
 
-	doc := map[string]any{"mcpServers": map[string]any{}}
-	if prevErr == nil {
-		_ = json.Unmarshal(prevData, &doc)
-		if _, ok := doc["mcpServers"].(map[string]any); !ok {
-			doc["mcpServers"] = map[string]any{}
+	doc := map[string]json.RawMessage{}
+	servers := map[string]json.RawMessage{}
+	previous, err := dir.Lstat(agyConfigName)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if previous != nil {
+		if !previous.Mode().IsRegular() {
+			return nil, fmt.Errorf(".agents/%s must be a regular file", agyConfigName)
+		}
+		file, err := dir.OpenFile(agyConfigName, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return nil, err
+		}
+		opened, err := file.Stat()
+		if err != nil || !os.SameFile(previous, opened) {
+			file.Close()
+			return nil, fmt.Errorf("cannot safely read .agents/%s", agyConfigName)
+		}
+		data, err := io.ReadAll(file)
+		file.Close()
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &doc); err != nil || doc == nil {
+			return nil, fmt.Errorf(".agents/%s must contain a JSON object", agyConfigName)
+		}
+		if field, ok := doc["mcpServers"]; ok {
+			if err := json.Unmarshal(field, &servers); err != nil || servers == nil {
+				return nil, fmt.Errorf(".agents/%s mcpServers must be a JSON object", agyConfigName)
+			}
 		}
 	}
-	servers := doc["mcpServers"].(map[string]any)
-	servers["mousagetes"] = map[string]any{
-		"serverUrl": mcpURL,
+
+	if ensureExclude != nil {
+		paths := []string{".agents/" + agyConfigName, ".agents/" + agyStagingDir}
+		cmd := exec.CommandContext(ctx, "git", "ls-files", "--cached", "--", paths[0], paths[1])
+		cmd.Dir = workDir
+		tracked, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("check whether Antigravity config paths are tracked: %w", err)
+		}
+		if len(tracked) > 0 {
+			return nil, errors.New("Antigravity MCP config paths are tracked. Choose another agent")
+		}
+		for _, path := range paths {
+			if err := ensureExclude(ctx, workDir, path); err != nil {
+				return nil, err
+			}
+		}
+	}
+	entry, err := json.Marshal(map[string]string{"serverUrl": mcpURL})
+	if err != nil {
+		return nil, err
+	}
+	servers["reeve"] = entry
+	doc["mcpServers"], err = json.Marshal(servers)
+	if err != nil {
+		return nil, err
 	}
 	out, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(fullPath, out, 0o644); err != nil {
+	if err := dir.Mkdir(agyStagingDir, 0o700); err != nil {
+		return nil, fmt.Errorf("check .agents/%s for an existing Antigravity config backup before retrying: %w", agyStagingDir, err)
+	}
+	defer func() {
+		if !installed {
+			_ = dir.Remove(agyReplacement)
+			_ = dir.Remove(agyBackup)
+			_ = dir.Remove(agyStagingDir)
+		}
+	}()
+	f, err := dir.OpenFile(agyReplacement, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
 		return nil, err
 	}
-	return func() {
-		if prevErr == nil {
-			_ = os.WriteFile(fullPath, prevData, 0o644)
-		} else {
-			_ = os.Remove(fullPath)
+	_, writeErr := f.Write(out)
+	injected, statErr := f.Stat()
+	if err := errors.Join(writeErr, statErr, f.Close()); err != nil {
+		return nil, err
+	}
+	if previous != nil {
+		if !sameAntigravityConfig(dir, previous) {
+			return nil, fmt.Errorf(".agents/%s changed during setup", agyConfigName)
 		}
+		if err := dir.Link(agyConfigName, agyBackup); err != nil {
+			return nil, err
+		}
+		if err := dir.Rename(agyReplacement, agyConfigName); err != nil {
+			return nil, err
+		}
+	} else if err := dir.Link(agyReplacement, agyConfigName); err != nil {
+		return nil, err
+	}
+	installed = true
+	return func() error {
+		defer release()
+		if !sameAntigravityConfig(dir, injected) {
+			return fmt.Errorf(".agents/%s changed during the run. Inspect .agents/%s before retrying", agyConfigName, agyStagingDir)
+		}
+		if previous != nil {
+			if err := dir.Rename(agyBackup, agyConfigName); err != nil {
+				return err
+			}
+		} else if err := errors.Join(dir.Remove(agyConfigName), dir.Remove(agyReplacement)); err != nil {
+			return err
+		}
+		return dir.Remove(agyStagingDir)
 	}, nil
+}
+
+func sameAntigravityConfig(dir *os.Root, expected os.FileInfo) bool {
+	current, err := dir.Lstat(agyConfigName)
+	return err == nil && os.SameFile(expected, current) && expected.Size() == current.Size() && expected.ModTime().Equal(current.ModTime())
 }

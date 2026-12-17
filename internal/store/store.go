@@ -417,12 +417,14 @@ func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session,
 	return out, rows.Err()
 }
 
-// UpdateSessionOrchestrator switches the active orchestrator for a session and clears the
-// previous CLI's native external session ID so the new orchestrator starts cleanly with shared memory.
-func (s *Store) UpdateSessionOrchestrator(ctx context.Context, sessionID, agent, model string) error {
+// UpdateSessionOrchestrator retains the native session only when requested and
+// the adapter stays the same.
+func (s *Store) UpdateSessionOrchestrator(ctx context.Context, sessionID, agent, model string, keepResume bool) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET orchestrator_agent = ?, orchestrator_model = ?, orchestrator_ext_id = '', updated_at = ? WHERE id = ?`,
-		agent, model, formatTime(time.Now().UTC()), sessionID,
+		`UPDATE sessions SET orchestrator_agent = ?, orchestrator_model = ?,
+		 orchestrator_ext_id = CASE WHEN ? AND orchestrator_agent = ? THEN orchestrator_ext_id ELSE '' END,
+		 updated_at = ? WHERE id = ?`,
+		agent, model, keepResume, agent, formatTime(time.Now().UTC()), sessionID,
 	)
 	if err != nil {
 		return fmt.Errorf("update session orchestrator: %w", err)

@@ -1,458 +1,407 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { api, formatTokens } from '../api'
-import type { AgentHealth, Run, Session, SSEEnvelope } from '../types'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { api } from '../api'
+import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
+import type { AgentHealth, ModelInfo, Project, Run, Session, SSEEnvelope } from '../types'
+import AppIcon from './AppIcon.vue'
+import ChatActivity from './ChatActivity.vue'
+import OrchestratorPicker from './OrchestratorPicker.vue'
 
 const props = defineProps<{
+  project: Project | null
   session: Session | null
   runs: Run[]
+  runEvents: Record<string, Map<number, SSEEnvelope>>
   liveEvents: SSEEnvelope[]
   agents: AgentHealth[]
+  models: ModelInfo[]
+  connected: boolean
+  loading: boolean
+  loadError: string
+  switching: boolean
 }>()
 
 const emit = defineEmits<{
   refresh: []
+  sent: [run: Run]
   notify: [text: string, kind?: 'info' | 'error']
+  switchOrchestrator: [agent: string, model: string]
+  openProject: []
 }>()
 
-const promptText = ref('')
-const sending = ref(false)
-const clearedBeforeIdx = ref(0)
+const userPlatform = navigator.platform
+const inspect = ref(readPreference('inspector-open', window.innerWidth > 1080))
+watch(inspect, value => savePreference('inspector-open', value))
+const transcript = ref<HTMLElement>()
+const thread = ref<HTMLElement>()
+const promptField = ref<HTMLTextAreaElement>()
+const following = ref(true)
+const drafts = ref<Record<string, string>>({})
+const positions = new Map<string, { top: number; following: boolean }>()
+let restoringPosition = false
+let expectedScroll: number | undefined
+const submissions = ref<Record<string, { prompt: string; known: Set<string> }>>({})
+let observer: ResizeObserver | undefined
 
-const orchestratorRuns = computed(() => props.runs.filter((r) => r.role === 'orchestrator'))
-const workerRuns = computed(() => props.runs.filter((r) => r.role !== 'orchestrator').slice().reverse())
+const sessionID = computed(() => props.session?.id || '')
+const prompt = computed({
+  get: () => drafts.value[sessionID.value] || '',
+  set: (value: string) => { drafts.value[sessionID.value] = value },
+})
+const turns = computed(() => buildThread(props.runs, props.runEvents))
+const delegates = computed(() => props.runs.filter(run => run.role !== 'orchestrator').slice().reverse())
+const activeDelegates = computed(() => delegates.value.filter(run => isRunning(run.status)).length)
+const submission = computed(() => submissions.value[sessionID.value])
+const pendingPrompt = computed(() => {
+  const pending = submission.value
+  return pending && !props.runs.some(run =>
+    run.role === 'orchestrator' && run.prompt === pending.prompt && !pending.known.has(run.id),
+  ) ? pending.prompt : ''
+})
+const canSend = computed(() => Boolean(props.session && prompt.value.trim() && !submission.value && !props.switching && !props.loading))
+const installedWorkers = computed(() => props.agents
+  .filter(agent => agent.installed)
+  .sort((a, b) => agentName(a.agent_id).localeCompare(agentName(b.agent_id))))
 
-interface ActivityRow {
-  time: string
-  tag: string
-  badgeClass: string
-  summary: string
-  detail?: string
-}
-
-function formatTime(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
-}
-
-function summarizeArgs(raw: unknown): string {
-  if (!raw) return ''
-  let obj: Record<string, unknown> | null = null
-  if (typeof raw === 'string') {
-    try {
-      obj = JSON.parse(raw)
-    } catch {
-      return raw.slice(0, 100)
-    }
-  } else if (typeof raw === 'object') {
-    obj = raw as Record<string, unknown>
+const systemEvents = computed(() => props.liveEvents.slice(-12).reverse().map(event => {
+  const payload = event.payload
+  const labels: Record<string, string> = {
+    'quota.updated': 'Quotas refreshed',
+    'merge.pending': 'Merge approval requested',
+    'merge.rejected': 'Merge rejected',
+    'workspace.merged': 'Workspace merged',
+    'session.orchestrator_switched': 'Orchestrator updated',
   }
-  if (!obj) return ''
-  return Object.entries(obj)
-    .slice(0, 4)
-    .map(([k, v]) => {
-      const s = typeof v === 'string' ? v : JSON.stringify(v)
-      return `${k}=${s.length > 36 ? s.slice(0, 35) + '…' : s}`
-    })
-    .join(' · ')
-}
-
-function formatQuotaEvent(p: Record<string, unknown>): ActivityRow['summary'] {
-  const results = Array.isArray(p.results) ? (p.results as Array<Record<string, unknown>>) : []
-  if (results.length === 0) {
-    if (p.pool_id) return `Updated pool ${p.pool_id}`
-    return 'Quota pools refreshed'
+  return {
+    label: labels[event.type] || event.type,
+    detail: String(payload.workspace || payload.orchestrator_agent || payload.pool_id || ''),
+    time: event.timestamp,
   }
-  const parts: string[] = []
-  for (const r of results) {
-    if (!r.updated) continue
-    const pool = String(r.pool_id || r.provider || '')
-    const meta = (r.meta && typeof r.meta === 'object' ? r.meta : {}) as Record<string, unknown>
-    if (typeof meta.cli_tokens_5h === 'number') {
-      parts.push(`${pool} (${formatTokens(meta.cli_tokens_5h)} / 5h)`)
-    } else if (typeof meta['5h_used_pct'] === 'number') {
-      parts.push(`${pool} (${(meta['5h_used_pct'] as number).toFixed(0)}% / 5h)`)
-    } else if (typeof meta.secondary_used_pct === 'number') {
-      parts.push(`${pool} (${meta.secondary_used_pct}% / 7d)`)
-    } else if (typeof meta.total_slots === 'number') {
-      parts.push(`${pool} (${meta.active_slots ?? 0}/${meta.total_slots} slots)`)
-    } else {
-      parts.push(pool)
-    }
+}))
+
+function onScroll() {
+  const el = transcript.value
+  if (!el || !el.clientHeight || restoringPosition) return
+  if (expectedScroll !== undefined) {
+    const expected = expectedScroll
+    expectedScroll = undefined
+    if (Math.abs(expected - el.scrollTop) < 1) return
   }
-  return parts.length > 0 ? parts.join(' · ') : 'No pool changes'
+  following.value = el.scrollHeight - el.scrollTop - el.clientHeight < 55
 }
 
-function formatEvent(ev: SSEEnvelope): ActivityRow | null {
-  const p = ev.payload || {}
-  const time = formatTime(ev.timestamp)
+function scrollTo(top: number) {
+  const el = transcript.value
+  if (!el?.clientHeight) return
+  expectedScroll = Math.max(0, Math.min(top, el.scrollHeight - el.clientHeight))
+  el.scrollTop = expectedScroll
+}
 
-  switch (ev.type) {
-    case 'quota.updated':
-      return {
-        time,
-        tag: 'quota',
-        badgeClass: 'green',
-        summary: formatQuotaEvent(p),
-      }
-    case 'run.status': {
-      const agent = p.agent ? String(p.agent) : 'agent'
-      const role = p.role ? ` (${p.role})` : ''
-      const ws = p.workspace ? ` in ${p.workspace}` : ''
-      const status = String(p.status || 'updated')
-      return {
-        time,
-        tag: status,
-        badgeClass: status === 'completed' ? 'green' : status === 'running' ? 'amber' : '',
-        summary: `${agent}${role} ${status}${ws}`,
-      }
-    }
-    case 'run.text': {
-      const txt = String(p.text || '').trim()
-      if (!txt) return null
-      return {
-        time,
-        tag: 'reply',
-        badgeClass: 'primary',
-        summary: txt.length > 140 ? txt.slice(0, 139) + '…' : txt,
-      }
-    }
-    case 'run.thought': {
-      const txt = String(p.text || '').trim()
-      if (!txt) return null
-      return {
-        time,
-        tag: 'thought',
-        badgeClass: '',
-        summary: txt.length > 120 ? txt.slice(0, 119) + '…' : txt,
-      }
-    }
-    case 'run.tool_call':
-      return {
-        time,
-        tag: 'tool',
-        badgeClass: 'amber',
-        summary: String(p.tool_name || 'tool'),
-        detail: summarizeArgs(p.tool_args),
-      }
-    case 'run.handoff':
-      return {
-        time,
-        tag: 'handoff',
-        badgeClass: 'green',
-        summary: `${p.workspace} → ${p.to_agent}`,
-        detail: p.checkpoint_id ? `checkpoint ${p.checkpoint_id}` : undefined,
-      }
-    case 'run.error':
-      return {
-        time,
-        tag: 'error',
-        badgeClass: 'red',
-        summary: String(p.error || 'Run failed'),
-      }
-    case 'merge.pending':
-      return {
-        time,
-        tag: 'merge',
-        badgeClass: 'amber',
-        summary: `Approval requested (${p.strategy || 'squash'})`,
-        detail: p.id ? String(p.id) : undefined,
-      }
-    case 'workspace.merged':
-      return {
-        time,
-        tag: 'merged',
-        badgeClass: 'green',
-        summary: `Merged ${p.workspace || 'worktree'}`,
-        detail: p.commit_sha ? String(p.commit_sha).slice(0, 8) : undefined,
-      }
-    case 'merge.rejected':
-      return {
-        time,
-        tag: 'merge',
-        badgeClass: 'red',
-        summary: `Rejected merge ${p.merge_id || ''}`.trim(),
-      }
-    case 'session.orchestrator_switched':
-      return {
-        time,
-        tag: 'orch',
-        badgeClass: 'primary',
-        summary: `Switched orchestrator → ${p.orchestrator_agent || ''}`,
-      }
-    default:
-      return {
-        time,
-        tag: ev.type,
-        badgeClass: '',
-        summary: summarizeArgs(p) || ev.type,
-      }
+function goLatest() {
+  following.value = true
+  scrollTo(transcript.value?.scrollHeight || 0)
+}
+
+function onTranscriptClick(event: MouseEvent) {
+  // Keep the disclosure in view when the user deliberately expands an activity.
+  if ((event.target as Element | null)?.closest('summary')) following.value = false
+}
+
+watch(sessionID, (id, previousID) => {
+  if (previousID && transcript.value?.clientHeight) {
+    positions.set(previousID, { top: transcript.value.scrollTop, following: following.value })
   }
-}
+  following.value = positions.get(id)?.following ?? true
+  restoringPosition = true
+})
 
-const activityFeed = computed<ActivityRow[]>(() =>
-  props.liveEvents
-    .slice(clearedBeforeIdx.value)
-    .slice(-40)
-    .map(formatEvent)
-    .filter((r): r is ActivityRow => r !== null)
-    .reverse(),
-)
+watch([sessionID, () => props.loading], async ([id, loading]) => {
+  if (loading || !restoringPosition) return
+  await nextTick()
+  if (sessionID.value !== id) return
+  if (following.value) goLatest()
+  else scrollTo(positions.get(id)?.top ?? 0)
+  restoringPosition = false
+})
 
-function clearFeed() {
-  clearedBeforeIdx.value = props.liveEvents.length
-}
+onMounted(() => {
+  observer = new ResizeObserver(() => {
+    if (following.value) goLatest()
+  })
+  if (thread.value) observer.observe(thread.value)
+  if (transcript.value) observer.observe(transcript.value)
+})
+onBeforeUnmount(() => observer?.disconnect())
 
 async function submitPrompt() {
-  if (!props.session || !promptText.value.trim() || sending.value) return
-  const text = promptText.value.trim()
-  promptText.value = ''
-  sending.value = true
+  if (!canSend.value) return
+  const id = sessionID.value
+  const text = prompt.value.trim()
+  const known = new Set(props.runs.map(run => run.id))
+  submissions.value[id] = { prompt: text, known }
+  drafts.value[id] = ''
+  await nextTick()
+  if (sessionID.value === id) goLatest()
+
   try {
-    await api.sendPrompt(props.session.id, text)
-    emit('refresh')
+    const run = await api.sendPrompt(id, text)
+    emit('sent', run)
   } catch (err) {
+    // Prompt delivery can fail after the daemon has already saved the failed turn.
+    let saved = sessionID.value === id && !pendingPrompt.value
+    if (!saved) {
+      const snapshot = await api.getSession(id).catch(() => null)
+      saved = Boolean(snapshot?.runs?.some(run => run.role === 'orchestrator' && run.prompt === text && !known.has(run.id)))
+    }
+    if (!saved && !drafts.value[id]) drafts.value[id] = text
     emit('notify', (err as Error).message, 'error')
   } finally {
-    sending.value = false
+    delete submissions.value[id]
+    if (sessionID.value === id) emit('refresh')
   }
 }
 
-function statusBadge(st: string): string {
-  if (st === 'completed') return 'green'
-  if (st === 'running' || st === 'queued') return 'amber'
-  if (st === 'failed' || st === 'cancelled') return 'red'
-  return ''
+function jumpToRun(id: string) {
+  const target = document.getElementById('run-' + id)
+  if (!target) return
+  following.value = false
+  let element: HTMLElement | null = target
+  while (element && element !== transcript.value) {
+    if (element instanceof HTMLDetailsElement) element.open = true
+    element = element.parentElement
+  }
+  target.scrollIntoView({ block: 'nearest' })
+  if (target instanceof HTMLDetailsElement) target.querySelector('summary')?.focus({ preventScroll: true })
+  if (window.innerWidth <= 1080) inspect.value = false
+}
+
+function insertDelegation(kind: 'worker' | 'model', target: string) {
+  const line = kind === 'worker' ? `Delegate to the ${target} worker: ` : `Use the ${target} delegation model to `
+  prompt.value += (prompt.value ? '\n\n' : '') + line
+  if (window.innerWidth <= 1080) inspect.value = false
+  promptField.value?.focus()
 }
 </script>
 
 <template>
-  <div class="console-grid">
-    <section class="chat-panel card">
-      <div class="panel-header">
-        <div>
-          <strong>Orchestrator Conversation</strong>
-          <span v-if="session" class="muted" style="margin-left: 8px">
-            {{ session.title }} · {{ session.orchestrator_agent }}
-          </span>
-        </div>
-        <button @click="emit('refresh')">Refresh</button>
-      </div>
-
-      <div class="transcript">
-        <div v-if="!session" class="muted">No active session. Create one from the sidebar.</div>
-        <div v-else-if="orchestratorRuns.length === 0" class="muted">
-          Send a prompt below to instruct <strong class="mono">{{ session.orchestrator_agent }}</strong>.
-        </div>
-
-        <div v-for="run in orchestratorRuns" :key="run.id" class="turn">
-          <div class="bubble user">
-            <div class="bubble-meta">You</div>
-            <div class="bubble-body">{{ run.prompt }}</div>
+  <div class="console" :class="{ 'inspector-open': inspect }">
+    <section class="chat" aria-label="Conversation">
+      <header class="chat-header">
+        <div class="chat-heading">
+          <h1 :title="session?.title">{{ session?.title || 'Conversation' }}</h1>
+          <div v-if="project" class="chat-context">
+            <AppIcon name="branch" :size="13" />
+            <span class="mono">{{ project.default_branch }}</span>
+            <span class="context-divider" />
+            <span class="connection" :data-connected="connected">
+              {{ connected ? 'Live' : session ? 'Connecting…' : 'Offline' }}
+            </span>
           </div>
-          <div class="bubble assistant">
-            <div class="bubble-meta">
-              <span class="mono">{{ run.agent_id }}</span>
-              <span class="badge" :class="statusBadge(run.status)">{{ run.status }}</span>
+        </div>
+        <div class="chat-tools">
+          <button type="button" class="icon-button" title="Refresh conversation" aria-label="Refresh conversation" :disabled="!session" @click="emit('refresh')">
+            <AppIcon name="refresh" :size="17" />
+          </button>
+          <button type="button" class="icon-button inspector-toggle" :title="inspect ? 'Hide run inspector' : 'Open run inspector'" :aria-label="inspect ? 'Hide run inspector' : 'Open run inspector'" :aria-expanded="inspect" aria-controls="run-inspector" @click="inspect = !inspect">
+            <AppIcon name="inspector" :size="18" />
+          </button>
+        </div>
+      </header>
+
+      <div
+        ref="transcript" class="transcript" :class="{ following }" tabindex="0" aria-label="Conversation history"
+        @scroll.passive="onScroll" @click="onTranscriptClick"
+      >
+        <div ref="thread" class="thread" :class="{ 'thread-empty': turns.length === 0 && !pendingPrompt }">
+          <div v-if="loadError" class="empty-state">
+            <p class="run-error">{{ loadError }}</p>
+            <button type="button" @click="emit('refresh')">Retry</button>
+          </div>
+          <div v-else-if="loading && !turns.length" class="empty-state muted" role="status">Opening conversation…</div>
+          <div v-else-if="!turns.length && !pendingPrompt" class="empty-state">
+            <AppIcon class="empty-icon" name="terminal" :size="31" />
+            <h2>{{ session ? 'Start with a task' : 'Open a project' }}</h2>
+            <p v-if="session">Ask {{ agentName(session.orchestrator_agent) }} to investigate a bug, plan a change or coordinate a worker.</p>
+            <p v-else>Choose a Git repository to start a conversation.</p>
+            <button v-if="!session" type="button" @click="emit('openProject')"><AppIcon name="folder" :size="15" /> Open project</button>
+          </div>
+          <template v-for="run in turns" :key="run.id">
+            <article v-if="run.role === 'orchestrator'" class="turn" :id="'run-' + run.id">
+              <div class="request">
+                <div class="byline"><span>You</span><time :datetime="run.started_at">{{ clockTime(run.started_at) }}</time></div>
+                <p>{{ run.prompt }}</p>
+              </div>
+              <div class="answer">
+                <div class="byline">
+                  <span class="speaker"><AppIcon name="terminal" :size="16" /> {{ agentName(run.agent_id) }}</span>
+                  <span v-if="run.model" class="mono" :title="run.model">{{ modelName(run.model) }}</span>
+                  <span class="run-status" :data-status="run.status">{{ run.status }}</span>
+                </div>
+                <ChatActivity v-for="part in run.parts" :key="part.id" :part="part" />
+                <p v-if="run.error_text" class="run-error">{{ run.error_text }}</p>
+                <p v-else-if="isRunning(run.status)" class="working" role="status">{{ run.parts.length ? 'Working…' : 'Thinking…' }}</p>
+              </div>
+            </article>
+            <ChatActivity v-else :part="{ kind: 'child', id: run.id, run }" />
+          </template>
+          <article v-if="pendingPrompt" class="turn">
+            <div class="request">
+              <div class="byline">You</div>
+              <p>{{ pendingPrompt }}</p>
             </div>
-            <div v-if="run.error_text" class="err-text">{{ run.error_text }}</div>
-            <pre v-else class="bubble-body">{{ run.final_output || (run.status === 'running' ? 'Working...' : '') }}</pre>
-          </div>
+            <p class="working" role="status">Starting {{ agentName(session?.orchestrator_agent || '') }}…</p>
+          </article>
         </div>
       </div>
 
-      <form class="composer" @submit.prevent="submitPrompt">
-        <textarea
-          v-model="promptText"
-          rows="2"
-          placeholder="Instruct the orchestrator (Cmd/Ctrl+Enter to send)..."
-          @keydown.meta.enter.prevent="submitPrompt"
-          @keydown.ctrl.enter.prevent="submitPrompt"
-        />
-        <button type="submit" class="primary" :disabled="sending || !session">
-          {{ sending ? 'Running...' : 'Send' }}
-        </button>
-      </form>
+      <div class="compose-area">
+        <button v-if="!following" type="button" class="jump-latest" @click="goLatest"><AppIcon name="arrowDown" :size="15" /> Latest</button>
+        <div class="composer">
+          <textarea
+            ref="promptField" v-model="prompt" rows="2" aria-label="Message"
+            :placeholder="session ? 'Message ' + agentName(session.orchestrator_agent) + '…' : 'Open a project to message an orchestrator'"
+            :disabled="!session"
+            @keydown.meta.enter.prevent="submitPrompt" @keydown.ctrl.enter.prevent="submitPrompt"
+          />
+          <div class="compose-controls">
+            <OrchestratorPicker :session="session" :agents="agents" :disabled="Boolean(submission) || loading" :switching="switching" @change="(agent, model) => emit('switchOrchestrator', agent, model)" />
+            <span class="shortcut" aria-hidden="true">{{ /Mac/.test(userPlatform) ? '⌘' : 'Ctrl' }} + ↵</span>
+            <button class="primary send" type="button" :disabled="!canSend" aria-label="Send message" @click="submitPrompt">
+              <span>Send</span><AppIcon name="arrowUp" :size="16" />
+            </button>
+          </div>
+        </div>
+      </div>
     </section>
 
-    <aside class="side-stack">
-      <section class="card">
-        <div class="panel-header">
-          <strong>Delegated Workers ({{ workerRuns.length }})</strong>
-        </div>
-        <div v-if="workerRuns.length === 0" class="muted">No delegated worker runs yet.</div>
-        <div v-else class="worker-list">
-          <div v-for="w in workerRuns" :key="w.id" class="worker-item">
-            <div class="worker-head">
-              <span class="mono"><strong>{{ w.agent_id }}</strong></span>
-              <span class="badge" :class="statusBadge(w.status)">{{ w.status }}</span>
-            </div>
-            <div class="muted" style="font-size: 12px">{{ w.prompt }}</div>
-            <div v-if="w.final_output" class="worker-out mono">{{ w.final_output.slice(0, 240) }}</div>
+    <button v-if="inspect" class="inspector-backdrop" type="button" aria-label="Close run inspector" @click="inspect = false" />
+    <aside v-if="inspect" id="run-inspector" class="inspector" aria-label="Run inspector">
+      <header class="inspector-header">
+        <h2>Run inspector</h2>
+        <button type="button" class="icon-button" title="Hide run inspector" aria-label="Hide run inspector" @click="inspect = false"><AppIcon name="x" :size="16" /></button>
+      </header>
+      <div class="inspector-body">
+        <section class="inspector-section">
+          <h3>Delegated runs <span v-if="activeDelegates" class="active-count">{{ activeDelegates }} active</span></h3>
+          <p v-if="!delegates.length" class="inspector-empty">Worker and model calls appear here as the conversation runs.</p>
+          <button v-for="run in delegates" :key="run.id" type="button" class="inspector-row" @click="jumpToRun(run.id)">
+            <AppIcon :name="run.role === 'model_call' ? 'chip' : 'branch'" :size="16" />
+            <span class="row-copy">
+              <strong>{{ agentName(run.agent_id) }}</strong>
+              <span>{{ run.prompt || (run.role === 'model_call' ? 'Model call' : 'Worker') }}</span>
+            </span>
+            <span class="run-status" :data-status="run.status">{{ run.status }}</span>
+          </button>
+        </section>
+        <section class="inspector-section">
+          <h3>Delegation models</h3>
+          <p v-if="!models.length" class="inspector-empty">No model endpoints configured.</p>
+          <button v-for="model in models" :key="model.alias" type="button" class="inspector-row" :disabled="!session" :title="'Draft a request for ' + model.alias" @click="insertDelegation('model', model.alias)">
+            <AppIcon name="chip" :size="16" />
+            <span class="row-copy"><strong>{{ model.alias }}</strong><span class="mono">{{ model.model }}</span></span>
+            <span class="endpoint">{{ endpointKind(model.base_url) }}</span>
+          </button>
+        </section>
+        <section class="inspector-section">
+          <h3>Worker agents</h3>
+          <p v-if="!installedWorkers.length" class="inspector-empty">No CLI agents available.</p>
+          <button v-for="worker in installedWorkers" :key="worker.agent_id" type="button" class="inspector-row" :disabled="!session" :title="'Draft a delegation for ' + agentName(worker.agent_id)" @click="insertDelegation('worker', worker.agent_id)">
+            <AppIcon name="terminal" :size="16" />
+            <span class="row-copy"><strong>{{ agentName(worker.agent_id) }}</strong></span>
+            <AppIcon name="plus" :size="14" />
+          </button>
+        </section>
+        <section v-if="systemEvents.length" class="inspector-section">
+          <h3>Workspace activity</h3>
+          <div v-for="event in systemEvents" :key="event.time + event.label" class="system-event">
+            <div>{{ event.label }} <span v-if="event.detail" class="mono muted">{{ event.detail }}</span></div>
+            <time class="muted" :datetime="event.time">{{ clockTime(event.time) }}</time>
           </div>
-        </div>
-      </section>
-
-      <section class="card">
-        <div class="panel-header">
-          <strong>Live Activity</strong>
-          <button v-if="activityFeed.length > 0" class="clear-btn" @click="clearFeed">Clear</button>
-        </div>
-        <div v-if="activityFeed.length === 0" class="muted">Waiting for live events…</div>
-        <div v-else class="event-feed">
-          <div v-for="(row, idx) in activityFeed" :key="idx" class="event-row">
-            <div class="event-row-head">
-              <span class="badge" :class="row.badgeClass">{{ row.tag }}</span>
-              <span class="muted mono event-time">{{ row.time }}</span>
-            </div>
-            <div class="event-summary">{{ row.summary }}</div>
-            <div v-if="row.detail" class="muted mono event-detail">{{ row.detail }}</div>
-          </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </aside>
   </div>
 </template>
 
 <style scoped>
-.console-grid {
-  display: grid;
-  grid-template-columns: 1.5fr 1fr;
-  gap: 14px;
-  flex: 1;
-  min-height: 0;
-}
-.chat-panel {
+.console { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
+.console.inspector-open { grid-template-columns: minmax(0, 1fr) 267px; }
+.chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.chat-header, .inspector-header {
+  min-height: 72px;
+  border-bottom: 1px solid var(--border);
+  padding: 12px clamp(14px, 2.4vw, 30px);
   display: flex;
-  flex-direction: column;
-  min-height: 520px;
-}
-.panel-header {
-  display: flex;
-  align-items: center;
   justify-content: space-between;
-  margin-bottom: 10px;
-}
-.transcript {
-  flex: 1;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 12px;
-  padding-right: 4px;
 }
-.turn {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.chat-heading { min-width: 0; }
+.chat-heading h1 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-context, .chat-tools { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
+.chat-context { font-size: 12px; padding-top: 2px; }
+.context-divider { height: 11px; width: 1px; background: var(--border-strong); }
+.connection { display: inline-flex; align-items: center; gap: 5px; }
+.connection::before { content: ''; width: 5px; height: 5px; background: var(--amber); border-radius: 50%; }
+.connection[data-connected=true]::before { background: var(--green); }
+.transcript { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.transcript.following { overflow-anchor: none; }
+.thread {
+  width: min(100%, 790px);
+  padding: 26px clamp(14px, 3.5vw, 40px) 22px;
+  margin-inline: auto;
+  display: grid;
+  gap: 22px;
 }
-.bubble {
-  border-radius: 8px;
-  padding: 10px 12px;
-  border: 1px solid var(--border);
+.thread-empty { min-height: 100%; align-items: center; }
+.empty-state { justify-self: center; text-align: center; max-width: 370px; padding: 18px 0 32px; color: var(--text-muted); }
+.empty-icon { color: var(--primary); box-sizing: content-box; padding: 11px; background: var(--primary-bg); border: 1px solid var(--border); border-radius: 13px; }
+.empty-state h2 { font-size: clamp(23px, 3vw, 29px); letter-spacing: -0.04em; color: var(--text); margin: 12px 0 0; font-weight: 680; }
+.empty-state p { margin: 7px 0 15px; }
+.turn { min-width: 0; display: grid; gap: 14px; }
+.turn + .turn { padding-top: 22px; border-top: 1px solid var(--border); }
+.request { border: 1px solid var(--border); border-left-color: var(--primary); padding: 11px 14px; border-radius: 2px 8px 8px 2px; background: var(--bg-panel); }
+.request p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.62; }
+.byline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.byline time { margin-left: auto; }
+.speaker { color: var(--text); font-weight: 660; display: flex; align-items: center; gap: 6px; }
+.speaker svg { color: var(--primary); }
+.byline .run-status { margin-left: auto; }
+.answer { min-width: 0; display: grid; gap: 8px; }
+.working { margin: 0; color: var(--text-muted); font-size: 13px; }
+.compose-area { position: relative; width: min(100%, 790px); margin-inline: auto; padding: 8px clamp(14px, 3.5vw, 40px) 19px; }
+.composer { border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-elev); }
+.composer:focus-within { border-color: var(--primary); }
+.composer textarea { background: transparent; border: 0; display: block; width: 100%; resize: vertical; min-height: 58px; max-height: 32vh; padding: 12px 13px 3px; }
+.compose-controls { display: flex; align-items: center; gap: 9px; padding: 6px 9px 8px; }
+.shortcut { margin-left: auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
+.send { display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 6px 9px; }
+.jump-latest { position: absolute; right: clamp(14px, 3.5vw, 40px); bottom: 100%; display: flex; align-items: center; gap: 5px; font-size: 12px; box-shadow: 0 3px 8px #0005; }
+.inspector { min-height: 0; display: flex; flex-direction: column; background: var(--bg-elev); border-left: 1px solid var(--border); }
+.inspector-header { padding-inline: 15px 10px; }
+.inspector h2 { font-size: 14px; margin: 0; }
+.inspector-body { overflow: auto; }
+.inspector-section { padding: 15px 13px; border-bottom: 1px solid var(--border); }
+.inspector h3 { margin: 0 3px 7px; font-size: 13px; font-weight: 650; }
+.inspector-empty { margin: 0 3px; font-size: 12px; color: var(--text-muted); }
+.active-count { margin-left: 3px; color: var(--amber); font-size: 11px; }
+.inspector-row { display: flex; width: 100%; align-items: center; gap: 7px; background: transparent; border-color: transparent; text-align: left; padding: 5px 4px; color: var(--text-muted); }
+.row-copy { min-width: 0; flex: 1; display: grid; }
+.row-copy strong { color: var(--text); font-size: 12px; font-weight: 600; }
+.row-copy strong, .row-copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-copy span, .endpoint { font-size: 11px; }
+.system-event { display: flex; justify-content: space-between; padding: 4px 3px; gap: 7px; font-size: 12px; overflow-wrap: anywhere; }
+.system-event time { white-space: nowrap; }
+.inspector-backdrop { display: none; }
+@media (max-width: 1080px) {
+  .console.inspector-open { grid-template-columns: minmax(0, 1fr); }
+  .inspector { position: absolute; inset: 0 0 0 auto; z-index: 12; width: min(290px, 88vw); box-shadow: -8px 0 24px #0003; }
+  .inspector-backdrop { display: block; position: absolute; z-index: 11; inset: 0; border: 0; border-radius: 0; background: #080c1299; }
+  .inspector-backdrop:hover:not(:disabled) { background: #080c1299; }
 }
-.bubble.user {
-  background: rgba(56, 189, 248, 0.08);
-  border-color: rgba(56, 189, 248, 0.25);
-}
-.bubble.assistant {
-  background: var(--bg-panel);
-}
-.bubble-meta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12px;
-  color: var(--text-muted);
-  margin-bottom: 4px;
-}
-.bubble-body {
-  margin: 0;
-  white-space: pre-wrap;
-  font-family: inherit;
-  word-break: break-word;
-}
-.err-text {
-  color: var(--red);
-}
-.composer {
-  display: flex;
-  gap: 8px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-.composer textarea {
-  flex: 1;
-  resize: vertical;
-}
-.side-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.worker-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 280px;
-  overflow-y: auto;
-}
-.worker-item {
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 8px 10px;
-  background: var(--bg);
-}
-.worker-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 4px;
-}
-.worker-out {
-  margin-top: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-  white-space: pre-wrap;
-}
-.clear-btn {
-  padding: 3px 8px;
-  font-size: 12px;
-}
-.event-feed {
-  max-height: 300px;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.event-row {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 7px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.event-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.event-time {
-  font-size: 11px;
-}
-.event-summary {
-  font-size: 12.5px;
-  line-height: 1.4;
-  word-break: break-word;
-}
-.event-detail {
-  font-size: 11px;
-  word-break: break-word;
+@media (max-width: 480px) {
+  .shortcut { display: none; }
+  .send { margin-left: auto; }
+  .chat-header { min-height: 65px; }
 }
 </style>

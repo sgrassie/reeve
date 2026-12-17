@@ -1,10 +1,10 @@
-# Mousagetes Architecture & Implementation Plan
+# Reeve Architecture & Implementation Plan
 
-A single-binary Go harness (`mousagetes`) that orchestrates **Claude Code**, **Codex**, **OpenCode**, and **Antigravity (`agy`)** behind a unified TUI and embedded Vue 3 Web UI, with **local `llama.cpp` / OpenAI-compatible models** available as delegatable workers, **shared SQLite + MCP project memory**, **automated git worktree handoffs**, and **subscription quota/reset tracking**.
+A single-binary Go harness (`reeve`) that orchestrates **Claude Code**, **Codex**, **OpenCode**, and **Antigravity (`agy`)** behind a unified TUI and embedded Vue 3 Web UI, with **local `llama.cpp` / OpenAI-compatible models** available as delegatable workers, **shared SQLite + MCP project memory**, **automated git worktree handoffs**, and **subscription quota/reset tracking**.
 
 ## 1. High-Level Architecture
 
-Mousagetes runs a local daemon (`mousagetesd`, auto-started by the CLI) that owns all state, subprocess supervision, git worktrees, and a local MCP control plane. Both the Bubble Tea TUI and the embedded Vue 3 Web UI are thin clients consuming the same HTTP/JSON and SSE API.
+Reeve runs a local daemon (`reeved`, auto-started by the CLI) that owns all state, subprocess supervision, git worktrees, and a local MCP control plane. Both the Bubble Tea TUI and the embedded Vue 3 Web UI are thin clients consuming the same HTTP/JSON and SSE API.
 
 ```mermaid
 flowchart TD
@@ -12,7 +12,7 @@ flowchart TD
     Web["Embedded Vue 3 Web UI"] --> API
     CLI["CLI Subcommands"] --> API
 
-    subgraph Daemon["mousagetesd (Go)"]
+    subgraph Daemon["reeved (Go)"]
         API --> Core["Session & Run Coordinator"]
         Core --> WT["Git Worktree & Checkpoint Manager"]
         Core --> Mem["Shared Memory (SQLite + FTS5)"]
@@ -41,12 +41,12 @@ flowchart TD
 
 - **Unified UI, headless orchestrator**: Whichever agent is selected as primary orchestrator runs headlessly turn-by-turn with structured JSON streaming and native session resumption. Switching the orchestrator mid-project changes only the backend adapter, not the UI, worktrees, or memory.
 - **Workspaces decoupled from agent runs**: A git worktree (`Workspace`) outlives any individual agent invocation. Parallel tasks get separate worktrees; sequential cross-agent handoffs share the same worktree with automatic git checkpoints between runs.
-- **Per-run scoped MCP tokens**: Every spawned agent receives a unique local MCP endpoint (`http://127.0.0.1:<port>/mcp/<run_token>`). Mousagetes derives `(agent, run_id, workspace_id, role)` server-side so only the orchestrator sees `fleet_*` tools and memory writes carry verified provenance.
+- **Per-run scoped MCP tokens**: Every spawned agent receives a unique local MCP endpoint (`http://127.0.0.1:<port>/mcp/<run_token>`). Reeve derives `(agent, run_id, workspace_id, role)` server-side so only the orchestrator sees `fleet_*` tools and memory writes carry verified provenance.
 - **Quota tracked by subscription pool**: Multiple CLIs sharing one subscription (for example, Claude Code and OpenCode backed by Claude) debit the same `quota_pool`.
 
 ## 2. Core Data Model (SQLite + FTS5)
 
-Stored at `~/.local/share/mousagetes/mousagetes.db` (global pools, quota ledger, project registry) with optional per-project export to `.mousagetes/MEMORY.md`. Uses pure-Go `modernc.org/sqlite` in WAL mode.
+Stored at `~/.local/share/reeve/reeve.db` (global pools, quota ledger, project registry) with optional per-project export to `.reeve/MEMORY.md`. Uses pure-Go `modernc.org/sqlite` in WAL mode.
 
 ```sql
 CREATE TABLE projects (
@@ -75,7 +75,7 @@ CREATE TABLE checkpoints (
     id           TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL REFERENCES workspaces(id),
     run_id       TEXT,
-    git_ref      TEXT NOT NULL,          -- refs/mousagetes/checkpoints/<id>
+    git_ref      TEXT NOT NULL,          -- refs/reeve/checkpoints/<id>
     commit_sha   TEXT NOT NULL,
     diff_stat    TEXT NOT NULL,
     summary      TEXT NOT NULL,
@@ -215,9 +215,12 @@ Served over Streamable HTTP via `github.com/modelcontextprotocol/go-sdk` at `htt
   - `memory_search(query, kind?, status?, limit=10)`, `memory_get(topic_key)`, `memory_list(kind?, status?)`.
   - `memory_put(topic_key, kind, content, tags?, workspace_name?)`: Workers write `draft`; the orchestrator writes `canonical`.
   - `memory_promote(id, status="canonical"|"archived")`: Orchestrator/user only.
-  - Passive bootstrap: Mousagetes prepends a compact, token-budgeted Project Brief (canonical decisions + active handoff packet) to every worker prompt.
+  - Passive bootstrap: Reeve prepends a compact, token-budgeted Project Brief (canonical decisions + active handoff packet) to every worker prompt.
 - **Models (`model_*`)**:
+  - `model_list`: Lists configured endpoint aliases. These are separate from CLI model choices.
   - `model_complete(model, prompt, system?, context_files?, max_tokens?, json_mode?)`: Direct completion against `llama.cpp` or any configured OpenAI-compatible server with token logging.
+
+Delegated CLI runs and model calls are persisted as child runs of the requesting run, with status and output available to the chat and inspector. The daemon derives authority from the scoped token and records run identity server-side. Workers cannot delegate through `fleet_*` or promote memory. Writable workers use separate worktrees with a single writer lock.
 
 ## 4. Adapters & Quota Engine
 
@@ -230,11 +233,11 @@ Each CLI adapter implements `AgentAdapter` (`ID`, `Health`, `StartRun`, `ProbeQu
 | `agy` | `agy -p --output-format stream-json` | `--conversation <id>` | `.agents/mcp_config.json` (excluded in `.git/info/exclude`) | `--mode accept-edits --sandbox` |
 | `codex` | `codex exec --json` | `codex exec resume <id>` | `-c mcp_servers...` / temp config | `--sandbox workspace-write` |
 
-Quota truth hierarchy per pool: `cli_live` > `rate_limit_snapped` > `manual` (`mousagetes quota calibrate`) > `estimated` (SQLite rolling 5h/7d ledger), plus `local_probe` (`/props`, `/slots`) for `llama-server`.
+Quota truth hierarchy per pool: `cli_live` > `rate_limit_snapped` > `manual` (`reeve quota calibrate`) > `estimated` (SQLite rolling 5h/7d ledger), plus `local_probe` (`/props`, `/slots`) for `llama-server`.
 
 ## 5. Configuration Example
 
-Global defaults in `~/.config/mousagetes/config.toml`; project overrides in `.mousagetes/config.toml`.
+Global defaults in `~/.config/reeve/config.toml`; project overrides in `.reeve/config.toml`.
 
 ```toml
 [daemon]
@@ -265,6 +268,8 @@ plan_type = "local"
 [agents.claude]
 binary = "claude"
 pool = "claude-sub"
+default_model = "claude-fable-5-2"
+model_choices = ["claude-fable-5-2"]
 default_safety = "worktree_auto"
 
 [agents.opencode]
@@ -275,6 +280,8 @@ default_safety = "worktree_auto"
 [agents.codex]
 binary = "codex"
 pool = "codex-sub"
+default_model = "gpt-6.3-astra"
+model_choices = ["gpt-6.3-astra"]
 default_safety = "worktree_auto"
 
 [agents.agy]
@@ -287,7 +294,23 @@ base_url = "http://127.0.0.1:8080/v1"
 model = "qwen2.5-coder-32b"
 pool = "local-llama"
 kind = "llama_server"
+
+[models.remote]
+base_url = "https://api.example.com/v1"
+model = "example-model"
+kind = "openai"
+api_key_env = "REMOTE_API_KEY"
+pool = "remote-api"
+
+[pools.remote-api]
+display_name = "Remote API"
+provider = "openai"
+plan_type = "api"
 ```
+
+An explicit session model overrides the agent's `default_model`. With neither set, the CLI chooses its default. `model_choices` supplies picker suggestions and accepts custom IDs. Clearing an override for the CLI default can start a fresh native session to avoid retaining the old model. The Reeve session and workspaces persist. Project configuration overlays global configuration, and the daemon reads endpoint credentials from the named environment variable.
+
+The Web UI picker selects the orchestrator and CLI model. Chat panels expand to show tool details and live child-run output. The Run inspector lists child runs and lets users draft a delegation request in the prompt. In the TUI, `Ctrl+O` opens the switcher, Enter selects an agent, and Tab cycles its model choices. The `/orchestrator <agent> [model-id]` command also switches directly.
 
 ## 6. Phased Plan
 

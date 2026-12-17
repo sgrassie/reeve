@@ -76,7 +76,7 @@ func TestStoreWorkspaceLocking(t *testing.T) {
 		ProjectID:  proj.ID,
 		Name:       "wt/feature",
 		Path:       "/tmp/demo-wt",
-		Branch:     "mousagetes/feature",
+		Branch:     "reeve/feature",
 		BaseCommit: "abc123",
 	})
 	if err != nil {

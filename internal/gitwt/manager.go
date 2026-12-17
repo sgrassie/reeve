@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/store"
 )
 
 const maxDiffBytes = 64 * 1024
@@ -87,7 +87,7 @@ func (m *Manager) CreateWorktree(ctx context.Context, proj *store.Project, name 
 		name = "wt/" + uuid.NewString()[:8]
 	}
 	slug := sanitizeSlug(name)
-	branch := "mousagetes/" + slug
+	branch := "reeve/" + slug
 
 	baseCommit, err := runGit(ctx, proj.RootPath, nil, "rev-parse", "HEAD")
 	if err != nil {
@@ -181,14 +181,14 @@ func (m *Manager) Checkpoint(ctx context.Context, ws *store.Workspace, runID, su
 	}
 
 	commitEnv := gitAuthorEnv()
-	commitSHA, err := runGit(ctx, ws.Path, commitEnv, "commit-tree", treeSHA, "-p", parentSHA, "-m", "mousagetes checkpoint: "+summary)
+	commitSHA, err := runGit(ctx, ws.Path, commitEnv, "commit-tree", treeSHA, "-p", parentSHA, "-m", "reeve checkpoint: "+summary)
 	if err != nil {
 		return nil, fmt.Errorf("create checkpoint commit: %w", err)
 	}
 	commitSHA = strings.TrimSpace(commitSHA)
 
 	cpID := "chk_" + uuid.NewString()[:12]
-	gitRef := "refs/mousagetes/checkpoints/" + cpID
+	gitRef := "refs/reeve/checkpoints/" + cpID
 	if _, err := runGit(ctx, ws.Path, nil, "update-ref", gitRef, commitSHA); err != nil {
 		return nil, fmt.Errorf("update checkpoint ref: %w", err)
 	}
@@ -278,7 +278,7 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 		if _, err := runGit(ctx, ws.Path, nil, "add", "-A"); err != nil {
 			return "", fmt.Errorf("stage worktree changes: %w", err)
 		}
-		if _, err := runGit(ctx, ws.Path, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("mousagetes: finalize %s", ws.Name)); err != nil {
+		if _, err := runGit(ctx, ws.Path, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("reeve: finalize %s", ws.Name)); err != nil {
 			return "", fmt.Errorf("commit worktree changes: %w", err)
 		}
 	}
@@ -294,7 +294,7 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
 			return "", fmt.Errorf("squash merge %s: %w", ws.Branch, err)
 		}
-		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("mousagetes: merge %s", ws.Name)); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
 			return "", fmt.Errorf("commit squash merge: %w", err)
 		}
 	case "ff":
@@ -302,7 +302,7 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 			return "", fmt.Errorf("ff merge %s: %w", ws.Branch, err)
 		}
 	case "merge":
-		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", ws.Branch, "-m", fmt.Sprintf("mousagetes: merge %s", ws.Name)); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", ws.Branch, "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
 			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
 			return "", fmt.Errorf("merge %s: %w", ws.Branch, err)
 		}
@@ -367,7 +367,7 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 // writeSnapshotTree writes the full current worktree contents (including untracked non-ignored files)
 // into a git tree object using a temporary index file.
 func writeSnapshotTree(ctx context.Context, worktreePath string) (string, error) {
-	tmpFile, err := os.CreateTemp("", "mousagetes-idx-*")
+	tmpFile, err := os.CreateTemp("", "reeve-idx-*")
 	if err != nil {
 		return "", err
 	}
@@ -393,10 +393,10 @@ func writeSnapshotTree(ctx context.Context, worktreePath string) (string, error)
 func gitAuthorEnv() []string {
 	now := fmt.Sprintf("%d +0000", time.Now().Unix())
 	return []string{
-		"GIT_AUTHOR_NAME=Mousagetes",
-		"GIT_AUTHOR_EMAIL=mousagetes@local",
-		"GIT_COMMITTER_NAME=Mousagetes",
-		"GIT_COMMITTER_EMAIL=mousagetes@local",
+		"GIT_AUTHOR_NAME=Reeve",
+		"GIT_AUTHOR_EMAIL=reeve@local",
+		"GIT_COMMITTER_NAME=Reeve",
+		"GIT_COMMITTER_EMAIL=reeve@local",
 		"GIT_AUTHOR_DATE=" + now,
 		"GIT_COMMITTER_DATE=" + now,
 	}

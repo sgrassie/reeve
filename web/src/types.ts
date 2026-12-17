@@ -4,6 +4,8 @@ export interface AgentHealth {
   installed: boolean
   binary: string
   error?: string
+  default_model?: string
+  model_choices?: string[]
 }
 
 export interface ModelInfo {
@@ -131,6 +133,14 @@ export interface SSEEnvelope {
   seq?: number
   payload: Record<string, unknown>
   timestamp: string
+}
+
+export interface RunEvent {
+  run_id: string
+  seq: number
+  kind: string
+  payload_json: string
+  created_at: string
 }
 
 export interface HealthResponse {

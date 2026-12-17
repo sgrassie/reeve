@@ -12,16 +12,16 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/api"
-	"github.com/stuart/mousagetes/internal/client"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/coordinator"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/gitwt"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/api"
+	"github.com/stuart/reeve/internal/client"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/coordinator"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/gitwt"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type apiTransport struct{ h http.Handler }
@@ -74,7 +74,7 @@ func setupTestTUI(t *testing.T) (Model, *store.Store) {
 		"agy":    adapter.NewMock("agy", "agy-sub", nil),
 	})
 	apiSrv := api.NewServer(coord)
-	cl := client.New("http://mousagetes.local").WithHTTPClient(&http.Client{
+	cl := client.New("http://reeve.local").WithHTTPClient(&http.Client{
 		Transport: apiTransport{h: apiSrv},
 	})
 
@@ -109,7 +109,7 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	u, _ = m.Update(m.fetchStateCmd()())
 	m = u.(Model)
 	view := m.View()
-	if !strings.Contains(view, "MOUSAGETES") || !strings.Contains(view, "orch:claude") {
+	if !strings.Contains(view, "REEVE") || !strings.Contains(view, "orch:claude") {
 		t.Fatalf("expected header & orchestrator badge in view")
 	}
 	if !strings.Contains(view, "claude-sub") || !strings.Contains(view, "↻2h") {
@@ -166,5 +166,53 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	rendered := m.View()
 	if !strings.Contains(rendered, "Streaming orchestrator reply") || !strings.Contains(rendered, "Handed off wt/demo -> codex") {
 		t.Fatalf("expected SSE text and handoff in transcript:\n%s", rendered)
+	}
+}
+
+func TestTUIOrchestratorModalSelectsAndClearsModel(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	updated, _ := m.Update(m.fetchStateCmd()())
+	m = updated.(Model)
+
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	updated, _ = m.Update(cmd())
+	m = updated.(Model)
+	if m.session.OrchestratorModel != "claude-fable-5-2" || !strings.Contains(m.View(), "orch:claude/claude-fable-5-2") {
+		t.Fatalf("expected configured suggestion in the session and TUI, got %q", m.session.OrchestratorModel)
+	}
+
+	updated, cmd = m.executeSlashCommand("/orchestrator claude")
+	m = updated.(Model)
+	updated, _ = m.Update(cmd())
+	m = updated.(Model)
+	if m.session.OrchestratorModel != "" || !strings.Contains(m.View(), "orch:claude/CLI default") {
+		t.Fatalf("expected cleared selection to display CLI default, got %q", m.session.OrchestratorModel)
+	}
+}
+
+func TestTUIAttributesDelegatedOutputToItsRun(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	for _, run := range []struct{ id, agent, role string }{
+		{"worker-run", "codex", store.RoleWorker},
+		{"model-run", "model:local-llama", store.RoleModelCall},
+		{"orchestrator-run", "claude", store.RoleOrchestrator},
+	} {
+		m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: run.id, Payload: map[string]string{"agent": run.agent, "role": run.role}})
+		m.handleSSEEvent(events.Envelope{Type: "run.text", RunID: run.id, Payload: adapter.StreamEvent{Text: "Output from " + run.id}})
+	}
+	view := m.View()
+	for _, label := range []string{"Worker (codex)", "Model call (model:local-llama)", "Orchestrator (claude)"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("missing %q in TUI:\n%s", label, view)
+		}
 	}
 }

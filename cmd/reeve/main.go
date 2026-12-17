@@ -17,22 +17,22 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/api"
-	"github.com/stuart/mousagetes/internal/client"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/coordinator"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/gitwt"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
-	"github.com/stuart/mousagetes/internal/tui"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/api"
+	"github.com/stuart/reeve/internal/client"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/coordinator"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/gitwt"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
+	"github.com/stuart/reeve/internal/tui"
 )
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "mousagetes: %v\n", err)
+		fmt.Fprintf(os.Stderr, "reeve: %v\n", err)
 		os.Exit(1)
 	}
 }
@@ -133,7 +133,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	cl := client.New(*daemonURL)
 	var stopEmbedded func()
 
-	// Probe whether mousagetesd is already running; if not, start an embedded daemon for this TUI.
+	// Probe whether reeved is already running; if not, start an embedded daemon for this TUI.
 	probeCtx, probeCancel := context.WithTimeout(context.Background(), 600*time.Millisecond)
 	_, probeErr := cl.Health(probeCtx)
 	probeCancel()
@@ -205,7 +205,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Printf("mousagetesd listening on http://%s (Web UI at /, MCP at /mcp/<token>)\n", ln.Addr().String())
+		fmt.Printf("reeved listening on http://%s (Web UI at /, MCP at /mcp/<token>)\n", ln.Addr().String())
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -235,7 +235,7 @@ func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args
 	cancel()
 
 	if err == nil {
-		fmt.Printf("Mousagetes Web UI is already running at %s\n", baseURL)
+		fmt.Printf("Reeve Web UI is already running at %s\n", baseURL)
 		if !*noOpen {
 			openBrowser(baseURL)
 		}
@@ -289,7 +289,7 @@ func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string
 			return err
 		}
 		if fs.NArg() < 1 || *resetsIn == "" {
-			return errors.New("usage: mousagetes quota calibrate --window 5h --resets-in 3h15m <pool-id>")
+			return errors.New("usage: reeve quota calibrate --window 5h --resets-in 3h15m <pool-id>")
 		}
 		poolID := fs.Arg(0)
 		d, err := time.ParseDuration(*resetsIn)
@@ -352,7 +352,7 @@ func cmdMemory(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gitw
 		return nil
 	case "search":
 		if len(args) < 2 {
-			return errors.New("usage: mousagetes memory search <query>")
+			return errors.New("usage: reeve memory search <query>")
 		}
 		entries, err := coord.Store().SearchMemory(ctx, proj.ID, strings.Join(args[1:], " "), "", "", 20)
 		if err != nil {
@@ -364,7 +364,7 @@ func cmdMemory(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gitw
 		return nil
 	case "put":
 		if len(args) < 4 {
-			return errors.New("usage: mousagetes memory put <topic_key> <kind> <content...>")
+			return errors.New("usage: reeve memory put <topic_key> <kind> <content...>")
 		}
 		e, err := coord.Store().PutMemory(ctx, &store.MemoryEntry{
 			ProjectID:   proj.ID,
@@ -381,7 +381,7 @@ func cmdMemory(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gitw
 		return nil
 	case "promote":
 		if len(args) < 2 {
-			return errors.New("usage: mousagetes memory promote <id> [canonical|archived]")
+			return errors.New("usage: reeve memory promote <id> [canonical|archived]")
 		}
 		status := store.MemoryStatusCanonical
 		if len(args) >= 3 {
@@ -425,7 +425,7 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 		return tw.Flush()
 	case "diff":
 		if len(args) < 2 {
-			return errors.New("usage: mousagetes worktree diff <workspace_name>")
+			return errors.New("usage: reeve worktree diff <workspace_name>")
 		}
 		stat, patch, err := coord.DiffWorkspace(ctx, proj.ID, args[1], "base")
 		if err != nil {
@@ -439,7 +439,7 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 		return nil
 	case "approve-merge":
 		if len(args) < 2 {
-			return errors.New("usage: mousagetes worktree approve-merge <merge_id>")
+			return errors.New("usage: reeve worktree approve-merge <merge_id>")
 		}
 		sha, err := coord.ApproveMerge(ctx, args[1])
 		if err != nil {
@@ -453,14 +453,14 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 }
 
 func printUsage() {
-	fmt.Println(`mousagetes — multi-agent orchestration harness
+	fmt.Println(`reeve — multi-agent orchestration harness
 
 Usage:
-  mousagetes [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
-  mousagetes web [--no-open]                     Serve and open the embedded Vue 3 Web UI
-  mousagetes daemon                              Start mousagetesd (Web UI, HTTP/SSE, and scoped MCP server)
-  mousagetes status                              Show agent health, models, and quota pools
-  mousagetes quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
-  mousagetes memory [list|search|put|promote]    Manage shared project memory
-  mousagetes worktree [list|diff|approve-merge]  Inspect and merge agent git worktrees`)
+  reeve [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
+  reeve web [--no-open]                     Serve and open the embedded Vue 3 Web UI
+  reeve daemon                              Start reeved (Web UI, HTTP/SSE, and scoped MCP server)
+  reeve status                              Show agent health, models, and quota pools
+  reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
+  reeve memory [list|search|put|promote]    Manage shared project memory
+  reeve worktree [list|diff|approve-merge]  Inspect and merge agent git worktrees`)
 }

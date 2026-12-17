@@ -6,14 +6,14 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 func (m Model) View() string {
 	if m.width <= 0 {
-		return "Initialising Mousagetes TUI..."
+		return "Initialising Reeve TUI..."
 	}
 
 	topBar := m.renderTopBar()
@@ -61,12 +61,13 @@ func (m Model) View() string {
 }
 
 func (m Model) renderTopBar() string {
-	title := badgeStyle.Render("MOUSAGETES")
+	title := badgeStyle.Render("REEVE")
 	projName := m.project.Name
-	orchBadge := orchStyle.Render("orch:" + m.session.OrchestratorAgent)
-	if m.session.OrchestratorModel != "" {
-		orchBadge = orchStyle.Render("orch:" + m.session.OrchestratorAgent + "/" + m.session.OrchestratorModel)
+	model := m.session.OrchestratorModel
+	if model == "" {
+		model = m.orchestratorDefaultModel(m.session.OrchestratorAgent)
 	}
+	orchBadge := orchStyle.Render("orch:" + m.session.OrchestratorAgent + "/" + model)
 	pendingBadge := ""
 	if len(m.merges) > 0 {
 		pendingBadge = quotaWarnStyle.Render(fmt.Sprintf("[%d pending merge]", len(m.merges)))
@@ -138,11 +139,17 @@ func (m *Model) rebuildViewport() {
 			b.WriteString(userStyle.Render("You") + "\n")
 			b.WriteString(wrapText(item.Text, wrapW) + "\n\n")
 		case "assistant":
-			label := item.Agent
-			if label == "" {
-				label = m.session.OrchestratorAgent
+			identity := m.runLabels[item.RunID]
+			label := "Agent output"
+			switch identity.Role {
+			case store.RoleOrchestrator:
+				label = "Orchestrator (" + identity.Agent + ")"
+			case store.RoleWorker:
+				label = "Worker (" + identity.Agent + ")"
+			case store.RoleModelCall:
+				label = "Model call (" + identity.Agent + ")"
 			}
-			b.WriteString(orchStyle.Render("Orchestrator ("+label+")") + "\n")
+			b.WriteString(orchStyle.Render(label) + "\n")
 			b.WriteString(wrapText(item.Text, wrapW) + "\n\n")
 		case "tool":
 			b.WriteString(toolStyle.Render("  [tool] "+truncateLine(item.Text, wrapW-10)) + "\n")
@@ -307,6 +314,17 @@ func (m Model) renderModalOverlay(_ string) string {
 	var content strings.Builder
 	switch m.modal {
 	case modalOrchestrator:
+		if m.orchestratorEditingModel {
+			agent := m.modalChoices[m.modalChoiceIdx]
+			content.WriteString(orchStyle.Render("Model for "+agent) + "\n\n")
+			content.WriteString(m.orchestratorModelInput.View() + "\n\n")
+			if len(m.agentHealth(agent).ModelChoices) > 0 {
+				content.WriteString(mutedStyle.Render("Tab cycles suggested models") + "\n")
+			}
+			content.WriteString(mutedStyle.Render("Type a model ID or leave blank for the default") + "\n")
+			content.WriteString(mutedStyle.Render("Enter to apply • Esc to cancel"))
+			break
+		}
 		content.WriteString(orchStyle.Render("Switch Primary Orchestrator") + "\n\n")
 		for i, c := range m.modalChoices {
 			prefix := "  "
@@ -317,7 +335,7 @@ func (m Model) renderModalOverlay(_ string) string {
 				content.WriteString(prefix + c + "\n")
 			}
 		}
-		content.WriteString("\n" + mutedStyle.Render("Enter to select • Esc to cancel"))
+		content.WriteString("\n" + mutedStyle.Render("Enter to choose a model • Esc to cancel"))
 
 	case modalHandoff:
 		wsName := ""

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/store"
 )
 
 func initTestRepo(t *testing.T) string {

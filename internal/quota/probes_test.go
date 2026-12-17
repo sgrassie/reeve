@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type stubModelProber struct {

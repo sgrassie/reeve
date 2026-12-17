@@ -15,11 +15,13 @@ import (
 )
 
 type HealthStatus struct {
-	AgentID   string `json:"agent_id"`
-	Pool      string `json:"pool"`
-	Installed bool   `json:"installed"`
-	Binary    string `json:"binary"`
-	Error     string `json:"error,omitempty"`
+	AgentID      string   `json:"agent_id"`
+	Pool         string   `json:"pool"`
+	Installed    bool     `json:"installed"`
+	Binary       string   `json:"binary"`
+	Error        string   `json:"error,omitempty"`
+	DefaultModel string   `json:"default_model,omitempty"`
+	ModelChoices []string `json:"model_choices,omitempty"`
 }
 
 type UsageDelta struct {
@@ -57,6 +59,7 @@ type StreamEvent struct {
 
 type RunRequest struct {
 	RunID            string
+	Role             string
 	Prompt           string
 	WorkDir          string
 	Model            string

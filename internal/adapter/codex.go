@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
 )
 
 type CodexAdapter struct {
@@ -34,6 +34,19 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 	}
 
 	args := []string{"exec"}
+	// --sandbox is an exec option and must precede the resume subcommand.
+	safety := req.SafetyTier
+	if safety == "" {
+		safety = a.cfg.DefaultSafety
+	}
+	switch safety {
+	case config.SafetyReadOnly:
+		args = append(args, "--sandbox", "read-only")
+	case config.SafetyWorktreeAuto:
+		args = append(args, "--sandbox", "workspace-write")
+	case config.SafetyFull:
+		args = append(args, "--sandbox", "danger-full-access")
+	}
 	if req.ResumeExternalID != "" {
 		args = append(args, "resume", req.ResumeExternalID)
 	}
@@ -47,21 +60,8 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 		args = append(args, "-m", model)
 	}
 
-	safety := req.SafetyTier
-	if safety == "" {
-		safety = a.cfg.DefaultSafety
-	}
-	switch safety {
-	case config.SafetyReadOnly:
-		args = append(args, "--sandbox", "read-only")
-	case config.SafetyWorktreeAuto:
-		args = append(args, "--sandbox", "workspace-write")
-	case config.SafetyFull:
-		args = append(args, "--sandbox", "danger-full-access")
-	}
-
 	if req.MCPURL != "" {
-		args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.url=%q`, req.MCPURL))
+		args = append(args, "-c", fmt.Sprintf(`mcp_servers.reeve.url=%q`, req.MCPURL))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)

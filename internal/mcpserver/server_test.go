@@ -8,20 +8,31 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type stubControlPlane struct{}
 
-func (stubControlPlane) ListAgents(context.Context) (any, error)                        { return nil, nil }
-func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) { return nil, nil }
-func (stubControlPlane) Handoff(context.Context, RunScope, HandoffInput) (any, error)   { return nil, nil }
-func (stubControlPlane) TaskStatus(context.Context, string) (any, error)                { return nil, nil }
+func (stubControlPlane) ListModels() []models.ModelInfo { return nil }
+func (stubControlPlane) CompleteModel(context.Context, RunScope, models.CompleteRequest) (*models.CompleteResponse, error) {
+	return nil, nil
+}
+func (stubControlPlane) ListAgents(context.Context) (any, error) { return nil, nil }
+func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) {
+	return nil, nil
+}
+func (stubControlPlane) Handoff(context.Context, RunScope, HandoffInput) (any, error) {
+	return nil, nil
+}
+func (stubControlPlane) TaskStatus(context.Context, string) (any, error) { return nil, nil }
 func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string) (any, error) {
 	return nil, nil
 }
-func (stubControlPlane) CancelRun(context.Context, string) error                             { return nil }
-func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error)  { return nil, nil }
+func (stubControlPlane) CancelRun(context.Context, string) error { return nil }
+func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error) {
+	return nil, nil
+}
 func (stubControlPlane) DiffWorkspace(context.Context, string, string, string) (string, string, error) {
 	return "", "", nil
 }
@@ -58,7 +69,7 @@ func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
 	defer st.Close()
 
 	proj, _ := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
-	mcpSrv := New(st, nil, stubControlPlane{})
+	mcpSrv := New(st, stubControlPlane{})
 
 	workerTok := mcpSrv.RegisterRun(RunScope{
 		ProjectID: proj.ID,

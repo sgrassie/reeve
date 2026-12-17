@@ -1,8 +1,8 @@
 /bin/
-/mousagetes
+/reeve
 *.db
 *.db-wal
 *.db-shm
-.mousagetes/
+.reeve/
 web/node_modules/
 .DS_Store

@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -18,11 +19,22 @@ require_merge_approval = true
 
 [pools.agy-sub]
 soft_limit_5h = 500000
+
+[agents.claude]
+default_model = "custom-claude"
+model_choices = ["custom-claude", "another-claude"]
 `
 	projectTOML := `
 [daemon]
 default_orchestrator = "codex"
 require_merge_approval = false
+
+[agents.claude]
+default_model = ""
+model_choices = []
+
+[agents.codex]
+default_model = "custom-codex"
 
 [models.custom-vllm]
 base_url = "http://127.0.0.1:8001/v1"
@@ -58,6 +70,12 @@ kind = "openai"
 	}
 	if cfg.Models["custom-vllm"].Model != "qwen3-coder" {
 		t.Fatalf("expected custom-vllm model qwen3-coder, got %q", cfg.Models["custom-vllm"].Model)
+	}
+	if claude := cfg.Agents["claude"]; claude.DefaultModel != "" || len(claude.ModelChoices) != 0 {
+		t.Fatalf("project should clear inherited model settings: %+v", claude)
+	}
+	if codex := cfg.Agents["codex"]; codex.DefaultModel != "custom-codex" || !slices.Equal(codex.ModelChoices, []string{"gpt-6.3-astra"}) {
+		t.Fatalf("custom default should preserve built-in model suggestions: %+v", codex)
 	}
 }
 

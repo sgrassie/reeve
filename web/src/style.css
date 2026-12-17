@@ -159,3 +159,38 @@ input:focus, select:focus, textarea:focus {
 .diff-line-add { color: var(--green); background: rgba(74, 222, 128, 0.08); }
 .diff-line-del { color: var(--red); background: rgba(248, 113, 113, 0.08); }
 .diff-line-hunk { color: var(--accent); }
+
+button:focus-visible, summary:focus-visible, [tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+
+.icon-button {
+  display: inline-grid;
+  place-items: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-muted);
+}
+.icon-button[aria-expanded=true] { color: var(--primary); background: var(--primary-bg); }
+
+.run-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.run-status::before { content: ''; width: 5px; height: 5px; background: currentColor; border-radius: 50%; }
+.run-status[data-status=completed]::before { color: var(--green); }
+.run-status[data-status=running], .run-status[data-status=queued] { color: var(--amber); }
+.run-status[data-status=failed], .run-status[data-status=cancelled], .run-error { color: var(--red); }
+.run-error { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  button, .progress-fill { transition: none; }
+}

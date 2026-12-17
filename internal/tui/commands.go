@@ -6,9 +6,9 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/stuart/mousagetes/internal/client"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/client"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/store"
 )
 
 func tickCmd() tea.Cmd {
@@ -70,9 +70,13 @@ func (m Model) switchOrchestratorCmd(agent, model string) tea.Cmd {
 		if err != nil {
 			return actionResultMsg{err: err}
 		}
+		model := sess.OrchestratorModel
+		if model == "" {
+			model = m.orchestratorDefaultModel(sess.OrchestratorAgent)
+		}
 		return actionResultMsg{
 			session: sess,
-			notice:  fmt.Sprintf("Switched primary orchestrator to %s", sess.OrchestratorAgent),
+			notice:  fmt.Sprintf("Primary orchestrator set to %s (%s)", sess.OrchestratorAgent, model),
 			refresh: true,
 		}
 	}
@@ -154,7 +158,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			Role: "system",
 			Text: strings.Join([]string{
 				"Commands:",
-				"  /orchestrator <claude|codex|opencode|agy> [model]  Switch active orchestrator",
+				"  /orchestrator <agent> [model-id]                  Switch agent and model (omit ID for default)",
 				"  /handoff <workspace> <agent> <instruction...>      Hand off worktree to another agent",
 				"  /diff <workspace>                                  Show worktree diff",
 				"  /memory put <key> <kind> <content...>              Write canonical project memory",
@@ -176,10 +180,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			m.openOrchestratorModal()
 			return m, nil
 		}
-		model := ""
-		if len(fields) >= 3 {
-			model = fields[2]
-		}
+		model := strings.Join(fields[2:], " ")
 		return m, m.switchOrchestratorCmd(fields[1], model)
 
 	case "/handoff":

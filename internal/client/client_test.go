@@ -9,15 +9,15 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/api"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/coordinator"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/gitwt"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/api"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/coordinator"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/gitwt"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type handlerTransport struct {
@@ -65,7 +65,7 @@ func TestClientAgainstAPIServer(t *testing.T) {
 	})
 	apiSrv := api.NewServer(coord)
 
-	cl := New("http://mousagetes.local").WithHTTPClient(&http.Client{
+	cl := New("http://reeve.local").WithHTTPClient(&http.Client{
 		Transport: handlerTransport{h: apiSrv},
 	})
 
