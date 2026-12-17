@@ -119,4 +119,23 @@ func TestAPIHealthSessionPromptAndQuotaCalibrate(t *testing.T) {
 	if !found {
 		t.Fatalf("claude-sub missing from /api/v1/quota")
 	}
+
+	// 5. Embedded Vue 3 Web UI and bootstrap endpoint.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("Mousagetes")) {
+		t.Fatalf("expected embedded Vue index.html, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
+	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("default_orchestrator")) {
+		t.Fatalf("unexpected bootstrap response %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/does-not-exist", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown API path, got %d", rec.Code)
+	}
 }

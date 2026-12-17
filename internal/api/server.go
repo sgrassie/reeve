@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -12,19 +15,30 @@ import (
 	"github.com/stuart/mousagetes/internal/mcpserver"
 	"github.com/stuart/mousagetes/internal/quota"
 	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/mousagetes/web"
 )
 
 type Server struct {
-	coord *coordinator.Coordinator
-	mux   *http.ServeMux
+	coord             *coordinator.Coordinator
+	mux               *http.ServeMux
+	defaultProjectDir string
 }
 
 func NewServer(coord *coordinator.Coordinator) *Server {
+	cwd, _ := os.Getwd()
 	s := &Server{
-		coord: coord,
-		mux:   http.NewServeMux(),
+		coord:             coord,
+		mux:               http.NewServeMux(),
+		defaultProjectDir: cwd,
 	}
 	s.routes()
+	return s
+}
+
+func (s *Server) WithDefaultProjectDir(dir string) *Server {
+	if dir != "" {
+		s.defaultProjectDir = dir
+	}
 	return s
 }
 
@@ -49,7 +63,8 @@ func (s *Server) routes() {
 	// Live SSE stream for TUI and Vue 3 Web UI.
 	s.mux.HandleFunc("GET /api/v1/events", s.handleSSE)
 
-	// Health & fleet overview.
+	// Health, bootstrap & fleet overview.
+	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 
 	// Projects & sessions.
@@ -84,6 +99,45 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/quota/probe", s.handleQuotaProbe)
 	s.mux.HandleFunc("POST /api/v1/quota/{pool}/calibrate", s.handleQuotaCalibrate)
 	s.mux.HandleFunc("POST /api/v1/models/{alias}/probe", s.handleModelProbe)
+
+	// Embedded Vue 3 SPA fallback.
+	if distFS, err := web.FS(); err == nil {
+		s.mux.Handle("/", spaHandler(distFS))
+	}
+}
+
+func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
+	cfg := s.coord.Config()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"default_project_dir":    s.defaultProjectDir,
+		"default_orchestrator":   cfg.Daemon.DefaultOrchestrator,
+		"require_merge_approval": cfg.Daemon.MergeApprovalRequired(),
+	})
+}
+
+func spaHandler(distFS fs.FS) http.Handler {
+	fileServer := http.FileServer(http.FS(distFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/mcp/") {
+			http.NotFound(w, r)
+			return
+		}
+		cleanPath := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if cleanPath != "" && cleanPath != "." {
+			if f, err := distFS.Open(cleanPath); err == nil {
+				_ = f.Close()
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		indexBytes, err := fs.ReadFile(distFS, "index.html")
+		if err != nil {
+			http.Error(w, "embedded web UI missing", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(indexBytes)
+	})
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {

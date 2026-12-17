@@ -9,7 +9,9 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
+	"runtime"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -72,7 +74,9 @@ func run(args []string) error {
 
 	switch subcmd {
 	case "daemon":
-		return runDaemon(cfg, coord)
+		return runDaemon(cfg, coord, cwd)
+	case "web":
+		return cmdWeb(cfg, coord, cwd, subArgs)
 	case "status":
 		return cmdStatus(ctx, coord)
 	case "quota":
@@ -158,7 +162,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		httpSrv := &http.Server{
-			Handler:           api.NewServer(coord),
+			Handler:           api.NewServer(coord).WithDefaultProjectDir(cwd),
 			ReadHeaderTimeout: 10 * time.Second,
 		}
 		go func() {
@@ -182,7 +186,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	return tui.Run(cl, proj, sess)
 }
 
-func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
+func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) error {
 	ln, err := net.Listen("tcp", cfg.Daemon.Listen)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", cfg.Daemon.Listen, err)
@@ -190,7 +194,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
 	coord.SetMCPBaseURL("http://" + ln.Addr().String() + "/mcp")
 
 	httpSrv := &http.Server{
-		Handler:           api.NewServer(coord),
+		Handler:           api.NewServer(coord).WithDefaultProjectDir(cwd),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -201,7 +205,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		fmt.Printf("mousagetesd listening on http://%s (MCP at /mcp/<token>)\n", ln.Addr().String())
+		fmt.Printf("mousagetesd listening on http://%s (Web UI at /, MCP at /mcp/<token>)\n", ln.Addr().String())
 		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -216,6 +220,48 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
 		defer cancel()
 		return httpSrv.Shutdown(shutdownCtx)
 	}
+}
+
+func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args []string) error {
+	fs := flag.NewFlagSet("web", flag.ContinueOnError)
+	noOpen := fs.Bool("no-open", false, "do not launch the system browser automatically")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	baseURL := "http://" + cfg.Daemon.Listen
+	probeCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	_, err := client.New(baseURL).Health(probeCtx)
+	cancel()
+
+	if err == nil {
+		fmt.Printf("Mousagetes Web UI is already running at %s\n", baseURL)
+		if !*noOpen {
+			openBrowser(baseURL)
+		}
+		return nil
+	}
+
+	if !*noOpen {
+		go func() {
+			time.Sleep(350 * time.Millisecond)
+			openBrowser(baseURL)
+		}()
+	}
+	return runDaemon(cfg, coord, cwd)
+}
+
+func openBrowser(url string) {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", url)
+	case "linux":
+		cmd = exec.Command("xdg-open", url)
+	default:
+		return
+	}
+	_ = cmd.Start()
 }
 
 func cmdStatus(ctx context.Context, coord *coordinator.Coordinator) error {
@@ -411,9 +457,10 @@ func printUsage() {
 
 Usage:
   mousagetes [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
-  mousagetes daemon                              Start mousagetesd (HTTP/SSE + scoped MCP server)
+  mousagetes web [--no-open]                     Serve and open the embedded Vue 3 Web UI
+  mousagetes daemon                              Start mousagetesd (Web UI, HTTP/SSE, and scoped MCP server)
   mousagetes status                              Show agent health, models, and quota pools
-  mousagetes quota [calibrate ...]               View or calibrate subscription quota reset timers
+  mousagetes quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   mousagetes memory [list|search|put|promote]    Manage shared project memory
   mousagetes worktree [list|diff|approve-merge]  Inspect and merge agent git worktrees`)
 }
