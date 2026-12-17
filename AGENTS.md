@@ -1,0 +1,59 @@
+# AGENTS.md
+
+Guidance for coding agents working in `mousagetes`.
+
+## What this repo is
+
+`mousagetes` is a single-binary Go harness that orchestrates multiple coding CLIs (`claude`, `codex`, `opencode`, `agy`) and delegatable OpenAI-compatible model servers (including local `llama-server`).
+
+A local Go daemon (`mousagetesd`) owns SQLite state, git worktrees, subscription quota accounting, and a scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to the daemon over HTTP/JSON and SSE. See `docs/architecture.md` for the full schema, MCP contracts, and phased plan.
+
+## Repository layout
+
+- `cmd/mousagetes/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`).
+- `internal/config/` - TOML config loading (`~/.config/mousagetes/config.toml` + `.mousagetes/config.toml`).
+- `internal/store/` - Pure-Go SQLite (`modernc.org/sqlite`) schema, migrations, and FTS5 memory queries.
+- `internal/gitwt/` - Git worktree lifecycle, write locks, checkpoint refs, diffs, rollbacks, and merges.
+- `internal/events/` - In-process pub/sub event bus backed by `run_events`.
+- `internal/quota/` - Subscription pool ledger, 5h/7d rolling windows, reset-timestamp snapping, and probes.
+- `internal/mcpserver/` - Per-run scoped Streamable HTTP MCP server (`github.com/modelcontextprotocol/go-sdk`).
+- `internal/adapter/` - `AgentAdapter` interface plus `claude`, `opencode`, `agy`, `codex`, and `mock` adapters.
+- `internal/models/` - OpenAI-compatible completion client and `llama-server` (`/props`, `/slots`) telemetry.
+- `internal/coordinator/` - Session orchestration, worker delegation, and cross-agent handoff packets.
+- `internal/api/` - Daemon HTTP/JSON + SSE API and `//go:embed` handler for the compiled Vue 3 bundle.
+- `internal/tui/` - Bubble Tea terminal interface.
+- `web/` - Vue 3 + TypeScript + Vite SPA built into `web/dist`.
+
+## Non-negotiable invariants
+
+1. **Workspaces are decoupled from runs.** Never bind a git worktree's lifetime 1:1 to a single agent invocation. Multiple agents (e.g. Claude Code followed by Codex) must be able to run sequentially in the same worktree with automatic checkpoint refs between handoffs. Enforce a single writer lock per workspace; allow concurrent readers.
+2. **Per-run MCP tokens enforce authority.** Every spawned agent gets a scoped MCP URL (`/mcp/<run_token>`). Never trust an LLM argument to identify `author_agent`, `run_id`, or `role`. Only orchestrator tokens expose `fleet_*` and `memory_promote`; worker tokens see `memory_*`, `model_*`, and read-only workspace inspection.
+3. **Memory write governance.** Worker writes default to `status = "draft"`. Only the orchestrator or the user can promote entries to `canonical` or write `canonical` directly.
+4. **Never dirty user worktrees.** When an adapter must place an MCP config file inside a worktree (such as `.agents/mcp_config.json`), register that path in that worktree's private `.git/info/exclude` and remove injected files on teardown. Never edit the repository's tracked `.gitignore`.
+5. **Merge approval is configurable.** `workspace_merge` must honour `require_merge_approval` (global or per-project). When enabled, queue a pending approval rather than merging directly into the base branch.
+6. **Quota belongs to pools, not binaries.** Attribute usage to a `quota_pool` (e.g. `claude-sub`, `codex-sub`, `agy-sub`, `local-llama`). Tag every quota readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, `local_probe`). Never display consumer 5h/7d countdown timers on `sub_shared` Workspace pools.
+7. **Zero CGO in Go builds.** Keep SQLite on `modernc.org/sqlite` so `go build` produces a single static binary without a C toolchain.
+
+## Conventions
+
+- Go 1.27+ (`go.mod` module `github.com/stuart/mousagetes`). Prefer stdlib (`net/http`, `context`, `log/slog`, `testing`) before adding dependencies.
+- Keep `internal/adapter` CLI invocations behind the `AgentAdapter` interface and test orchestration deterministically with the `mock` adapter and temporary `git init` repos in `t.TempDir()`. Do not require live API/subscription calls in `go test ./...`.
+- Write concise, concrete Go errors with `%w` wrapping. Cancel subprocesses cleanly via `context.Context` and process groups so headless CLIs never leak orphaned children.
+- Frontend lives in `web/` using Vue 3 (`<script setup lang="ts">`) and Vite. Build output goes to `web/dist` and is embedded into Go via `//go:embed`.
+- Use British English in documentation and user-facing copy.
+
+## Verification
+
+Run before committing Go changes:
+
+```sh
+go test -race ./...
+go vet ./...
+go build ./cmd/mousagetes
+```
+
+When `web/` changes are present:
+
+```sh
+cd web && npm run build
+```
