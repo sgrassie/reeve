@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/api"
@@ -104,5 +105,25 @@ func TestClientAgainstAPIServer(t *testing.T) {
 	pools, err := cl.QuotaSummary(ctx)
 	if err != nil || len(pools) == 0 {
 		t.Fatalf("QuotaSummary: %+v (err=%v)", pools, err)
+	}
+}
+
+func TestSendPromptIgnoresClientTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"run":{"id":"run-1","status":"completed"}}`))
+	}))
+	defer srv.Close()
+
+	cl := New(srv.URL)
+	cl.httpClient.Timeout = 50 * time.Millisecond
+
+	run, err := cl.SendPrompt(context.Background(), "sess-1", "hello")
+	if err != nil {
+		t.Fatalf("SendPrompt should not be bound by the short-request timeout: %v", err)
+	}
+	if run == nil || run.ID != "run-1" {
+		t.Fatalf("unexpected run: %+v", run)
 	}
 }

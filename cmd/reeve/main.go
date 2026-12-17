@@ -159,13 +159,20 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 			return err
 		}
 
+		// Recover only when we hold the configured address; a fallback listener
+		// means another process owns it, and its runs are not ours to repair.
+		ownsConfiguredAddr := true
 		ln, err := net.Listen("tcp", cfg.Daemon.Listen)
 		if err != nil {
+			ownsConfiguredAddr = false
 			ln, err = net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				st.Close()
 				return fmt.Errorf("listen embedded daemon: %w", err)
 			}
+		}
+		if ownsConfiguredAddr {
+			coord.RecoverInterrupted(context.Background())
 		}
 		addr := ln.Addr().String()
 		coord.SetMCPBaseURL("http://" + addr + "/mcp")
@@ -182,6 +189,11 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		cl = client.New("http://" + addr).WithToken(token)
 		stopEmbedded = func() {
 			probeLoopCancel()
+			runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			if err := coord.Shutdown(runCtx); err != nil {
+				slog.Warn("coordinator shutdown", "error", err)
+			}
+			runCancel()
 			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpSrv.Shutdown(shutCtx)
@@ -220,6 +232,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 		return fmt.Errorf("listen %s: %w", cfg.Daemon.Listen, err)
 	}
 	coord.SetMCPBaseURL("http://" + ln.Addr().String() + "/mcp")
+	coord.RecoverInterrupted(context.Background())
 
 	httpSrv := &http.Server{
 		Handler:           logRequests(newAPIHandler(cfg, coord, cwd, token)),
@@ -246,6 +259,11 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 	case err := <-errCh:
 		return err
 	case <-ctx.Done():
+		runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := coord.Shutdown(runCtx); err != nil {
+			slog.Warn("coordinator shutdown", "error", err)
+		}
+		runCancel()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpSrv.Shutdown(shutdownCtx)

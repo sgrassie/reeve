@@ -122,7 +122,9 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, prompt string) (*sto
 	var out struct {
 		Run *store.Run `json:"run"`
 	}
-	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prompt", map[string]any{
+	// A prompt request stays open for the whole orchestrator turn, so it uses
+	// the untimed client; the caller's context bounds it.
+	err := c.doJSONWith(c.sseClient, ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prompt", map[string]any{
 		"prompt": prompt,
 	}, &out)
 	if err != nil {
@@ -372,6 +374,10 @@ func (c *Client) StreamEvents(ctx context.Context, sessionID string) (<-chan eve
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, body any, dst any) error {
+	return c.doJSONWith(c.httpClient, ctx, method, path, body, dst)
+}
+
+func (c *Client) doJSONWith(hc *http.Client, ctx context.Context, method, path string, body any, dst any) error {
 	var bodyReader io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -389,7 +395,7 @@ func (c *Client) doJSON(ctx context.Context, method, path string, body any, dst 
 	}
 	c.authorize(req)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := hc.Do(req)
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
