@@ -233,14 +233,14 @@ Delegated CLI runs and model calls are persisted as child runs of the requesting
 
 ### Run lifecycle
 
-The daemon owns every run, not the request that started it. An orchestrator turn (`SendPrompt`) and an asynchronous delegation derive their context from the coordinator's base context, so a closed HTTP, SSE or MCP client does not cancel them. Only `CancelRun` (including `fleet_cancel`) or daemon shutdown stops a live run. `CancelRun` waits for the agent subprocess to exit before the workspace lock is released, so a second writer never starts beside a surviving process.
+Orchestrator turns (`SendPrompt`) and asynchronous delegations are owned by the daemon, not the request that started them: they derive their context from the coordinator's base context, so a closed HTTP, SSE or MCP client does not cancel them. Synchronous delegations and `model_complete` calls derive their context from the request and end with it. `CancelRun` (including `fleet_cancel`) or daemon shutdown stops any live run. A cancelled run releases its workspace lock only after the agent subprocess has exited, so a second writer never starts beside a surviving process.
 
-**Shutdown.** On `SIGINT`/`SIGTERM` the daemon calls `Coordinator.Shutdown`, which cancels every live run and waits for them, bounded by 10 s. Each run is finished as cancelled, a writable worktree gets a checkpoint, and its write lock is released. Runs requested after shutdown has begun are recorded and finish as cancelled without invoking their agent. The HTTP server is stopped afterwards.
+**Shutdown.** On `SIGINT`/`SIGTERM` the daemon calls `Coordinator.Shutdown`, which cancels every live run and waits for them, bounded by 10 s. Each run is finished as cancelled; a writable run in a non-`main` worktree gets a checkpoint, and every writable run releases its write lock. Runs requested after shutdown has begun are recorded and finish as cancelled without invoking their agent. The HTTP server is stopped afterwards.
 
 **Recovery.** If the daemon dies without shutting down (crash, `SIGKILL`, power loss), the next start runs `Coordinator.RecoverInterrupted` once, after binding the listen address and before serving. Recovery never runs from `store.Open`. It does the following, logging failures and continuing:
 
 1. Terminates leftover agent process groups listed in `run_processes`, only where the OS-reported start time still matches the recorded one, so a recycled pid is never signalled.
-2. For each locked workspace other than `main` whose path still exists, writes a checkpoint with the summary `recovered after daemon restart`, then releases the lock.
+2. Releases every workspace write lock. Beforehand, a locked workspace other than `main` whose path still exists is checkpointed with the summary `recovered after daemon restart`.
 3. Marks every `running` or `queued` run as `failed` with the error text `interrupted by daemon restart`.
 4. Returns `running` sessions to `idle`, keeping their native external session IDs so they can be resumed.
 5. Deletes the `run_processes` rows.
