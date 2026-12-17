@@ -1,6 +1,13 @@
 package coordinator
 
-import "context"
+import (
+	"context"
+	"log/slog"
+	"os"
+	"time"
+
+	"github.com/stuart/reeve/internal/adapter"
+)
 
 // Shutdown cancels every live run and waits for them to finish, bounded by ctx.
 // Returns ctx.Err() if runs are still live at the deadline. Safe to call twice.
@@ -25,4 +32,79 @@ func (c *Coordinator) Shutdown(ctx context.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// RecoveryStats counts what RecoverInterrupted repaired.
+type RecoveryStats struct {
+	ProcessesKilled, WorkspacesUnlocked, RunsFailed, SessionsReset int
+}
+
+// RecoverInterrupted repairs state left by a daemon that stopped without
+// cleaning up. Call once, after binding the listen address, before serving.
+// Every step logs failures and carries on.
+func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
+	var stats RecoveryStats
+	st := c.store
+
+	procs, err := st.ListRunProcesses(ctx)
+	if err != nil {
+		slog.Warn("recovery: list run processes", "err", err)
+	}
+	for _, p := range procs {
+		// Only signal a process whose start time matches the recorded one, so
+		// a recycled pid is never touched.
+		started, err := adapter.ProcessStartTime(ctx, p.PID)
+		if err != nil || started != p.StartedAt {
+			continue
+		}
+		if err := adapter.TerminateGroup(p.PID, 2*time.Second); err != nil {
+			slog.Warn("recovery: terminate agent process", "run", p.RunID, "pid", p.PID, "err", err)
+			continue
+		}
+		stats.ProcessesKilled++
+	}
+
+	locked, err := st.ListLockedWorkspaces(ctx)
+	if err != nil {
+		slog.Warn("recovery: list locked workspaces", "err", err)
+	}
+	for _, ws := range locked {
+		if !ws.IsMain {
+			if _, statErr := os.Stat(ws.Path); statErr == nil {
+				if _, err := c.git.Checkpoint(ctx, ws, ws.LockRunID, "recovered after daemon restart"); err != nil {
+					slog.Warn("recovery: checkpoint workspace", "workspace", ws.ID, "err", err)
+				}
+			}
+		}
+		if err := st.ReleaseWorkspaceLock(ctx, ws.ID, ""); err != nil {
+			slog.Warn("recovery: release workspace lock", "workspace", ws.ID, "err", err)
+			continue
+		}
+		stats.WorkspacesUnlocked++
+	}
+
+	if n, err := st.FailInterruptedRuns(ctx, "interrupted by daemon restart"); err != nil {
+		slog.Warn("recovery: fail interrupted runs", "err", err)
+	} else {
+		stats.RunsFailed = int(n)
+	}
+	if n, err := st.ResetRunningSessions(ctx); err != nil {
+		slog.Warn("recovery: reset running sessions", "err", err)
+	} else {
+		stats.SessionsReset = int(n)
+	}
+	for _, p := range procs {
+		if err := st.DeleteRunProcess(ctx, p.RunID); err != nil {
+			slog.Warn("recovery: delete run process record", "run", p.RunID, "err", err)
+		}
+	}
+
+	if stats != (RecoveryStats{}) {
+		slog.Info("recovered interrupted state",
+			"processes_killed", stats.ProcessesKilled,
+			"workspaces_unlocked", stats.WorkspacesUnlocked,
+			"runs_failed", stats.RunsFailed,
+			"sessions_reset", stats.SessionsReset)
+	}
+	return stats
 }

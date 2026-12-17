@@ -927,8 +927,24 @@ func (c *Coordinator) executeRun(
 	})
 	defer c.mcp.UnregisterRun(tok)
 
+	// Record the subprocess identity so a restarted daemon can find it. Use a
+	// context that outlives cancellation so the record lands even mid-cancel.
+	defer func() { _ = c.store.DeleteRunProcess(context.Background(), run.ID) }()
+	onProcessStart := func(pid int) {
+		bg := context.Background()
+		started, err := adapter.ProcessStartTime(bg, pid)
+		if err != nil {
+			slog.Warn("read agent process start time", "run", run.ID, "pid", pid, "err", err)
+			return
+		}
+		if err := c.store.RecordRunProcess(bg, run.ID, pid, started); err != nil {
+			slog.Warn("record agent process", "run", run.ID, "pid", pid, "err", err)
+		}
+	}
+
 	start := time.Now()
 	res, err := ad.Run(ctx, adapter.RunRequest{
+		OnProcessStart:   onProcessStart,
 		RunID:            run.ID,
 		Role:             run.Role,
 		Prompt:           run.Prompt,
