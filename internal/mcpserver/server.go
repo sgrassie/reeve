@@ -422,6 +422,13 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		Name:        "memory_promote",
 		Description: "Promote a worker draft memory entry to canonical or archive it.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in promoteArgs) (*mcp.CallToolResult, any, error) {
+		existing, err := s.store.GetMemory(ctx, in.ID)
+		if err != nil {
+			return nil, nil, fmt.Errorf("memory entry %q: %w", in.ID, err)
+		}
+		if existing.ProjectID != scope.ProjectID {
+			return nil, nil, fmt.Errorf("memory entry %q: %w", in.ID, store.ErrNotFound)
+		}
 		entry, err := s.store.PromoteMemory(ctx, in.ID, in.Status)
 		if err != nil {
 			return nil, nil, err

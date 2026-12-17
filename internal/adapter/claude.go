@@ -70,26 +70,7 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 		}
 		defer os.Remove(tmpFile)
 		args = append(args, "--mcp-config", tmpFile)
-		allowed := []string{
-			"mcp__reeve__model_list",
-			"mcp__reeve__model_complete",
-		}
-		if req.Role == store.RoleOrchestrator {
-			allowed = append(allowed,
-				"mcp__reeve__fleet_list_agents",
-				"mcp__reeve__fleet_delegate",
-				"mcp__reeve__fleet_handoff",
-				"mcp__reeve__fleet_task_status",
-				"mcp__reeve__fleet_wait",
-				"mcp__reeve__fleet_message_worker",
-				"mcp__reeve__memory_search",
-				"mcp__reeve__memory_get",
-				"mcp__reeve__memory_list",
-				"mcp__reeve__workspace_list",
-				"mcp__reeve__workspace_diff",
-			)
-		}
-		args = append(args, "--allowedTools", strings.Join(allowed, ","))
+		args = append(args, "--allowedTools", strings.Join(ClaudeAllowedTools(req.Role), ","))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
@@ -222,4 +203,28 @@ func asInt64(v any) int64 {
 	default:
 		return 0
 	}
+}
+
+// ClaudeAllowedTools returns the --allowedTools entries for the reeve MCP
+// server for the given role. It must match the tools the scoped MCP server
+// registers for that role; a test in internal/mcpserver enforces this.
+func ClaudeAllowedTools(role string) []string {
+	names := []string{
+		"model_list", "model_complete",
+		"memory_search", "memory_get", "memory_list", "memory_put",
+		"workspace_list", "workspace_diff",
+	}
+	if role == store.RoleOrchestrator {
+		names = append(names,
+			"fleet_list_agents", "fleet_delegate", "fleet_handoff",
+			"fleet_task_status", "fleet_wait", "fleet_message_worker", "fleet_cancel",
+			"memory_promote",
+			"workspace_checkpoint", "workspace_rollback", "workspace_merge",
+		)
+	}
+	out := make([]string, len(names))
+	for i, n := range names {
+		out[i] = "mcp__reeve__" + n
+	}
+	return out
 }

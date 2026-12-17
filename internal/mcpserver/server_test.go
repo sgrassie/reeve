@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/models"
 	"github.com/stuart/reeve/internal/store"
 )
@@ -236,6 +238,87 @@ func TestFleetWaitRejectsEmptyAndForeign(t *testing.T) {
 	for _, tool := range wTools.Tools {
 		if tool.Name == "fleet_wait" {
 			t.Fatal("worker must not see fleet_wait")
+		}
+	}
+}
+
+func TestMemoryPromoteRejectsOtherProject(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	projA, _ := st.UpsertProject(ctx, "a", "/tmp/a", "main", "claude")
+	projB, _ := st.UpsertProject(ctx, "b", "/tmp/b", "main", "claude")
+	other, err := st.PutMemory(ctx, &store.MemoryEntry{ProjectID: projB.ID, TopicKey: "k", Kind: "fact", Status: store.MemoryStatusDraft, Content: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := st.PutMemory(ctx, &store.MemoryEntry{ProjectID: projA.ID, TopicKey: "k", Kind: "fact", Status: store.MemoryStatusDraft, Content: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := New(st, stubControlPlane{})
+	tok := m.RegisterRun(RunScope{ProjectID: projA.ID, RunID: "run_o", AgentID: "claude", Role: store.RoleOrchestrator})
+	srv, _ := m.ScopedServer(tok)
+	sess := connectInMemory(t, srv)
+
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "memory_promote", Arguments: map[string]any{"id": other.ID, "status": "canonical"}})
+	if err == nil && (res == nil || !res.IsError) {
+		t.Fatalf("expected tool error promoting another project's entry")
+	}
+	got, err := st.GetMemory(ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != store.MemoryStatusDraft {
+		t.Fatalf("other project's entry status = %s, want draft", got.Status)
+	}
+
+	res, err = sess.CallTool(ctx, &mcp.CallToolParams{Name: "memory_promote", Arguments: map[string]any{"id": own.ID, "status": "canonical"}})
+	if err != nil || res.IsError {
+		t.Fatalf("same-project promote failed: %v %+v", err, res)
+	}
+	got, _ = st.GetMemory(ctx, own.ID)
+	if got.Status != store.MemoryStatusCanonical {
+		t.Fatalf("own entry status = %s, want canonical", got.Status)
+	}
+}
+
+func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proj, _ := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	m := New(st, stubControlPlane{})
+
+	for _, role := range []string{store.RoleWorker, store.RoleOrchestrator} {
+		tok := m.RegisterRun(RunScope{ProjectID: proj.ID, RunID: "run_" + role, AgentID: "claude", Role: role})
+		srv, _ := m.ScopedServer(tok)
+		tools, err := connectInMemory(t, srv).ListTools(ctx, &mcp.ListToolsParams{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want []string
+		for _, tool := range tools.Tools {
+			want = append(want, "mcp__reeve__"+tool.Name)
+		}
+		got := adapter.ClaudeAllowedTools(role)
+		sort.Strings(want)
+		sort.Strings(got)
+		if len(want) != len(got) {
+			t.Fatalf("%s: allowlist %v, scoped tools %v", role, got, want)
+		}
+		for i := range want {
+			if want[i] != got[i] {
+				t.Fatalf("%s: allowlist %v, scoped tools %v", role, got, want)
+			}
 		}
 	}
 }

@@ -41,7 +41,7 @@ func TestClaudeScopedMCPPermissions(t *testing.T) {
 					t.Fatalf("missing %q in Claude arguments:\n%s", want, args)
 				}
 			}
-			for _, deny := range []string{"mcp__reeve__*", "mcp__reeve__workspace_merge", "--dangerously-skip-permissions"} {
+			for _, deny := range []string{"mcp__reeve__*", "--dangerously-skip-permissions"} {
 				if strings.Contains(args, deny) {
 					t.Fatalf("unexpected broad permission %q in Claude arguments:\n%s", deny, args)
 				}
