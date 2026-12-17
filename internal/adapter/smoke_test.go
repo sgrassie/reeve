@@ -109,3 +109,30 @@ func TestSmokeAntigravityHeadless(t *testing.T) {
 		t.Fatalf("expected non-empty ExternalID and FinalOutput, got %+v", res)
 	}
 }
+
+func TestSmokeCodexHeadless(t *testing.T) {
+	ad := NewCodex(config.AgentConfig{Binary: "codex", Pool: "codex-sub", DefaultSafety: config.SafetyReadOnly})
+	if !ad.Health(context.Background()).Installed {
+		t.Skip("codex binary not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var eventsSeen int
+	res, err := ad.Run(ctx, RunRequest{
+		RunID:      "smoke_codex",
+		Prompt:     "Reply with only the word OK. Do not run any commands.",
+		WorkDir:    t.TempDir(),
+		SafetyTier: config.SafetyReadOnly,
+		ExtraArgs:  []string{"--skip-git-repo-check"},
+	}, func(ev StreamEvent) {
+		eventsSeen++
+	})
+	if err != nil {
+		t.Fatalf("codex Run failed: %v", err)
+	}
+	t.Logf("codex extID=%q reply=%q usage=%+v rateLimits=%d events=%d", res.ExternalID, res.FinalOutput, res.Usage, len(res.RateLimits), eventsSeen)
+	if res.ExternalID == "" || strings.TrimSpace(res.FinalOutput) == "" {
+		t.Fatalf("expected non-empty ExternalID and FinalOutput, got %+v", res)
+	}
+}
