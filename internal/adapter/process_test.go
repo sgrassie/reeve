@@ -93,3 +93,14 @@ func TestRunJSONLCommandReportsPID(t *testing.T) {
 		t.Fatalf("pids = %v, want exactly one positive pid", pids)
 	}
 }
+
+func TestProcessHelpersRejectInvalidPIDs(t *testing.T) {
+	for _, pid := range []int{-1, 0, 1} {
+		if err := TerminateGroup(pid, 10*time.Millisecond); err == nil {
+			t.Fatalf("TerminateGroup(%d) should refuse", pid)
+		}
+		if _, err := ProcessStartTime(context.Background(), pid); err == nil {
+			t.Fatalf("ProcessStartTime(%d) should refuse", pid)
+		}
+	}
+}

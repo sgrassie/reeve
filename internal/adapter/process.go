@@ -16,6 +16,9 @@ import (
 // which together with the PID identifies a process across PID reuse. It returns
 // an error if the process does not exist or ps fails.
 func ProcessStartTime(ctx context.Context, pid int) (string, error) {
+	if pid <= 1 {
+		return "", fmt.Errorf("refusing to inspect invalid pid %d", pid)
+	}
 	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
 	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	out, err := cmd.Output()
@@ -33,6 +36,9 @@ func ProcessStartTime(ctx context.Context, pid int) (string, error) {
 // once grace has elapsed if the leader is still alive. A missing process is
 // not an error.
 func TerminateGroup(pid int, grace time.Duration) error {
+	if pid <= 1 {
+		return fmt.Errorf("refusing to signal invalid pid %d", pid)
+	}
 	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
