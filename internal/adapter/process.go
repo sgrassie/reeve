@@ -1,0 +1,61 @@
+package adapter
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// ProcessStartTime returns the OS-reported start time of pid (`ps -o lstart=`),
+// which together with the PID identifies a process across PID reuse. It returns
+// an error if the process does not exist or ps fails.
+func ProcessStartTime(ctx context.Context, pid int) (string, error) {
+	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("ps start time for pid %d: %w", pid, err)
+	}
+	s := strings.TrimSpace(string(out))
+	if s == "" {
+		return "", fmt.Errorf("ps start time for pid %d: no such process", pid)
+	}
+	return s, nil
+}
+
+// TerminateGroup sends SIGTERM to the process group led by pid, then SIGKILL
+// once grace has elapsed if the leader is still alive. A missing process is
+// not an error.
+func TerminateGroup(pid int, grace time.Duration) error {
+	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		return fmt.Errorf("sigterm process group %d: %w", pid, err)
+	}
+	deadline := time.Now().Add(grace)
+	for time.Now().Before(deadline) {
+		if !processAlive(pid) {
+			return nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !processAlive(pid) {
+		return nil
+	}
+	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
+		return fmt.Errorf("sigkill process group %d: %w", pid, err)
+	}
+	return nil
+}
+
+func processAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}

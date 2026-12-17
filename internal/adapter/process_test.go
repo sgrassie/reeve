@@ -1,0 +1,95 @@
+package adapter
+
+import (
+	"context"
+	"os/exec"
+	"syscall"
+	"testing"
+	"time"
+)
+
+func startGroup(t *testing.T, name string, args ...string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return cmd
+}
+
+func TestProcessStartTimeStable(t *testing.T) {
+	cmd := startGroup(t, "sleep", "30")
+	pid := cmd.Process.Pid
+	killed := false
+	t.Cleanup(func() {
+		if !killed {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+		}
+	})
+
+	first, err := ProcessStartTime(context.Background(), pid)
+	if err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	if first == "" {
+		t.Fatal("empty start time")
+	}
+	second, err := ProcessStartTime(context.Background(), pid)
+	if err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if first != second {
+		t.Fatalf("start time not stable: %q vs %q", first, second)
+	}
+
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	killed = true
+	if _, err := ProcessStartTime(context.Background(), pid); err == nil {
+		t.Fatal("expected error for exited process")
+	}
+}
+
+func TestProcessStartTimeUnknownPID(t *testing.T) {
+	if _, err := ProcessStartTime(context.Background(), 1<<22+12345); err == nil {
+		t.Fatal("expected error for unknown pid")
+	}
+}
+
+func TestTerminateGroupKillsChildren(t *testing.T) {
+	cmd := startGroup(t, "sh", "-c", "sleep 30 & wait")
+	pid := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+
+	if err := TerminateGroup(pid, 200*time.Millisecond); err != nil {
+		t.Fatalf("TerminateGroup: %v", err)
+	}
+	select {
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("process group still running after TerminateGroup")
+	}
+}
+
+func TestTerminateGroupMissingProcess(t *testing.T) {
+	if err := TerminateGroup(1<<22+12345, 50*time.Millisecond); err != nil {
+		t.Fatalf("missing process should not error: %v", err)
+	}
+}
+
+func TestRunJSONLCommandReportsPID(t *testing.T) {
+	var pids []int
+	_, err := runJSONLCommand(context.Background(), "echo", []string{"{}"}, t.TempDir(), nil,
+		func(string) {}, func(pid int) { pids = append(pids, pid) })
+	if err != nil {
+		t.Fatalf("run: %v", err)
+	}
+	if len(pids) != 1 || pids[0] <= 0 {
+		t.Fatalf("pids = %v, want exactly one positive pid", pids)
+	}
+}

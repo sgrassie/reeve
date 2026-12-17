@@ -71,6 +71,8 @@ type RunRequest struct {
 	ExtraArgs        []string
 	Env              map[string]string
 	EnsureExclude    func(ctx context.Context, worktreePath, relPath string) error
+	// OnProcessStart is called once after the subprocess starts; may be nil.
+	OnProcessStart func(pid int)
 }
 
 type RunResult struct {
@@ -116,6 +118,7 @@ func runJSONLCommand(
 	workDir string,
 	extraEnv map[string]string,
 	onLine func(line string),
+	onStart func(pid int),
 ) (stderrText string, err error) {
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = workDir
@@ -139,6 +142,10 @@ func runJSONLCommand(
 
 	if err := cmd.Start(); err != nil {
 		return "", fmt.Errorf("start %s: %w", binary, err)
+	}
+
+	if onStart != nil {
+		onStart(cmd.Process.Pid)
 	}
 
 	// Terminate the entire process group if ctx is cancelled.

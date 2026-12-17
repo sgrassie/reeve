@@ -73,7 +73,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, req RunRequest, emit func(Str
 	var textBuf strings.Builder
 	stderrText, err := runJSONLCommand(ctx, a.cfg.Binary, args, req.WorkDir, env, func(line string) {
 		a.parseLine(line, result, &textBuf, emit)
-	})
+	}, req.OnProcessStart)
 	if sig := ParseRateLimitHint(stderrText, time.Now().UTC()); sig != nil {
 		result.RateLimits = append(result.RateLimits, *sig)
 		if emit != nil {
