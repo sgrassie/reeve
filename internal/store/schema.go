@@ -182,3 +182,11 @@ CREATE TABLE IF NOT EXISTS settings (
     updated_at TEXT NOT NULL
 );
 `
+
+const schemaV3 = `
+CREATE TABLE run_processes (
+    run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    pid        INTEGER NOT NULL,
+    started_at TEXT NOT NULL
+);
+`
