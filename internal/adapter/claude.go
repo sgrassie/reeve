@@ -219,7 +219,9 @@ func ClaudeAllowedTools(role string) []string {
 			"fleet_list_agents", "fleet_delegate", "fleet_handoff",
 			"fleet_task_status", "fleet_wait", "fleet_message_worker", "fleet_cancel",
 			"memory_promote",
-			"workspace_checkpoint", "workspace_rollback", "workspace_merge",
+			// workspace_merge is deliberately not pre-approved: merging into
+			// the base branch needs a human decision (see ClaudeWithheldTools).
+			"workspace_checkpoint", "workspace_rollback",
 		)
 	}
 	out := make([]string, len(names))
@@ -228,3 +230,7 @@ func ClaudeAllowedTools(role string) []string {
 	}
 	return out
 }
+
+// ClaudeWithheldTools lists scoped-server tools deliberately left out of the
+// Claude allowlist.
+var ClaudeWithheldTools = []string{"workspace_merge"}

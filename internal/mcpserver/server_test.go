@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"testing"
 	"time"
@@ -305,9 +306,20 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		registered := map[string]bool{}
 		var want []string
 		for _, tool := range tools.Tools {
-			want = append(want, "mcp__reeve__"+tool.Name)
+			registered[tool.Name] = true
+			if !slices.Contains(adapter.ClaudeWithheldTools, tool.Name) {
+				want = append(want, "mcp__reeve__"+tool.Name)
+			}
+		}
+		if role == store.RoleOrchestrator {
+			for _, w := range adapter.ClaudeWithheldTools {
+				if !registered[w] {
+					t.Fatalf("withheld tool %q is not registered for the orchestrator", w)
+				}
+			}
 		}
 		got := adapter.ClaudeAllowedTools(role)
 		sort.Strings(want)
