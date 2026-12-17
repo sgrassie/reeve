@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,6 +34,7 @@ type ControlPlane interface {
 	Delegate(ctx context.Context, scope RunScope, req DelegateInput) (any, error)
 	Handoff(ctx context.Context, scope RunScope, req HandoffInput) (any, error)
 	TaskStatus(ctx context.Context, runID string) (any, error)
+	WaitRuns(ctx context.Context, runIDs []string, timeout time.Duration) (any, error)
 	MessageWorker(ctx context.Context, scope RunScope, runID, message string) (any, error)
 	CancelRun(ctx context.Context, runID string) error
 
@@ -358,6 +360,29 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		return jsonResult(res)
 	})
 
+	type waitArgs struct {
+		RunIDs     []string `json:"run_ids" jsonschema:"IDs of delegated runs in the current session to wait for"`
+		TimeoutSec int      `json:"timeout_sec,omitempty" jsonschema:"Maximum seconds to wait (default 300, maximum 1800)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_wait",
+		Description: "Block until every listed delegated run has finished (completed, failed or cancelled) or the timeout passes. Returns each run's status, output and error, plus timed_out.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in waitArgs) (*mcp.CallToolResult, any, error) {
+		if len(in.RunIDs) == 0 {
+			return nil, nil, fmt.Errorf("run_ids is required")
+		}
+		for _, id := range in.RunIDs {
+			if err := s.checkDelegatedRun(ctx, scope, id, false); err != nil {
+				return nil, nil, err
+			}
+		}
+		res, err := s.cp.WaitRuns(ctx, in.RunIDs, waitTimeout(in.TimeoutSec))
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
 	type messageArgs struct {
 		RunID   string `json:"run_id" jsonschema:"ID of the worker run to resume/message"`
 		Message string `json:"message" jsonschema:"Follow-up instructions for that worker"`
@@ -447,6 +472,19 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		}
 		return jsonResult(res)
 	})
+}
+
+// waitTimeout converts a requested fleet_wait timeout into a duration: values
+// of zero or below mean the 300 s default, and values above 1800 s are clamped.
+func waitTimeout(sec int) time.Duration {
+	const defaultSec, maxSec = 300, 1800
+	if sec <= 0 {
+		sec = defaultSec
+	}
+	if sec > maxSec {
+		sec = maxSec
+	}
+	return time.Duration(sec) * time.Second
 }
 
 func (s *Server) checkDelegatedRun(ctx context.Context, scope RunScope, runID string, cliOnly bool) error {

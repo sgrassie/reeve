@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stuart/reeve/internal/models"
@@ -175,5 +176,66 @@ func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
 	}
 	if promoted.Status != store.MemoryStatusCanonical {
 		t.Fatalf("expected canonical after promotion, got %s", promoted.Status)
+	}
+}
+
+func (stubControlPlane) WaitRuns(context.Context, []string, time.Duration) (any, error) {
+	return nil, nil
+}
+
+func TestWaitTimeout(t *testing.T) {
+	for in, want := range map[int]time.Duration{0: 300 * time.Second, -5: 300 * time.Second, 60: 60 * time.Second, 5000: 1800 * time.Second} {
+		if got := waitTimeout(in); got != want {
+			t.Errorf("waitTimeout(%d) = %v, want %v", in, got, want)
+		}
+	}
+}
+
+func TestFleetWaitRejectsEmptyAndForeign(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proj, _ := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	mine, err := st.CreateSession(ctx, proj.ID, "mine", "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := st.CreateSession(ctx, proj.ID, "other", "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, &store.Workspace{ProjectID: proj.ID, Name: "main", Path: "/tmp/demo", Branch: "main", IsMain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreign, err := st.CreateRun(ctx, &store.Run{SessionID: other.ID, WorkspaceID: ws.ID, AgentID: "codex", Role: store.RoleWorker, SafetyTier: "read_only", Status: store.RunRunning, Prompt: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mcpSrv := New(st, stubControlPlane{})
+	orchTok := mcpSrv.RegisterRun(RunScope{ProjectID: proj.ID, SessionID: mine.ID, RunID: "run_orch", AgentID: "claude", Role: store.RoleOrchestrator})
+	workerTok := mcpSrv.RegisterRun(RunScope{ProjectID: proj.ID, SessionID: mine.ID, RunID: "run_worker", AgentID: "codex", Role: store.RoleWorker})
+
+	oSrv, _ := mcpSrv.ScopedServer(orchTok)
+	oSess := connectInMemory(t, oSrv)
+	for name, ids := range map[string][]string{"empty": {}, "foreign": {foreign.ID}} {
+		res, err := oSess.CallTool(ctx, &mcp.CallToolParams{Name: "fleet_wait", Arguments: map[string]any{"run_ids": ids}})
+		if err == nil && (res == nil || !res.IsError) {
+			t.Fatalf("%s: expected a tool error", name)
+		}
+	}
+
+	wSrv, _ := mcpSrv.ScopedServer(workerTok)
+	wTools, err := connectInMemory(t, wSrv).ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range wTools.Tools {
+		if tool.Name == "fleet_wait" {
+			t.Fatal("worker must not see fleet_wait")
+		}
 	}
 }

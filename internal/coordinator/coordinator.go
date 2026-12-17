@@ -363,7 +363,7 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	b.WriteString("For substantial work, identify subtasks worth delegating and use fleet_list_agents to discover installed CLI workers and configured model aliases. Handle simple questions directly.\n")
 	b.WriteString("Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree. Give each worker a clear task and expected result.\n")
 	b.WriteString("Use model_complete for bounded tasks such as summarisation, analysis, or a second opinion. Endpoints receive the prompt and any attached files. Send only relevant context and exclude credentials and secrets.\n")
-	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_task_status. Inspect changes with workspace_diff and use workspace_merge when the user requests integration. Use memory tools for durable project decisions.\n")
+	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_wait to block on several runs, or fleet_task_status to poll one. Inspect changes with workspace_diff and use workspace_merge when the user requests integration. Use memory tools for durable project decisions.\n")
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)
@@ -650,6 +650,56 @@ func (c *Coordinator) TaskStatus(ctx context.Context, runID string) (any, error)
 		"run":            run,
 		"workspace_name": wsName,
 	}, nil
+}
+
+// WaitRuns polls the store until every listed run has finished, the timeout
+// passes or ctx ends. Duplicate IDs are collapsed, keeping first-seen order.
+func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout time.Duration) (any, error) {
+	seen := make(map[string]bool, len(runIDs))
+	var ids []string
+	for _, id := range runIDs {
+		if !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	tick := time.NewTicker(250 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		entries := make([]map[string]any, 0, len(ids))
+		done := true
+		for _, id := range ids {
+			run, err := c.store.GetRun(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			switch run.Status {
+			case store.RunCompleted, store.RunFailed, store.RunCancelled:
+			default:
+				done = false
+			}
+			entries = append(entries, map[string]any{
+				"run_id": run.ID,
+				"status": run.Status,
+				"output": run.FinalOutput,
+				"error":  run.ErrorText,
+			})
+		}
+		timedOut := false
+		if !done {
+			select {
+			case <-tick.C:
+				continue
+			case <-deadline.C:
+				timedOut = true
+			case <-ctx.Done():
+				timedOut = true
+			}
+		}
+		return map[string]any{"timed_out": timedOut, "runs": entries}, nil
+	}
 }
 
 func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScope, runID, message string) (any, error) {

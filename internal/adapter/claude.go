@@ -80,6 +80,7 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 				"mcp__reeve__fleet_delegate",
 				"mcp__reeve__fleet_handoff",
 				"mcp__reeve__fleet_task_status",
+				"mcp__reeve__fleet_wait",
 				"mcp__reeve__fleet_message_worker",
 				"mcp__reeve__memory_search",
 				"mcp__reeve__memory_get",
