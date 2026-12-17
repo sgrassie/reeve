@@ -136,11 +136,13 @@ func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model
 	ctx, cancel := context.WithCancel(context.Background())
 
 	ti := textinput.New()
+	ti.Prompt = ""
 	ti.Placeholder = "Prompt orchestrator or type /help..."
 	ti.Focus()
 	ti.CharLimit = 8192
 
 	hi := textinput.New()
+	hi.Prompt = ""
 	hi.Placeholder = "Handoff instructions for incoming agent..."
 	hi.CharLimit = 2048
 

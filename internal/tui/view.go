@@ -37,7 +37,7 @@ func (m Model) View() string {
 		if m.focus == focusDrawer && m.modal == modalNone {
 			dBox = paneFocusedStyle
 		}
-		drawerPane := dBox.Width(drawerW - 2).Height(bodyH + 2).Render(m.renderDrawer(drawerW-6, bodyH))
+		drawerPane := dBox.Width(drawerW - 2).Height(bodyH + 2).MaxHeight(bodyH + 4).Render(m.renderDrawer(drawerW-6, bodyH))
 		body = lipgloss.JoinHorizontal(lipgloss.Top, mainPane, drawerPane)
 	}
 
@@ -147,7 +147,7 @@ func (m *Model) rebuildViewport() {
 		case "tool":
 			b.WriteString(toolStyle.Render("  [tool] "+truncateLine(item.Text, wrapW-10)) + "\n")
 		case "handoff":
-			b.WriteString(okStyle.Render("  [handoff] "+item.Text) + "\n\n")
+			b.WriteString(okStyle.Render(wrapText("  [handoff] "+item.Text, wrapW)) + "\n\n")
 		case "error":
 			b.WriteString(errStyle.Render("Error: "+item.Text) + "\n\n")
 		default:
@@ -174,7 +174,7 @@ func (m Model) renderDrawer(width, height int) string {
 			tabParts = append(tabParts, tabInactiveStyle.Render(tb.label))
 		}
 	}
-	header := strings.Join(tabParts, " ")
+	header := strings.Join(tabParts, "  ")
 
 	var body strings.Builder
 	body.WriteString(header + "\n")
@@ -237,7 +237,7 @@ func (m Model) renderWorktreesTab(width int) string {
 		}
 	}
 
-	b.WriteString("\n" + mutedStyle.Render("Keys: [d]iff [h]andoff [a]pprove [x]reject"))
+	b.WriteString("\n" + mutedStyle.Render(truncateLine("Keys: [d]iff [h]andoff [a]pprove [x]reject", width)))
 	return b.String()
 }
 
@@ -286,7 +286,7 @@ func (m Model) renderQuotasTab(width int) string {
 	}
 	b.WriteString("\n" + orchStyle.Render("Quota Pools") + "\n")
 	for _, ps := range m.quotas {
-		b.WriteString(fmt.Sprintf("  %s [%s]\n", ps.Pool.DisplayName, ps.Pool.PlanType))
+		b.WriteString(truncateLine(fmt.Sprintf("  %s [%s]", ps.Pool.DisplayName, ps.Pool.PlanType), width) + "\n")
 		for _, wk := range []string{"5h", "7d", "shared", "local", "24h"} {
 			ws, ok := ps.Windows[wk]
 			if !ok {
@@ -296,7 +296,7 @@ func (m Model) renderQuotasTab(width int) string {
 			if ws.ResetsInSec != nil && *ws.ResetsInSec > 0 {
 				resetStr = formatShortDuration(time.Duration(*ws.ResetsInSec) * time.Second)
 			}
-			line := fmt.Sprintf("    %s: %s tok  reset:%s (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), resetStr, ws.Source)
+			line := fmt.Sprintf("    %s: %s tok  ↻%s (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), resetStr, ws.Source)
 			b.WriteString(mutedStyle.Render(truncateLine(line, width)) + "\n")
 		}
 	}

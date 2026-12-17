@@ -51,12 +51,10 @@ var (
 	tabActiveStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(colorPrimary).
-			Underline(true).
-			Padding(0, 1)
+			Underline(true)
 
 	tabInactiveStyle = lipgloss.NewStyle().
-				Foreground(colorMuted).
-				Padding(0, 1)
+				Foreground(colorMuted)
 
 	selectedRowStyle = lipgloss.NewStyle().
 				Bold(true).
