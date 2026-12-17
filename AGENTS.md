@@ -1,17 +1,17 @@
 # AGENTS.md
 
-Guidance for coding agents working in `mousagetes`.
+Guidance for coding agents working in `reeve`.
 
 ## What this repo is
 
-`mousagetes` is a single-binary Go harness that orchestrates multiple coding CLIs (`claude`, `codex`, `opencode`, `agy`) and delegatable OpenAI-compatible model servers (including local `llama-server`).
+`reeve` is a single-binary Go harness that orchestrates multiple coding CLIs (`claude`, `codex`, `opencode`, `agy`) and delegatable OpenAI-compatible model servers (including local `llama-server`).
 
-A local Go daemon (`mousagetesd`) owns SQLite state, git worktrees, subscription quota accounting, and a scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to the daemon over HTTP/JSON and SSE. See `docs/architecture.md` for the full schema, MCP contracts, and phased plan.
+A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quota accounting, and a scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to the daemon over HTTP/JSON and SSE. See `docs/architecture.md` for the full schema, MCP contracts, and phased plan.
 
 ## Repository layout
 
-- `cmd/mousagetes/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`).
-- `internal/config/` - TOML config loading (`~/.config/mousagetes/config.toml` + `.mousagetes/config.toml`).
+- `cmd/reeve/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`).
+- `internal/config/` - TOML config loading (`~/.config/reeve/config.toml` + `.reeve/config.toml`).
 - `internal/store/` - Pure-Go SQLite (`modernc.org/sqlite`) schema, migrations, and FTS5 memory queries.
 - `internal/gitwt/` - Git worktree lifecycle, write locks, checkpoint refs, diffs, rollbacks, and merges.
 - `internal/events/` - In-process pub/sub event bus backed by `run_events`.
@@ -36,7 +36,7 @@ A local Go daemon (`mousagetesd`) owns SQLite state, git worktrees, subscription
 
 ## Conventions
 
-- Go 1.27+ (`go.mod` module `github.com/stuart/mousagetes`). Prefer stdlib (`net/http`, `context`, `log/slog`, `testing`) before adding dependencies.
+- Go 1.27+ (`go.mod` module `github.com/stuart/reeve`). Prefer stdlib (`net/http`, `context`, `log/slog`, `testing`) before adding dependencies.
 - Keep `internal/adapter` CLI invocations behind the `AgentAdapter` interface and test orchestration deterministically with the `mock` adapter and temporary `git init` repos in `t.TempDir()`. Do not require live API/subscription calls in `go test ./...`.
 - Write concise, concrete Go errors with `%w` wrapping. Cancel subprocesses cleanly via `context.Context` and process groups so headless CLIs never leak orphaned children.
 - Frontend lives in `web/` using Vue 3 (`<script setup lang="ts">`) and Vite. Build output goes to `web/dist` and is embedded into Go via `//go:embed`.
@@ -49,7 +49,7 @@ Run before committing Go changes:
 ```sh
 go test -race ./...
 go vet ./...
-go build ./cmd/mousagetes
+go build ./cmd/reeve
 ```
 
 When `web/` changes are present:

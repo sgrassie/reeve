@@ -4,6 +4,8 @@ export interface AgentHealth {
   installed: boolean
   binary: string
   error?: string
+  default_model?: string
+  model_choices?: string[]
 }
 
 export interface ModelInfo {
@@ -133,6 +135,14 @@ export interface SSEEnvelope {
   timestamp: string
 }
 
+export interface RunEvent {
+  run_id: string
+  seq: number
+  kind: string
+  payload_json: string
+  created_at: string
+}
+
 export interface HealthResponse {
   status: string
   fleet: {
@@ -146,6 +156,7 @@ export interface BootstrapResponse {
   default_project_dir: string
   default_orchestrator: string
   require_merge_approval: boolean
+  last_active_project_id?: string
 }
 
 export interface BrowseEntry {

@@ -1,0 +1,163 @@
+import type { Run, SSEEnvelope } from './types'
+
+export function agentName(id: string): string {
+  const names: Record<string, string> = {
+    agy: 'Antigravity',
+    claude: 'Claude',
+    codex: 'Codex',
+    opencode: 'OpenCode',
+  }
+  return names[id] || id.replace(/^model:/, '')
+}
+
+export function modelName(id: string): string {
+  const names: Record<string, string> = {
+    'claude-fable-5-2': 'Claude Fable 5.2',
+    'gpt-6.3-astra': 'GPT-6.3 Astra',
+  }
+  return names[id] || id
+}
+
+export function isRunning(status?: string): boolean {
+  return status === 'running' || status === 'queued'
+}
+
+export function endpointKind(baseURL: string): string {
+  try {
+    const host = new URL(baseURL).hostname
+    return host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host)
+      ? 'Local'
+      : 'Remote'
+  } catch {
+    return 'Endpoint'
+  }
+}
+
+export function clockTime(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+}
+
+export function readPreference<T>(key: string, fallback: T): T {
+  try {
+    const stored = window.localStorage.getItem('reeve.' + key)
+    return stored === null ? fallback : JSON.parse(stored) as T
+  } catch {
+    return fallback
+  }
+}
+
+export function savePreference(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem('reeve.' + key, JSON.stringify(value))
+  } catch {
+    // Preferences are optional, including where storage is unavailable.
+  }
+}
+
+export interface ChatRun extends Run {
+  parts: ChatPart[]
+  workspace?: string
+}
+
+export type ChatPart =
+  | { kind: 'text'; id: string; text: string }
+  | { kind: 'tool'; id: string; label: string; detail: string }
+  | { kind: 'child'; id: string; run: ChatRun }
+
+const textValue = (value: unknown) => typeof value === 'string' ? value : ''
+
+function toolDetail(value: unknown): string {
+  if (value == null || value === '') return ''
+  if (typeof value === 'string') {
+    try {
+      return JSON.stringify(JSON.parse(value), null, 2)
+    } catch {
+      return value
+    }
+  }
+  return JSON.stringify(value, null, 2)
+}
+
+function toolPart(event: SSEEnvelope, id: string): ChatPart | undefined {
+  const p = event.payload
+  switch (event.type) {
+    case 'run.tool_call':
+      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool call', detail: toolDetail(p.tool_args) }
+    case 'run.tool_result':
+      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: toolDetail(p.tool_result ?? p.text) }
+    case 'run.handoff':
+      return {
+        kind: 'tool', id, label: 'Workspace handoff',
+        detail: [p.workspace, p.to_agent, p.checkpoint_id].filter(Boolean).join(' / '),
+      }
+  }
+}
+
+export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number, SSEEnvelope>>): ChatRun[] {
+  const children = new Map<string, Run[]>()
+  const runIds = new Set(runs.map(run => run.id))
+  for (const run of runs) {
+    if (!run.parent_run_id || !runIds.has(run.parent_run_id)) continue
+    const siblings = children.get(run.parent_run_id) || []
+    siblings.push(run)
+    children.set(run.parent_run_id, siblings)
+  }
+
+  function project(run: Run): ChatRun {
+    const events = [...(eventsByRun[run.id]?.values() || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0))
+    // Keep the CLI sequence intact while inserting delegated work at its start time.
+    let nextChild = 0
+    const delegated = children.get(run.id) || []
+    const parts: ChatPart[] = []
+    let workspace: string | undefined
+    let error = run.error_text
+    const appendChildrenThrough = (time: string) => {
+      while (nextChild < delegated.length && Date.parse(delegated[nextChild].started_at) <= Date.parse(time)) {
+        const child = delegated[nextChild++]
+        parts.push({ kind: 'child', id: child.id, run: project(child) })
+      }
+    }
+
+    for (const event of events) {
+      appendChildrenThrough(event.timestamp)
+      const id = `${run.id}-${event.seq}`
+      const p = event.payload
+      if (event.type === 'run.text' && typeof p.text === 'string') {
+        const last = parts.at(-1)
+        if (last?.kind === 'text' && (p.delta === true || run.agent_id === 'agy')) last.text += p.text
+        else parts.push({ kind: 'text', id, text: p.text })
+      } else if (event.type === 'run.status' && typeof p.workspace === 'string') {
+        workspace = p.workspace
+      } else if (event.type === 'run.error' && !error) {
+        error = textValue(p.error) || textValue(p.text)
+      } else {
+        const part = toolPart(event, id)
+        if (part) parts.push(part)
+      }
+    }
+    for (const child of delegated.slice(nextChild)) {
+      parts.push({ kind: 'child', id: child.id, run: project(child) })
+    }
+
+    const final = run.final_output?.trim()
+    if (final) {
+      const texts = parts.filter(part => part.kind === 'text')
+      const combined = texts.map(part => part.text).join('')
+      const separated = texts.map(part => part.text.trim()).join('\n\n')
+      const last = texts.at(-1)
+      if (!last) {
+        parts.push({ kind: 'text', id: run.id + '-final', text: final })
+      } else if (!combined.trim().endsWith(final) && !separated.endsWith(final)) {
+        // A CLI result may include all streamed text, complete the last fragment,
+        // or provide a separate final answer after progress messages.
+        const prefix = combined.trimStart()
+        if (prefix && final.startsWith(prefix)) last.text += final.slice(prefix.length)
+        else if (last.text.trim() && final.startsWith(last.text.trim())) last.text = final
+        else parts.push({ kind: 'text', id: run.id + '-final', text: final })
+      }
+    }
+    return { ...run, parts, workspace, error_text: error }
+  }
+
+  return runs.filter(run => !run.parent_run_id || !runIds.has(run.parent_run_id)).map(project)
+}

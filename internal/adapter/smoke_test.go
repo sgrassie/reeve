@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/models"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/models"
 )
 
 func TestSmokeLlamaServerComplete(t *testing.T) {

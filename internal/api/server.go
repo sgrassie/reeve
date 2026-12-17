@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/coordinator"
-	"github.com/stuart/mousagetes/internal/mcpserver"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
-	"github.com/stuart/mousagetes/web"
+	"github.com/stuart/reeve/internal/coordinator"
+	"github.com/stuart/reeve/internal/mcpserver"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
+	"github.com/stuart/reeve/web"
 )
 
 type Server struct {
@@ -78,6 +78,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/fs/browse", s.handleBrowseFS)
 	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
 	s.mux.HandleFunc("POST /api/v1/projects", s.handleAddProject)
+	s.mux.HandleFunc("PUT /api/v1/projects/active", s.handleSetActiveProject)
 	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
 	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
@@ -116,12 +117,18 @@ func (s *Server) routes() {
 	}
 }
 
-func (s *Server) handleBootstrap(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	cfg := s.coord.Config()
+	lastActiveProjectID, err := s.coord.LastActiveProjectID(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"default_project_dir":    s.defaultProjectDir,
 		"default_orchestrator":   cfg.Daemon.DefaultOrchestrator,
 		"require_merge_approval": cfg.Daemon.MergeApprovalRequired(),
+		"last_active_project_id": lastActiveProjectID,
 	})
 }
 
@@ -232,6 +239,30 @@ func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "workspace": ws})
+}
+
+func (s *Server) handleSetActiveProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string `json:"project_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	projectID := strings.TrimSpace(body.ProjectID)
+	if projectID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("project_id is required"))
+		return
+	}
+	proj, err := s.coord.SetActiveProject(r.Context(), projectID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"active_project_id": proj.ID,
+		"project":           proj,
+	})
 }
 
 func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
@@ -392,6 +423,10 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
 	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -410,6 +445,10 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 	}
 	sess, err := s.coord.SwitchOrchestrator(r.Context(), id, body.Agent, body.Model)
 	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}

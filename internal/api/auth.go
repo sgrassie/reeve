@@ -7,7 +7,7 @@ import (
 )
 
 // authCookieName is the HttpOnly cookie the Web UI uses to authenticate.
-const authCookieName = "mousagetes_token"
+const authCookieName = "reeve_token"
 
 // WithAuthToken requires every /api/ request to present token, either as an
 // "Authorization: Bearer" header (TUI, CLI) or as the auth cookie (Web UI).
@@ -80,7 +80,7 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	writeJSON(w, http.StatusUnauthorized, map[string]string{
-		"error": "unauthorised: open the Web UI with `mousagetes web`, or send the daemon.token as a bearer token",
+		"error": "unauthorised: open the Web UI with `reeve web`, or send the daemon.token as a bearer token",
 	})
 	return false
 }

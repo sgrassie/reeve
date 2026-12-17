@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
 )
 
 type OpenCodeAdapter struct {
@@ -136,7 +136,7 @@ func writeTempOpenCodeConfig(mcpURL string) (string, error) {
 	cfg := map[string]any{
 		"$schema": "https://opencode.ai/config.json",
 		"mcp": map[string]any{
-			"mousagetes": map[string]any{
+			"reeve": map[string]any{
 				"type":    "remote",
 				"url":     mcpURL,
 				"enabled": true,
@@ -147,7 +147,7 @@ func writeTempOpenCodeConfig(mcpURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp("", "mousagetes-opencode-*.json")
+	f, err := os.CreateTemp("", "reeve-opencode-*.json")
 	if err != nil {
 		return "", err
 	}

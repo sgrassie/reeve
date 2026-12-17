@@ -38,6 +38,7 @@ function formatTinyTokens(n: number): string {
 }
 
 function pillClass(ps: PoolStatus): string {
+  if (ps.pool.plan_type === 'local' && ps.windows['local']?.source !== 'local_probe') return ''
   return worstSeverity(
     ps.windows['5h']?.utilization_pct,
     ps.windows['7d']?.utilization_pct,
@@ -57,8 +58,13 @@ function pillSummary(ps: PoolStatus): string {
     if (typeof meta.total_slots === 'number') {
       return `${label} ${meta.active_slots ?? 0}/${meta.total_slots}`
     }
-    const pct = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}%` : 'ok'
+    const pct = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}%` : 'Unprobed'
     return `${label} ${pct}`
+  }
+  if (ps.pool.plan_type !== 'sub_5h_7d') {
+    const windows = orderedWindows(ps)
+    const usage = windows[0]?.usage.total_tokens ?? 0
+    return `${label} ${formatTinyTokens(usage)}`
   }
   const w5 = ps.windows['5h']
   const w7 = ps.windows['7d']
@@ -76,8 +82,9 @@ function pillSummary(ps: PoolStatus): string {
 function pillTooltip(ps: PoolStatus): string {
   const label = pillLabel(ps)
   if (ps.pool.plan_type === 'local') {
-    return `${label} — click for server details`
+    return `${label} server details`
   }
+  if (ps.pool.plan_type !== 'sub_5h_7d') return `${label} quota details`
   const w5 = ps.windows['5h']
   const reset = w5?.resets_in_sec ? ` · 5h resets in ${formatResetCountdown(w5.resets_in_sec)}` : ''
   return `${label} (5h / 7d)${reset} — click for details`
@@ -223,7 +230,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div
-              v-if="ps.pool.plan_type !== 'sub_shared' && ps.pool.plan_type !== 'local'"
+              v-if="ps.pool.plan_type === 'sub_5h_7d'"
               class="pop-reset"
             >
               <template v-if="w.resets_in_sec">

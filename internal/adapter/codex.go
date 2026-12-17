@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
 )
 
 // codexMCPTokenEnv names the environment variable Codex reads the MCP bearer token from.
-const codexMCPTokenEnv = "MOUSAGETES_MCP_TOKEN"
+const codexMCPTokenEnv = "REEVE_MCP_TOKEN"
 
 // splitMCPURL splits a scoped ".../mcp/<token>" URL into the bare endpoint
 // (".../mcp/") and the run token. URLs without a token are returned unchanged.
@@ -48,6 +48,19 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 	}
 
 	args := []string{"exec"}
+	// --sandbox is an exec option and must precede the resume subcommand.
+	safety := req.SafetyTier
+	if safety == "" {
+		safety = a.cfg.DefaultSafety
+	}
+	switch safety {
+	case config.SafetyReadOnly:
+		args = append(args, "--sandbox", "read-only")
+	case config.SafetyWorktreeAuto:
+		args = append(args, "--sandbox", "workspace-write")
+	case config.SafetyFull:
+		args = append(args, "--sandbox", "danger-full-access")
+	}
 	if req.ResumeExternalID != "" {
 		args = append(args, "resume", req.ResumeExternalID)
 	}
@@ -61,27 +74,14 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 		args = append(args, "-m", model)
 	}
 
-	safety := req.SafetyTier
-	if safety == "" {
-		safety = a.cfg.DefaultSafety
-	}
-	switch safety {
-	case config.SafetyReadOnly:
-		args = append(args, "--sandbox", "read-only")
-	case config.SafetyWorktreeAuto:
-		args = append(args, "--sandbox", "workspace-write")
-	case config.SafetyFull:
-		args = append(args, "--sandbox", "danger-full-access")
-	}
-
 	env := mergeEnv(a.cfg.Env, req.Env)
 	if req.MCPURL != "" {
 		// Keep the run token out of argv (visible to every local user via ps):
 		// point Codex at the bare endpoint and hand it the token via the environment.
 		baseURL, token := splitMCPURL(req.MCPURL)
-		args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.url=%q`, baseURL))
+		args = append(args, "-c", fmt.Sprintf(`mcp_servers.reeve.url=%q`, baseURL))
 		if token != "" {
-			args = append(args, "-c", fmt.Sprintf(`mcp_servers.mousagetes.bearer_token_env_var=%q`, codexMCPTokenEnv))
+			args = append(args, "-c", fmt.Sprintf(`mcp_servers.reeve.bearer_token_env_var=%q`, codexMCPTokenEnv))
 			if env == nil {
 				env = make(map[string]string, 1)
 			}

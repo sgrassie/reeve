@@ -9,20 +9,22 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"syscall"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 const maxContextFileBytes = 32 * 1024
 
 type Client struct {
-	cfg    *config.Config
-	quota  *quota.Engine
-	http   *http.Client
+	cfg   *config.Config
+	quota *quota.Engine
+	http  *http.Client
 }
 
 func NewClient(cfg *config.Config, qe *quota.Engine) *Client {
@@ -53,6 +55,7 @@ type CompleteRequest struct {
 }
 
 type CompleteResponse struct {
+	RunID        string `json:"run_id,omitempty"`
 	ModelAlias   string `json:"model_alias"`
 	Model        string `json:"model"`
 	Content      string `json:"content"`
@@ -80,6 +83,7 @@ func (c *Client) ListModels() []ModelInfo {
 			Kind:    mc.Kind,
 		})
 	}
+	slices.SortFunc(out, func(a, b ModelInfo) int { return strings.Compare(a.Alias, b.Alias) })
 	return out
 }
 
@@ -89,7 +93,10 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		return nil, fmt.Errorf("unknown model alias %q", req.ModelAlias)
 	}
 	userContent := req.Prompt
-	if len(req.ContextFiles) > 0 && req.WorkspacePath != "" {
+	if len(req.ContextFiles) > 0 {
+		if req.WorkspacePath == "" {
+			return nil, fmt.Errorf("workspace path is required for context files")
+		}
 		attached, err := readContextFiles(req.WorkspacePath, req.ContextFiles)
 		if err != nil {
 			return nil, err
@@ -195,6 +202,7 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 	}
 
 	return &CompleteResponse{
+		RunID:        req.RunID,
 		ModelAlias:   req.ModelAlias,
 		Model:        modelName,
 		Content:      parsed.Choices[0].Message.Content,
@@ -285,18 +293,24 @@ func fetchJSON(ctx context.Context, client *http.Client, url string) ([]byte, er
 }
 
 func readContextFiles(workspacePath string, relPaths []string) (string, error) {
-	absRoot, err := filepath.Abs(workspacePath)
+	root, err := os.OpenRoot(workspacePath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("open context workspace: %w", err)
 	}
+	defer root.Close()
+	const runConfigPath = ".agents/mcp_config.json"
+	runConfig, _ := root.Stat(runConfigPath)
+
 	var b strings.Builder
 	for _, rel := range relPaths {
 		cleaned := filepath.Clean(rel)
-		full := filepath.Join(absRoot, cleaned)
-		if !strings.HasPrefix(full, absRoot+string(os.PathSeparator)) && full != absRoot {
+		if !filepath.IsLocal(cleaned) {
 			return "", fmt.Errorf("context file %q escapes workspace", rel)
 		}
-		data, err := os.ReadFile(full)
+		if cleaned == runConfigPath {
+			return "", fmt.Errorf("context file %q contains MCP credentials", rel)
+		}
+		data, err := readContextFile(root, cleaned, runConfig)
 		if err != nil {
 			return "", fmt.Errorf("read context file %q: %w", rel, err)
 		}
@@ -306,4 +320,24 @@ func readContextFiles(workspacePath string, relPaths []string) (string, error) {
 		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
 	}
 	return b.String(), nil
+}
+
+func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte, error) {
+	// Opening a named pipe must not block a model request.
+	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("expected a regular file")
+	}
+	if runConfig != nil && os.SameFile(info, runConfig) {
+		return nil, fmt.Errorf("file contains MCP credentials")
+	}
+	return io.ReadAll(io.LimitReader(file, maxContextFileBytes+1))
 }

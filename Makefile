@@ -9,7 +9,7 @@ vet:
 	go vet ./...
 
 build:
-	go build ./cmd/mousagetes
+	go build ./cmd/reeve
 
 web:
 	cd web && npm run build

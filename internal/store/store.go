@@ -60,25 +60,35 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
-	var count int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 1`).Scan(&count); err != nil {
-		return fmt.Errorf("check migration v1: %w", err)
+	migrations := []struct {
+		version int
+		ddl     string
+	}{
+		{1, schemaV1},
+		{2, schemaV2},
 	}
-	if count == 0 {
+	for _, m := range migrations {
+		var count int
+		if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = ?`, m.version).Scan(&count); err != nil {
+			return fmt.Errorf("check migration v%d: %w", m.version, err)
+		}
+		if count > 0 {
+			continue
+		}
 		tx, err := s.db.Begin()
 		if err != nil {
-			return fmt.Errorf("begin migration v1: %w", err)
+			return fmt.Errorf("begin migration v%d: %w", m.version, err)
 		}
-		if _, err := tx.Exec(schemaV1); err != nil {
+		if _, err := tx.Exec(m.ddl); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("apply schema v1: %w", err)
+			return fmt.Errorf("apply schema v%d: %w", m.version, err)
 		}
-		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)`, formatTime(time.Now().UTC())); err != nil {
+		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)`, m.version, formatTime(time.Now().UTC())); err != nil {
 			tx.Rollback()
-			return fmt.Errorf("record migration v1: %w", err)
+			return fmt.Errorf("record migration v%d: %w", m.version, err)
 		}
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration v1: %w", err)
+			return fmt.Errorf("commit migration v%d: %w", m.version, err)
 		}
 	}
 	return nil
@@ -98,6 +108,44 @@ func parseTime(s string) time.Time {
 
 func newID(prefix string) string {
 	return prefix + "_" + uuid.NewString()[:12]
+}
+
+// --- Settings ---
+
+func (s *Store) GetSetting(ctx context.Context, key string) (string, error) {
+	var value string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key = ?`, key).Scan(&value)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("get setting %q: %w", key, err)
+	}
+	return value, nil
+}
+
+func (s *Store) SetSetting(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		key, value, formatTime(time.Now().UTC()),
+	)
+	if err != nil {
+		return fmt.Errorf("set setting %q: %w", key, err)
+	}
+	return nil
+}
+
+func (s *Store) GetLastActiveProjectID(ctx context.Context) (string, error) {
+	id, err := s.GetSetting(ctx, SettingLastActiveProjectID)
+	if errors.Is(err, ErrNotFound) {
+		return "", nil
+	}
+	return id, err
+}
+
+func (s *Store) SetLastActiveProjectID(ctx context.Context, projectID string) error {
+	return s.SetSetting(ctx, SettingLastActiveProjectID, projectID)
 }
 
 // --- Projects ---
@@ -417,12 +465,14 @@ func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session,
 	return out, rows.Err()
 }
 
-// UpdateSessionOrchestrator switches the active orchestrator for a session and clears the
-// previous CLI's native external session ID so the new orchestrator starts cleanly with shared memory.
-func (s *Store) UpdateSessionOrchestrator(ctx context.Context, sessionID, agent, model string) error {
+// UpdateSessionOrchestrator retains the native session only when requested and
+// the adapter stays the same.
+func (s *Store) UpdateSessionOrchestrator(ctx context.Context, sessionID, agent, model string, keepResume bool) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET orchestrator_agent = ?, orchestrator_model = ?, orchestrator_ext_id = '', updated_at = ? WHERE id = ?`,
-		agent, model, formatTime(time.Now().UTC()), sessionID,
+		`UPDATE sessions SET orchestrator_agent = ?, orchestrator_model = ?,
+		 orchestrator_ext_id = CASE WHEN ? AND orchestrator_agent = ? THEN orchestrator_ext_id ELSE '' END,
+		 updated_at = ? WHERE id = ?`,
+		agent, model, keepResume, agent, formatTime(time.Now().UTC()), sessionID,
 	)
 	if err != nil {
 		return fmt.Errorf("update session orchestrator: %w", err)

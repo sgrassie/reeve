@@ -1,12 +1,80 @@
 package adapter
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/store"
 )
+
+func TestCodexResumeArguments(t *testing.T) {
+	args := captureAgentArguments(t, func(cfg config.AgentConfig) AgentAdapter { return NewCodex(cfg) }, RunRequest{
+		ResumeExternalID: "native-session",
+		Model:            "custom-model",
+		SafetyTier:       config.SafetyReadOnly,
+		MCPURL:           "http://127.0.0.1/mcp/test",
+		Prompt:           "second turn",
+	})
+	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\nsecond turn\n"
+	if args != want {
+		t.Fatalf("unexpected Codex resume arguments:\n%s", args)
+	}
+}
+
+func TestClaudeScopedMCPPermissions(t *testing.T) {
+	for _, role := range []string{store.RoleOrchestrator, store.RoleWorker} {
+		t.Run(role, func(t *testing.T) {
+			args := captureAgentArguments(t, func(cfg config.AgentConfig) AgentAdapter { return NewClaude(cfg) }, RunRequest{
+				Role:             role,
+				ResumeExternalID: "claude-native-session",
+				Model:            "custom-model",
+				SafetyTier:       config.SafetyReadOnly,
+				MCPURL:           "http://127.0.0.1/mcp/test",
+				Prompt:           "second turn",
+			})
+			for _, want := range []string{"--resume\nclaude-native-session\n--model\ncustom-model", "mcp__reeve__model_list", "mcp__reeve__model_complete"} {
+				if !strings.Contains(args, want) {
+					t.Fatalf("missing %q in Claude arguments:\n%s", want, args)
+				}
+			}
+			for _, deny := range []string{"mcp__reeve__*", "mcp__reeve__workspace_merge", "--dangerously-skip-permissions"} {
+				if strings.Contains(args, deny) {
+					t.Fatalf("unexpected broad permission %q in Claude arguments:\n%s", deny, args)
+				}
+			}
+			if role == store.RoleOrchestrator {
+				if !strings.Contains(args, "--permission-mode\ndontAsk\n--tools\nRead,Glob,Grep,ToolSearch") || !strings.Contains(args, "mcp__reeve__fleet_delegate") {
+					t.Fatalf("orchestrator should use read-only built-ins and be able to delegate:\n%s", args)
+				}
+			} else if !strings.Contains(args, "--permission-mode\nplan") || strings.Contains(args, "mcp__reeve__fleet_") {
+				t.Fatalf("worker should retain plan mode without fleet permissions:\n%s", args)
+			}
+		})
+	}
+}
+
+func captureAgentArguments(t *testing.T, newAdapter func(config.AgentConfig) AgentAdapter, req RunRequest) string {
+	t.Helper()
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "agent")
+	argsPath := filepath.Join(dir, "args.txt")
+	if err := os.WriteFile(binary, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$REEVE_TEST_ARGS\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.AgentConfig{Binary: binary, DefaultModel: "configured-default", Env: map[string]string{"REEVE_TEST_ARGS": argsPath}}
+	if _, err := newAdapter(cfg).Run(t.Context(), req, nil); err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(argsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(args)
+}
 
 func TestParseRateLimitHint(t *testing.T) {
 	now := time.Date(2026, 12, 17, 15, 0, 0, 0, time.UTC)

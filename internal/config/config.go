@@ -69,6 +69,7 @@ type AgentConfig struct {
 	Binary        string            `toml:"binary"`
 	Pool          string            `toml:"pool"`
 	DefaultModel  string            `toml:"default_model"`
+	ModelChoices  []string          `toml:"model_choices"`
 	DefaultSafety string            `toml:"default_safety"`
 	ExtraArgs     []string          `toml:"extra_args"`
 	Env           map[string]string `toml:"env"`
@@ -91,8 +92,8 @@ func Default() *Config {
 	return &Config{
 		Daemon: DaemonConfig{
 			Listen:               "127.0.0.1:7420",
-			DBPath:               "~/.local/share/mousagetes/mousagetes.db",
-			WorktreeRoot:         "~/.local/share/mousagetes/worktrees",
+			DBPath:               "~/.local/share/reeve/reeve.db",
+			WorktreeRoot:         "~/.local/share/reeve/worktrees",
 			DefaultOrchestrator:  "claude",
 			RequireMergeApproval: boolPtr(true),
 		},
@@ -122,6 +123,7 @@ func Default() *Config {
 			"claude": {
 				Binary:        "claude",
 				Pool:          "claude-sub",
+				ModelChoices:  []string{"claude-fable-5-2"},
 				DefaultSafety: SafetyWorktreeAuto,
 			},
 			"opencode": {
@@ -132,6 +134,7 @@ func Default() *Config {
 			"codex": {
 				Binary:        "codex",
 				Pool:          "codex-sub",
+				ModelChoices:  []string{"gpt-6.3-astra"},
 				DefaultSafety: SafetyWorktreeAuto,
 			},
 			"agy": {
@@ -152,17 +155,17 @@ func Default() *Config {
 	}
 }
 
-// GlobalConfigPath returns ~/.config/mousagetes/config.toml.
+// GlobalConfigPath returns ~/.config/reeve/config.toml.
 func GlobalConfigPath() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "config.toml"
 	}
-	return filepath.Join(home, ".config", "mousagetes", "config.toml")
+	return filepath.Join(home, ".config", "reeve", "config.toml")
 }
 
 // Load reads defaults, overlays the global config if present, and overlays
-// <projectRoot>/.mousagetes/config.toml if projectRoot is non-empty and the file exists.
+// <projectRoot>/.reeve/config.toml if projectRoot is non-empty and the file exists.
 func Load(projectRoot string) (*Config, error) {
 	return LoadFiles(GlobalConfigPath(), projectConfigPath(projectRoot))
 }
@@ -171,7 +174,7 @@ func projectConfigPath(projectRoot string) string {
 	if projectRoot == "" {
 		return ""
 	}
-	return filepath.Join(projectRoot, ".mousagetes", "config.toml")
+	return filepath.Join(projectRoot, ".reeve", "config.toml")
 }
 
 // LoadFiles layers the given TOML file paths on top of Default(). Missing files are skipped.
@@ -202,14 +205,15 @@ func overlayFile(dst *Config, path string) error {
 		return fmt.Errorf("read config %s: %w", path, err)
 	}
 	var layer Config
-	if _, err := toml.Decode(string(data), &layer); err != nil {
+	metadata, err := toml.Decode(string(data), &layer)
+	if err != nil {
 		return fmt.Errorf("decode config %s: %w", path, err)
 	}
-	mergeConfig(dst, &layer)
+	mergeConfig(dst, &layer, metadata)
 	return nil
 }
 
-func mergeConfig(dst, src *Config) {
+func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 	if src.Daemon.Listen != "" {
 		dst.Daemon.Listen = src.Daemon.Listen
 	}
@@ -264,8 +268,11 @@ func mergeConfig(dst, src *Config) {
 		if v.Pool != "" {
 			existing.Pool = v.Pool
 		}
-		if v.DefaultModel != "" {
-			existing.DefaultModel = v.DefaultModel
+		if metadata.IsDefined("agents", k, "default_model") {
+			existing.DefaultModel = strings.TrimSpace(v.DefaultModel)
+		}
+		if metadata.IsDefined("agents", k, "model_choices") {
+			existing.ModelChoices = append([]string(nil), v.ModelChoices...)
 		}
 		if v.DefaultSafety != "" {
 			existing.DefaultSafety = v.DefaultSafety

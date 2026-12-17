@@ -1,16 +1,18 @@
-# Mousagetes
+# Reeve
 
 A single-binary Go harness for coordinating **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **OpenCode** (`opencode`), and **Antigravity** (`agy`), with local **`llama.cpp`** and OpenAI-compatible servers available as delegatable models.
 
-Most multi-agent wrappers either re-implement each tool's agent loop from scratch or tie every git worktree to a single invocation. Mousagetes takes a different split: full coding CLIs keep their own loops, auth, and compaction behind headless JSON streaming, while raw model endpoints (`llama-server`, vLLM, OpenAI-compatible APIs) are exposed as direct completion tools so expensive subscription agents can offload summarisation, log reading, and draft generation to local hardware.
+A reeve was a local official in Anglo-Saxon and medieval England: originally a royal administrator responsible for a shire or town (the origin of "shire-reeve", or sheriff), and later the overseer who managed day-to-day work on a manor. In parts of Canada, the title is still used for the elected head of a rural municipality.
 
-A local Go daemon (`mousagetesd`) owns SQLite state, git worktrees, subscription quota accounting, and a per-run scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to that daemon over HTTP/JSON and SSE.
+Most multi-agent wrappers either re-implement each tool's agent loop from scratch or tie every git worktree to a single invocation. Reeve takes a different split: full coding CLIs keep their own loops, auth, and compaction behind headless JSON streaming, while raw model endpoints (`llama-server`, vLLM, OpenAI-compatible APIs) are exposed as direct completion tools so expensive subscription agents can offload summarisation, log reading, and draft generation to local hardware.
+
+A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quota accounting, and a per-run scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to that daemon over HTTP/JSON and SSE.
 
 ## How it works
 
 You pick one CLI (`claude`, `codex`, `opencode`, or `agy`) as the primary orchestrator and can switch mid-session without losing worktrees, history, or shared memory. Every agent runs headlessly behind the same TUI and Web UI.
 
-Workspaces are decoupled from agent runs. Parallel workers get separate git worktrees automatically, while sequential work can stay in the same worktree across different agents. Before a handoff (say, Codex picking up where Claude Code stopped), Mousagetes snapshots the working tree, including untracked files, to a private git ref (`refs/mousagetes/checkpoints/<id>`) via a temporary index. The incoming agent then starts in that directory with a handoff packet containing recent runs, diff stats, and worktree notes, and you can roll back to any checkpoint if an edit goes wrong.
+Workspaces are decoupled from agent runs. Parallel workers get separate git worktrees automatically, while sequential work can stay in the same worktree across different agents. Before a handoff (say, Codex picking up where Claude Code stopped), Reeve snapshots the working tree, including untracked files, to a private git ref (`refs/reeve/checkpoints/<id>`) via a temporary index. The incoming agent then starts in that directory with a handoff packet containing recent runs, diff stats, and worktree notes, and you can roll back to any checkpoint if an edit goes wrong.
 
 Shared project memory lives in pure-Go SQLite (`modernc.org/sqlite`) with FTS5 full-text search and is exposed via MCP (`memory_search`, `memory_get`, `memory_list`, `memory_put`, `memory_promote`). Worker writes default to `draft`; only the active orchestrator or the user can promote entries to `canonical`. Because smaller or local models do not always remember to call a memory tool, a byte-budgeted brief of canonical entries is also injected passively at worker startup.
 
@@ -18,10 +20,10 @@ Authority is enforced per run rather than trusted to LLM arguments. Each spawned
 
 ## Quota tracking trade-offs
 
-Usage is attributed to a subscription pool (`claude-sub`, `codex-sub`, `agy-sub`, `local-llama`) rather than a CLI binary, so OpenCode backed by your Claude subscription debits the same pool as Claude Code. Because subscription CLIs do not expose a uniform quota API, Mousagetes layers what is available on disk and over the wire, tagging every readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, or `local_probe`):
+Usage is attributed to a subscription pool (`claude-sub`, `codex-sub`, `agy-sub`, `local-llama`) rather than a CLI binary, so OpenCode backed by your Claude subscription debits the same pool as Claude Code. Because subscription CLIs do not expose a uniform quota API, Reeve layers what is available on disk and over the wire, tagging every readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, or `local_probe`):
 
 - Codex (`~/.codex/sessions/**/*.jsonl`): reads `event_msg/token_count` `rate_limits` for authoritative 5h and 7d utilisation percentages and exact `resets_at` Unix timestamps (`cli_live`). Expired windows clear automatically instead of showing stale percentages.
-- Claude Code (`~/.claude/projects/**/*.jsonl`): aggregates deduplicated per-message token counts across rolling 5h and 7d windows (`cli_live`), capturing sessions run outside Mousagetes too. Reset countdowns snap automatically when a rate-limit error includes a reset hint, or manually via `mousagetes quota calibrate`.
+- Claude Code (`~/.claude/projects/**/*.jsonl`): aggregates deduplicated per-message token counts across rolling 5h and 7d windows (`cli_live`), capturing sessions run outside Reeve too. Reset countdowns snap automatically when a rate-limit error includes a reset hint, or manually via `reeve quota calibrate`.
 - Antigravity (`agy`): tracks `stream-json` token usage (`input`, `output`, `thinking`, `cache_read`) and rate-limit hints. Personal Google AI Pro/Ultra plans use `plan_type = "sub_5h_7d"`; Google Workspace Team plans should use `plan_type = "sub_shared"` so consumer 5h/7d timers are never shown.
 - Local `llama-server`: polls `/props` and `/slots` for active slot utilisation, loaded model path, and `n_ctx` (`local_probe`).
 
@@ -34,46 +36,58 @@ Usage is attributed to a subscription pool (`claude-sub`, `codex-sub`, `agy-sub`
 
 ## Install and run
 
-```sh
-go install ./cmd/mousagetes
-```
-
-Or build locally in this repository:
+From the checkout, run the installer to build and install the binary. It uses the checked-in Web UI bundle in `web/dist`.
 
 ```sh
-go build -o mousagetes ./cmd/mousagetes
+./install.sh
 ```
+
+Use `./install.sh --bin-dir DIR` to choose the binary directory. By default, an inactive server stays stopped. Use `--start` to start it in the caller's working directory, or `--no-restart` to leave a running server untouched.
+
+The installer upgrades the binary on `PATH` when it is a Reeve executable. Otherwise it uses `GOBIN` or the first `GOPATH/bin` directory when no binary is on `PATH`. The destination must be writable.
+
+On macOS the installer requires `lsof`. Linux process detection uses `/proc`. The installer builds with Go and does not require npm.
+
+When upgrading a standalone daemon or web server, the installer preserves its working directory and uses the installer's environment for the replacement. Upgrades require an idle server and briefly interrupt service. Embedded TUI daemons require a manual restart. For externally supervised servers, use `--no-restart` and restart through the original supervisor.
+
+The installer checks server health after restarting and attempts to restore the previous installation if startup fails. Server logs are written under `~/.local/share/reeve/logs`. If an older server cannot be checked safely, stop it through its original launcher and use `--start` from its working directory.
 
 Run from inside any git repository:
 
 ```sh
-# Launch the Bubble Tea TUI (attaches to mousagetesd if running, or starts an embedded daemon)
-mousagetes
+# Launch the Bubble Tea TUI (attaches to reeved if running, or starts an embedded daemon)
+reeve
 
 # Start or attach to the daemon and open the embedded Vue 3 Web UI at http://127.0.0.1:7420
-mousagetes web
+reeve web
 
 # Run the background daemon explicitly (TUI and Web UI stay live in sync)
-mousagetes daemon
+reeve daemon
 
 # Inspect installed CLIs, models, and quota pools
-mousagetes status
-mousagetes quota probe
-mousagetes quota calibrate --window 5h --resets-in 3h15m claude-sub
+reeve status
+reeve quota probe
+reeve quota calibrate --window 5h --resets-in 3h15m claude-sub
 
 # Manage shared project memory and worktrees from the shell
-mousagetes memory put arch/sqlite decision "Use WAL mode and SetMaxOpenConns(1)"
-mousagetes memory search sqlite
-mousagetes worktree list
-mousagetes worktree diff wt/auth-refactor
-mousagetes worktree approve-merge mrg_123456789abc
+reeve memory put arch/sqlite decision "Use WAL mode and SetMaxOpenConns(1)"
+reeve memory search sqlite
+reeve worktree list
+reeve worktree diff wt/auth-refactor
+reeve worktree approve-merge mrg_123456789abc
 ```
 
 Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
 
+In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
+
+In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
+
+You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
+
 ## Configuration
 
-Mousagetes loads built-in defaults, overlays `~/.config/mousagetes/config.toml` if present, and overlays `.mousagetes/config.toml` inside the active repository.
+Reeve loads built-in defaults, overlays `~/.config/reeve/config.toml` if present, and overlays `.reeve/config.toml` inside the active repository.
 
 ```toml
 [daemon]
@@ -128,7 +142,37 @@ pool = "local-llama"
 kind = "llama_server"
 ```
 
-When an adapter must write an MCP config inside a worktree (such as `.agents/mcp_config.json` for `agy`), Mousagetes registers that path in the repository's private `.git/info/exclude` and cleans up the injected file when the run exits, so tracked `.gitignore` files and worktree diffs stay clean.
+When an adapter must write an MCP config inside a worktree (such as `.agents/mcp_config.json` for `agy`), Reeve registers that path in the repository's private `.git/info/exclude` and cleans up the injected file when the run exits, so tracked `.gitignore` files and worktree diffs stay clean.
+
+### CLI models and endpoint models
+
+Set CLI defaults and picker choices per agent in TOML. For example, add these fields to the corresponding agent tables.
+
+```toml
+[agents.claude]
+default_model = "claude-fable-5-2"
+model_choices = ["claude-fable-5-2"]
+
+[agents.codex]
+default_model = "gpt-6.3-astra"
+model_choices = ["gpt-6.3-astra"]
+
+[models.remote]
+base_url = "https://api.example.com/v1"
+model = "example-model"
+kind = "openai"
+api_key_env = "REMOTE_API_KEY"
+pool = "remote-api"
+
+[pools.remote-api]
+display_name = "Remote API"
+provider = "openai"
+plan_type = "api"
+```
+
+The session's explicit CLI model takes precedence over `default_model`, followed by the CLI's own default. `model_choices` supplies suggestions and permits custom IDs. Project settings override global settings. Set the named environment variable in the daemon's environment for authenticated endpoints.
+
+Native CLI session resumption can retain CLI state. Clearing a model override to return to the CLI default starts a fresh native session when needed. The Reeve history and workspaces remain available. `model_list` lists configured endpoint aliases and `model_complete` sends a bounded completion to an endpoint. CLI model selectors choose the model used by a coding CLI and use that CLI's authentication.
 
 ## Development and testing
 
@@ -137,7 +181,7 @@ Run the deterministic unit and integration suite (uses the in-process `mock` ada
 ```sh
 go test -race ./...
 go vet ./...
-go build ./cmd/mousagetes
+go build ./cmd/reeve
 ```
 
 Run build-tagged live smoke tests against your locally installed `claude`, `opencode`, and `llama-server`:

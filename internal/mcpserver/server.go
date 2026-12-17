@@ -10,25 +10,26 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/store"
 )
 
 // RunScope identifies the authenticated agent run attached to an MCP URL token.
 type RunScope struct {
-	Token         string
-	ProjectID     string
-	SessionID     string
-	RunID         string
-	WorkspaceID   string
-	WorkspacePath string
-	AgentID       string
-	Role          string // store.RoleOrchestrator or store.RoleWorker
+	Token       string
+	ProjectID   string
+	SessionID   string
+	RunID       string
+	WorkspaceID string
+	AgentID     string
+	Role        string // store.RoleOrchestrator or store.RoleWorker
 }
 
 // ControlPlane defines the coordinator actions exposed through MCP tools.
 type ControlPlane interface {
 	ListAgents(ctx context.Context) (any, error)
+	ListModels() []models.ModelInfo
+	CompleteModel(ctx context.Context, scope RunScope, req models.CompleteRequest) (*models.CompleteResponse, error)
 	Delegate(ctx context.Context, scope RunScope, req DelegateInput) (any, error)
 	Handoff(ctx context.Context, scope RunScope, req HandoffInput) (any, error)
 	TaskStatus(ctx context.Context, runID string) (any, error)
@@ -43,13 +44,13 @@ type ControlPlane interface {
 }
 
 type DelegateInput struct {
-	Agent         string `json:"agent" jsonschema:"Target worker agent ID (claude, codex, opencode, agy, or mock)"`
+	Agent         string `json:"agent" jsonschema:"Installed CLI agent ID returned by fleet_list_agents"`
 	Prompt        string `json:"prompt" jsonschema:"Task instructions for the worker agent"`
 	WorkspaceMode string `json:"workspace_mode,omitempty" jsonschema:"new_worktree (default), reuse_worktree, or read_only"`
 	WorkspaceName string `json:"workspace_name,omitempty" jsonschema:"Worktree name to create or reuse"`
 	Model         string `json:"model,omitempty" jsonschema:"Optional model override for the worker"`
 	SafetyTier    string `json:"safety_tier,omitempty" jsonschema:"read_only, worktree_auto, or full"`
-	Async         bool   `json:"async,omitempty" jsonschema:"When true, return immediately with run_id instead of waiting for completion"`
+	Async         bool   `json:"async,omitempty" jsonschema:"Return a run_id for fleet_task_status. By default, wait and return the worker output."`
 }
 
 type HandoffInput struct {
@@ -62,9 +63,8 @@ type HandoffInput struct {
 }
 
 type Server struct {
-	store  *store.Store
-	models *models.Client
-	cp     ControlPlane
+	store *store.Store
+	cp    ControlPlane
 
 	mu       sync.RWMutex
 	scopes   map[string]RunScope
@@ -72,10 +72,9 @@ type Server struct {
 	handlers map[string]http.Handler
 }
 
-func New(st *store.Store, modelClient *models.Client, cp ControlPlane) *Server {
+func New(st *store.Store, cp ControlPlane) *Server {
 	return &Server{
 		store:    st,
-		models:   modelClient,
 		cp:       cp,
 		scopes:   make(map[string]RunScope),
 		servers:  make(map[string]*mcp.Server),
@@ -147,7 +146,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) buildScopedServer(scope RunScope) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "mousagetes",
+		Name:    "reeve",
 		Version: "0.1.0",
 	}, nil)
 
@@ -242,31 +241,33 @@ func (s *Server) registerMemoryTools(srv *mcp.Server, scope RunScope) {
 }
 
 func (s *Server) registerModelTools(srv *mcp.Server, scope RunScope) {
+	type emptyArgs struct{}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "model_list",
+		Description: "List configured model aliases available to model_complete.",
+	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+		return jsonResult(s.cp.ListModels())
+	})
+
 	type modelCompleteArgs struct {
-		Model        string   `json:"model" jsonschema:"Configured model alias (e.g. local-llama)"`
+		Model        string   `json:"model" jsonschema:"Configured model alias returned by model_list"`
 		Prompt       string   `json:"prompt" jsonschema:"Prompt for the delegatable model"`
 		System       string   `json:"system,omitempty" jsonschema:"Optional system prompt"`
-		ContextFiles []string `json:"context_files,omitempty" jsonschema:"Optional workspace-relative file paths to attach"`
+		ContextFiles []string `json:"context_files,omitempty" jsonschema:"Optional workspace-relative files to send to the configured endpoint. Exclude credentials and secrets."`
 		MaxTokens    int      `json:"max_tokens,omitempty" jsonschema:"Optional max tokens"`
 		JSONMode     bool     `json:"json_mode,omitempty" jsonschema:"Request JSON object output"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "model_complete",
-		Description: "Delegate a bounded completion/summarisation/review subtask to a configured local llama.cpp or OpenAI-compatible model.",
+		Description: "Send a bounded generation, summarisation, or review task to a configured local llama.cpp or OpenAI-compatible endpoint and return its output.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in modelCompleteArgs) (*mcp.CallToolResult, any, error) {
-		if s.models == nil {
-			return nil, nil, fmt.Errorf("model client not configured")
-		}
-		res, err := s.models.Complete(ctx, models.CompleteRequest{
-			ModelAlias:    in.Model,
-			System:        in.System,
-			Prompt:        in.Prompt,
-			ContextFiles:  in.ContextFiles,
-			WorkspacePath: scope.WorkspacePath,
-			MaxTokens:     in.MaxTokens,
-			JSONMode:      in.JSONMode,
-			ProjectID:     scope.ProjectID,
-			RunID:         scope.RunID,
+		res, err := s.cp.CompleteModel(ctx, scope, models.CompleteRequest{
+			ModelAlias:   in.Model,
+			System:       in.System,
+			Prompt:       in.Prompt,
+			ContextFiles: in.ContextFiles,
+			MaxTokens:    in.MaxTokens,
+			JSONMode:     in.JSONMode,
 		})
 		if err != nil {
 			return nil, nil, err
@@ -320,7 +321,7 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "fleet_delegate",
-		Description: "Delegate a task to a worker agent in a new worktree, an existing worktree, or read-only mode.",
+		Description: "Delegate a task to an installed CLI worker for repo inspection, edits, or tests. Use a worktree for changes and read_only for analysis.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DelegateInput) (*mcp.CallToolResult, any, error) {
 		res, err := s.cp.Delegate(ctx, scope, in)
 		if err != nil {
@@ -341,12 +342,15 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 	})
 
 	type runIDArgs struct {
-		RunID string `json:"run_id" jsonschema:"ID of the worker run"`
+		RunID string `json:"run_id" jsonschema:"ID of a delegated run in the current session"`
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "fleet_task_status",
-		Description: "Check status and output of a delegated worker run.",
+		Description: "Read the status and final output of a delegated run in this session. Use after an asynchronous fleet_delegate or fleet_handoff.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIDArgs) (*mcp.CallToolResult, any, error) {
+		if err := s.checkDelegatedRun(ctx, scope, in.RunID, false); err != nil {
+			return nil, nil, err
+		}
 		res, err := s.cp.TaskStatus(ctx, in.RunID)
 		if err != nil {
 			return nil, nil, err
@@ -362,6 +366,9 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		Name:        "fleet_message_worker",
 		Description: "Send follow-up instructions to a worker run in its existing worktree.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in messageArgs) (*mcp.CallToolResult, any, error) {
+		if err := s.checkDelegatedRun(ctx, scope, in.RunID, true); err != nil {
+			return nil, nil, err
+		}
 		res, err := s.cp.MessageWorker(ctx, scope, in.RunID, in.Message)
 		if err != nil {
 			return nil, nil, err
@@ -373,6 +380,9 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		Name:        "fleet_cancel",
 		Description: "Cancel a running worker and release its worktree lock.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIDArgs) (*mcp.CallToolResult, any, error) {
+		if err := s.checkDelegatedRun(ctx, scope, in.RunID, false); err != nil {
+			return nil, nil, err
+		}
 		if err := s.cp.CancelRun(ctx, in.RunID); err != nil {
 			return nil, nil, err
 		}
@@ -437,6 +447,17 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		}
 		return jsonResult(res)
 	})
+}
+
+func (s *Server) checkDelegatedRun(ctx context.Context, scope RunScope, runID string, cliOnly bool) error {
+	run, err := s.store.GetRun(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if run.SessionID != scope.SessionID || (run.Role != store.RoleWorker && (cliOnly || run.Role != store.RoleModelCall)) {
+		return fmt.Errorf("delegated run %q: %w", runID, store.ErrNotFound)
+	}
+	return nil
 }
 
 func jsonResult(v any) (*mcp.CallToolResult, any, error) {

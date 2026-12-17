@@ -11,12 +11,12 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/client"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/client"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type focusArea int
@@ -45,9 +45,13 @@ const (
 type transcriptItem struct {
 	RunID   string
 	Role    string // user | assistant | tool | handoff | system | error
-	Agent   string
 	Text    string
 	Created time.Time
+}
+
+type runIdentity struct {
+	Agent string `json:"agent"`
+	Role  string `json:"role"`
 }
 
 // --- Bubble Tea Messages ---
@@ -117,12 +121,14 @@ type Model struct {
 	drawerTab  drawerTab
 	selected   int
 
-	modal            modalKind
-	modalChoices     []string
-	modalChoiceIdx   int
-	handoffWS        *store.Workspace
-	handoffInput     textinput.Model
-	handoffSelecting bool // true = picking agent, false = typing instruction
+	modal                    modalKind
+	modalChoices             []string
+	modalChoiceIdx           int
+	orchestratorEditingModel bool
+	orchestratorModelInput   textinput.Model
+	handoffWS                *store.Workspace
+	handoffInput             textinput.Model
+	handoffSelecting         bool // true = picking agent, false = typing instruction
 
 	promptInput textinput.Model
 	viewport    viewport.Model
@@ -145,6 +151,7 @@ type Model struct {
 	quitArmed bool
 
 	transcript []transcriptItem
+	runLabels  map[string]runIdentity
 	agents     []adapter.HealthStatus
 	models     []models.ModelInfo
 	quotas     []quota.PoolStatus
@@ -169,26 +176,32 @@ func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model
 	hi.Placeholder = "Handoff instructions for incoming agent..."
 	hi.CharLimit = 2048
 
+	mi := textinput.New()
+	mi.Prompt = ""
+	mi.Width = 40
+
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 
 	vp := viewport.New(80, 20)
 
 	m := Model{
-		ctx:          ctx,
-		cancel:       cancel,
-		cl:           cl,
-		project:      proj,
-		session:      sess,
-		width:        120,
-		height:       34,
-		focus:        focusPrompt,
-		showDrawer:   true,
-		drawerTab:    tabWorktrees,
-		promptInput:  ti,
-		handoffInput: hi,
-		viewport:     vp,
-		spinner:      sp,
+		ctx:                    ctx,
+		cancel:                 cancel,
+		cl:                     cl,
+		project:                proj,
+		session:                sess,
+		width:                  120,
+		height:                 34,
+		focus:                  focusPrompt,
+		showDrawer:             true,
+		drawerTab:              tabWorktrees,
+		promptInput:            ti,
+		handoffInput:           hi,
+		orchestratorModelInput: mi,
+		viewport:               vp,
+		spinner:                sp,
+		runLabels:              make(map[string]runIdentity),
 		transcript: []transcriptItem{
 			{
 				Role:    "system",
@@ -294,12 +307,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Created: time.Now(),
 			})
 		} else if msg.run != nil && msg.run.FinalOutput != "" {
+			m.labelRun(msg.run.ID, runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role})
 			// If SSE didn't already stream text for this run, append the final output.
 			if !m.hasRunText(msg.run.ID) {
 				m.appendTranscript(transcriptItem{
 					RunID:   msg.run.ID,
 					Role:    "assistant",
-					Agent:   msg.run.AgentID,
 					Text:    msg.run.FinalOutput,
 					Created: time.Now(),
 				})
@@ -590,6 +603,7 @@ func (m *Model) openOrchestratorModal() {
 	m.modal = modalOrchestrator
 	m.modalChoices = choices
 	m.modalChoiceIdx = idx
+	m.orchestratorEditingModel = false
 	m.promptInput.Blur()
 }
 
@@ -609,6 +623,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key == "esc" {
 		m.modal = modalNone
 		m.handoffInput.Blur()
+		m.orchestratorModelInput.Blur()
 		if m.focus == focusPrompt {
 			m.promptInput.Focus()
 		}
@@ -617,6 +632,9 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	switch m.modal {
 	case modalOrchestrator:
+		if m.orchestratorEditingModel {
+			return m.handleOrchestratorModelKey(msg)
+		}
 		switch key {
 		case "up", "k":
 			if m.modalChoiceIdx > 0 {
@@ -629,10 +647,15 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "enter":
 			if len(m.modalChoices) > 0 {
 				agent := m.modalChoices[m.modalChoiceIdx]
-				m.modal = modalNone
-				m.promptInput.Focus()
-				m.focus = focusPrompt
-				return m.withOp("switch orchestrator to "+agent, m.switchOrchestratorCmd(agent, ""))
+				m.orchestratorEditingModel = true
+				m.orchestratorModelInput.SetValue("")
+				if agent == m.session.OrchestratorAgent {
+					m.orchestratorModelInput.SetValue(m.session.OrchestratorModel)
+				}
+				m.orchestratorModelInput.CursorEnd()
+				m.orchestratorModelInput.Placeholder = m.orchestratorDefaultModel(agent)
+				cmd := m.orchestratorModelInput.Focus()
+				return m, cmd
 			}
 		}
 
@@ -673,10 +696,46 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	agent := m.modalChoices[m.modalChoiceIdx]
+	switch msg.String() {
+	case "enter":
+		m.modal = modalNone
+		m.orchestratorModelInput.Blur()
+		m.focus = focusPrompt
+		m.promptInput.Focus()
+		return m.withOp("switch orchestrator to "+agent, m.switchOrchestratorCmd(agent, strings.TrimSpace(m.orchestratorModelInput.Value())))
+	case "tab":
+		choices := m.agentHealth(agent).ModelChoices
+		if len(choices) > 0 {
+			next := choices[0]
+			for i, choice := range choices {
+				if choice == m.orchestratorModelInput.Value() {
+					next = ""
+					if i+1 < len(choices) {
+						next = choices[i+1]
+					}
+					break
+				}
+			}
+			m.orchestratorModelInput.SetValue(next)
+			m.orchestratorModelInput.CursorEnd()
+		}
+		return m, nil
+	}
+	var cmd tea.Cmd
+	m.orchestratorModelInput, cmd = m.orchestratorModelInput.Update(msg)
+	return m, cmd
+}
+
 func (m *Model) handleSSEEvent(env events.Envelope) {
 	payloadBytes, _ := json.Marshal(env.Payload)
 	switch env.Type {
 	case "run.status":
+		var identity runIdentity
+		if json.Unmarshal(payloadBytes, &identity) == nil && env.RunID != "" && identity.Agent != "" {
+			m.labelRun(env.RunID, identity)
+		}
 		var p struct {
 			Status string `json:"status"`
 			Role   string `json:"role"`
@@ -697,7 +756,6 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 			m.appendTranscript(transcriptItem{
 				RunID:   env.RunID,
 				Role:    "assistant",
-				Agent:   m.session.OrchestratorAgent,
 				Text:    ev.Text,
 				Created: env.Timestamp,
 			})
@@ -765,6 +823,15 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 	}
 }
 
+func (m *Model) labelRun(runID string, identity runIdentity) {
+	if m.runLabels[runID] != identity {
+		m.runLabels[runID] = identity
+		if m.hasRunText(runID) {
+			m.rebuildViewport()
+		}
+	}
+}
+
 func (m *Model) appendTranscript(item transcriptItem) {
 	m.transcript = append(m.transcript, item)
 	m.rebuildViewport()
@@ -789,6 +856,22 @@ func (m *Model) availableAgentIDs() []string {
 		out = append(out, a.AgentID)
 	}
 	return out
+}
+
+func (m Model) agentHealth(agent string) adapter.HealthStatus {
+	for _, status := range m.agents {
+		if status.AgentID == agent {
+			return status
+		}
+	}
+	return adapter.HealthStatus{}
+}
+
+func (m Model) orchestratorDefaultModel(agent string) string {
+	if configured := m.agentHealth(agent).DefaultModel; configured != "" {
+		return configured
+	}
+	return "CLI default"
 }
 
 func (m *Model) selectedWorkspace() *store.Workspace {

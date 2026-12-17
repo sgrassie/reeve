@@ -8,6 +8,7 @@ import type {
   PoolStatus,
   Project,
   Run,
+  RunEvent,
   Session,
   SSEEnvelope,
   Workspace,
@@ -36,7 +37,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
   } catch (err) {
     connection.apiDown = true
     connection.lastError = (err as Error).message || 'Network error'
-    throw new ApiError(`Cannot reach the mousagetes daemon: ${connection.lastError}`, 0)
+    throw new ApiError(`Cannot reach the Reeve daemon: ${connection.lastError}`, 0)
   }
   connection.apiDown = false
   if (res.status === 401) {
@@ -76,6 +77,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ root_path: rootPath, orchestrator }),
     }),
+  setActiveProject: (projectId: string) =>
+    req<{ active_project_id: string; project: Project }>('/api/v1/projects/active', {
+      method: 'PUT',
+      body: JSON.stringify({ project_id: projectId }),
+    }),
   listSessions: (projectId: string) =>
     req<{ sessions: Session[] }>(`/api/v1/sessions?project_id=${encodeURIComponent(projectId)}`).then(
       (r) => r.sessions || [],
@@ -92,6 +98,8 @@ export const api = {
     }),
   getSession: (sessionId: string) =>
     req<{ session: Session; runs: Run[] }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`),
+  runEvents: (runId: string) =>
+    req<{ events: RunEvent[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/events`).then((r) => r.events || []),
   sendPrompt: (sessionId: string, prompt: string) =>
     req<{ run: Run }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, {
       method: 'POST',
@@ -194,6 +202,9 @@ export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers
     'run.text',
     'run.thought',
     'run.tool_call',
+    'run.tool_result',
+    'run.usage',
+    'run.rate_limit',
     'run.handoff',
     'run.status',
     'run.error',

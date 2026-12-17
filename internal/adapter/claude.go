@@ -8,7 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type ClaudeAdapter struct {
@@ -51,7 +52,11 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 	}
 	switch safety {
 	case config.SafetyReadOnly:
-		args = append(args, "--permission-mode", "plan")
+		if req.Role == store.RoleOrchestrator && req.MCPURL != "" {
+			args = append(args, "--permission-mode", "dontAsk", "--tools", "Read,Glob,Grep,ToolSearch")
+		} else {
+			args = append(args, "--permission-mode", "plan")
+		}
 	case config.SafetyWorktreeAuto:
 		args = append(args, "--permission-mode", "acceptEdits")
 	case config.SafetyFull:
@@ -65,6 +70,25 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 		}
 		defer os.Remove(tmpFile)
 		args = append(args, "--mcp-config", tmpFile)
+		allowed := []string{
+			"mcp__reeve__model_list",
+			"mcp__reeve__model_complete",
+		}
+		if req.Role == store.RoleOrchestrator {
+			allowed = append(allowed,
+				"mcp__reeve__fleet_list_agents",
+				"mcp__reeve__fleet_delegate",
+				"mcp__reeve__fleet_handoff",
+				"mcp__reeve__fleet_task_status",
+				"mcp__reeve__fleet_message_worker",
+				"mcp__reeve__memory_search",
+				"mcp__reeve__memory_get",
+				"mcp__reeve__memory_list",
+				"mcp__reeve__workspace_list",
+				"mcp__reeve__workspace_diff",
+			)
+		}
+		args = append(args, "--allowedTools", strings.Join(allowed, ","))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
@@ -147,7 +171,7 @@ func (a *ClaudeAdapter) parseLine(line string, res *RunResult, textBuf *strings.
 func writeTempClaudeMCPConfig(mcpURL string) (string, error) {
 	cfg := map[string]any{
 		"mcpServers": map[string]any{
-			"mousagetes": map[string]any{
+			"reeve": map[string]any{
 				"type": "http",
 				"url":  mcpURL,
 			},
@@ -157,7 +181,7 @@ func writeTempClaudeMCPConfig(mcpURL string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp("", "mousagetes-claude-mcp-*.json")
+	f, err := os.CreateTemp("", "reeve-claude-mcp-*.json")
 	if err != nil {
 		return "", err
 	}

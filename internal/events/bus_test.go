@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/store"
 )
 
 func newTestBus(t *testing.T) (*Bus, *store.Store, string) {

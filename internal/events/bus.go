@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type Envelope struct {

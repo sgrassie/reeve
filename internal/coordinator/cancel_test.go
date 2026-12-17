@@ -6,14 +6,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/gitwt"
-	"github.com/stuart/mousagetes/internal/mcpserver"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/gitwt"
+	"github.com/stuart/reeve/internal/mcpserver"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 func newTestCoordinator(t *testing.T, maxRuns int, worker *adapter.MockAdapter) (*Coordinator, *store.Project, *store.Session) {
@@ -53,10 +53,10 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 }
 
-// TestCancelRunWaitsForExitBeforeReleasingLock checks that the workspace lock is
-// held until the adapter has returned, and that a run which finishes during the
-// termination grace window stays cancelled.
-func TestCancelRunWaitsForExitBeforeReleasingLock(t *testing.T) {
+// TestCancelledRunStaysCancelled checks that a run which exits cleanly during
+// the termination grace window is still recorded as cancelled, and that its
+// workspace lock is only released once the agent has exited.
+func TestCancelledRunStaysCancelled(t *testing.T) {
 	ctx := context.Background()
 	started := make(chan struct{})
 	var exited atomic.Bool
@@ -81,19 +81,19 @@ func TestCancelRunWaitsForExitBeforeReleasingLock(t *testing.T) {
 	if err := coord.CancelRun(ctx, runID); err != nil {
 		t.Fatalf("CancelRun: %v", err)
 	}
-	if !exited.Load() {
-		t.Fatal("CancelRun returned before the agent exited")
-	}
-	run, err := coord.Store().GetRun(ctx, runID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if run.Status != store.RunCancelled {
-		t.Fatalf("expected cancelled status to stick, got %s", run.Status)
-	}
 	waitFor(t, func() bool {
+		run, err := coord.Store().GetRun(ctx, runID)
+		if err != nil {
+			return false
+		}
 		ws, err := coord.Store().GetWorkspace(ctx, run.WorkspaceID)
-		return err == nil && ws.LockRunID == ""
+		if err != nil || ws.LockRunID != "" {
+			return false
+		}
+		if !exited.Load() {
+			t.Fatal("workspace lock released before the agent exited")
+		}
+		return run.Status == store.RunCancelled
 	})
 }
 

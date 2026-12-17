@@ -1,24 +1,26 @@
 package coordinator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
-	"github.com/stuart/mousagetes/internal/adapter"
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/events"
-	"github.com/stuart/mousagetes/internal/gitwt"
-	"github.com/stuart/mousagetes/internal/mcpserver"
-	"github.com/stuart/mousagetes/internal/models"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/gitwt"
+	"github.com/stuart/reeve/internal/mcpserver"
+	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
+
+var ErrSessionBusy = errors.New("orchestrator session is busy")
 
 type Coordinator struct {
 	cfg      *config.Config
@@ -31,9 +33,10 @@ type Coordinator struct {
 	mcp      *mcpserver.Server
 	adapters map[string]adapter.AgentAdapter
 
-	mu         sync.RWMutex
-	mcpBaseURL string
-	active     map[string]*activeRun
+	mu             sync.RWMutex
+	mcpBaseURL     string
+	cancels        map[string]context.CancelFunc
+	activeSessions map[string]struct{}
 
 	// workerSlots caps concurrently executing worker runs. Orchestrator runs are
 	// not capped: they may block on synchronous delegations, so capping them
@@ -41,21 +44,10 @@ type Coordinator struct {
 	workerSlots chan struct{}
 }
 
-// activeRun tracks an in-flight adapter invocation so cancellation can wait for
-// the subprocess to exit before releasing workspace locks.
-type activeRun struct {
-	cancel    context.CancelFunc
-	done      chan struct{}
-	cancelled atomic.Bool
-}
-
 const (
 	defaultRetentionDays     = 30
 	minRetentionDays         = 8
 	defaultMaxConcurrentRuns = 4
-	// cancelWaitTimeout bounds how long CancelRun waits for an agent subprocess
-	// to exit (adapters escalate SIGTERM to SIGKILL after 2s).
-	cancelWaitTimeout = 15 * time.Second
 )
 
 func New(
@@ -68,23 +60,24 @@ func New(
 	adapters map[string]adapter.AgentAdapter,
 ) *Coordinator {
 	c := &Coordinator{
-		cfg:        cfg,
-		store:      st,
-		git:        gitMgr,
-		bus:        bus,
-		quota:      qe,
-		prober:     quota.NewProber(cfg, qe, modelClient),
-		models:     modelClient,
-		adapters:   adapters,
-		mcpBaseURL: "http://" + cfg.Daemon.Listen + "/mcp",
-		active:     make(map[string]*activeRun),
+		cfg:            cfg,
+		store:          st,
+		git:            gitMgr,
+		bus:            bus,
+		quota:          qe,
+		prober:         quota.NewProber(cfg, qe, modelClient),
+		models:         modelClient,
+		adapters:       adapters,
+		mcpBaseURL:     "http://" + cfg.Daemon.Listen + "/mcp",
+		cancels:        make(map[string]context.CancelFunc),
+		activeSessions: make(map[string]struct{}),
 	}
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
 	if maxRuns <= 0 {
 		maxRuns = defaultMaxConcurrentRuns
 	}
 	c.workerSlots = make(chan struct{}, maxRuns)
-	c.mcp = mcpserver.New(st, modelClient, c)
+	c.mcp = mcpserver.New(st, c)
 	return c
 }
 
@@ -190,7 +183,31 @@ func (c *Coordinator) EnsureProject(ctx context.Context, projectDir, orchAgent s
 	if orchAgent == "" {
 		orchAgent = c.cfg.Daemon.DefaultOrchestrator
 	}
-	return c.git.EnsureProject(ctx, projectDir, orchAgent)
+	proj, ws, err := c.git.EnsureProject(ctx, projectDir, orchAgent)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
+		return nil, nil, err
+	}
+	return proj, ws, nil
+}
+
+// SetActiveProject validates projectID and persists it as the last-active project.
+func (c *Coordinator) SetActiveProject(ctx context.Context, projectID string) (*store.Project, error) {
+	proj, err := c.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
+		return nil, err
+	}
+	return proj, nil
+}
+
+// LastActiveProjectID returns the persisted last-active project ID, or "" if none is set.
+func (c *Coordinator) LastActiveProjectID(ctx context.Context) (string, error) {
+	return c.store.GetLastActiveProjectID(ctx)
 }
 
 // CreateSession registers the git repo if needed and creates a new orchestrator session.
@@ -208,8 +225,11 @@ func (c *Coordinator) CreateSession(ctx context.Context, projectDir, title, orch
 	if title == "" {
 		title = fmt.Sprintf("%s (%s)", proj.Name, time.Now().Format("15:04"))
 	}
-	sess, err := c.store.CreateSession(ctx, proj.ID, title, orchAgent, orchModel)
+	sess, err := c.store.CreateSession(ctx, proj.ID, title, orchAgent, strings.TrimSpace(orchModel))
 	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
 		return nil, nil, err
 	}
 	c.bus.Publish("session.created", sess.ID, sess)
@@ -221,19 +241,55 @@ func (c *Coordinator) SwitchOrchestrator(ctx context.Context, sessionID, newAgen
 	if _, err := c.getAdapter(newAgent); err != nil {
 		return nil, err
 	}
-	if err := c.store.UpdateSessionOrchestrator(ctx, sessionID, newAgent, newModel); err != nil {
+	release, err := c.acquireSession(sessionID)
+	if err != nil {
 		return nil, err
 	}
+	defer release()
 	sess, err := c.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
+	newModel = strings.TrimSpace(newModel)
+	if sess.OrchestratorAgent == newAgent && sess.OrchestratorModel == newModel {
+		return sess, nil
+	}
+	// When falling back to the CLI's own default, start a fresh native session
+	// so a resumed thread cannot retain the cleared model override.
+	keepResume := sess.OrchestratorAgent == newAgent && (newModel != "" || c.cfg.Agents[newAgent].DefaultModel != "")
+	if err := c.store.UpdateSessionOrchestrator(ctx, sessionID, newAgent, newModel, keepResume); err != nil {
+		return nil, err
+	}
+	sess, err = c.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	_ = c.store.SetLastActiveProjectID(ctx, sess.ProjectID)
 	c.bus.Publish("session.orchestrator_switched", sess.ID, sess)
 	return sess, nil
 }
 
+func (c *Coordinator) acquireSession(sessionID string) (func(), error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, busy := c.activeSessions[sessionID]; busy {
+		return nil, ErrSessionBusy
+	}
+	c.activeSessions[sessionID] = struct{}{}
+	return func() {
+		c.mu.Lock()
+		delete(c.activeSessions, sessionID)
+		c.mu.Unlock()
+	}, nil
+}
+
 // SendPrompt executes one orchestrator turn for a session using its active orchestrator adapter.
 func (c *Coordinator) SendPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
+	release, err := c.acquireSession(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	sess, err := c.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -247,41 +303,53 @@ func (c *Coordinator) SendPrompt(ctx context.Context, sessionID, prompt string) 
 		return nil, fmt.Errorf("lookup main workspace: %w", err)
 	}
 
-	_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionRunning, "")
+	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionRunning, ""); err != nil {
+		return nil, err
+	}
+	model := sess.OrchestratorModel
+	if model == "" {
+		model = c.cfg.Agents[sess.OrchestratorAgent].DefaultModel
+	}
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   sess.ID,
 		WorkspaceID: mainWS.ID,
 		AgentID:     ad.ID(),
-		Model:       sess.OrchestratorModel,
+		Model:       model,
 		Role:        store.RoleOrchestrator,
 		SafetyTier:  config.SafetyReadOnly,
 		Status:      store.RunRunning,
 		Prompt:      prompt,
 	})
 	if err != nil {
+		_ = c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionError, "")
 		return nil, err
 	}
 
 	systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
-	result, runErr := c.executeRun(ctx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
+	runCtx, cleanup := c.runContext(ctx, run.ID)
+	defer cleanup()
+	result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
+	extID, output := adapterOutput(result)
+	runErr = c.finishRun(run, mainWS, extID, output, runErr)
 
 	if runErr != nil {
-		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
+		_ = c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionError, "")
 		return run, runErr
 	}
-	extID := ""
-	if result != nil {
-		extID = result.ExternalID
+	if err := c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionIdle, extID); err != nil {
+		return run, err
 	}
-	_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID)
 	return c.store.GetRun(ctx, run.ID)
 }
 
 func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *store.Session) string {
 	var b strings.Builder
-	b.WriteString("You are the primary orchestrator running inside Mousagetes.\n")
-	b.WriteString("Use the `mousagetes` MCP tools (`fleet_list_agents`, `fleet_delegate`, `fleet_handoff`, `workspace_*`, `memory_*`, `model_complete`) to coordinate worker agents, manage git worktrees, and maintain canonical project memory.\n")
+	b.WriteString("You are the primary orchestrator running inside Reeve.\n")
+	b.WriteString("For substantial work, identify subtasks worth delegating and use fleet_list_agents to discover installed CLI workers and configured model aliases. Handle simple questions directly.\n")
+	b.WriteString("Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree. Give each worker a clear task and expected result.\n")
+	b.WriteString("Use model_complete for bounded tasks such as summarisation, analysis, or a second opinion. Endpoints receive the prompt and any attached files. Send only relevant context and exclude credentials and secrets.\n")
+	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_task_status. Inspect changes with workspace_diff and use workspace_merge when the user requests integration. Use memory tools for durable project decisions.\n")
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)
@@ -298,6 +366,12 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	return b.String()
 }
 
+func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID string, budget int) string {
+	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
+	instructions := "Use model_list and model_complete when a configured endpoint can help with a bounded subtask. Send only relevant context and exclude credentials and secrets. Review the output before using it."
+	return strings.TrimSpace(instructions + "\n\n" + brief)
+}
+
 // --- mcpserver.ControlPlane implementation ---
 
 func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
@@ -310,14 +384,81 @@ func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
 
 	health := make([]adapter.HealthStatus, 0, len(adapters))
 	for _, a := range adapters {
-		health = append(health, a.Health(ctx))
+		status := a.Health(ctx)
+		settings := c.cfg.Agents[a.ID()]
+		status.DefaultModel = settings.DefaultModel
+		status.ModelChoices = settings.ModelChoices
+		health = append(health, status)
 	}
 	quotas, _ := c.quota.Summary(ctx)
 	return map[string]any{
 		"agents": health,
-		"models": c.models.ListModels(),
+		"models": c.ListModels(),
 		"quotas": quotas,
 	}, nil
+}
+
+func (c *Coordinator) ListModels() []models.ModelInfo {
+	if c.models == nil {
+		return []models.ModelInfo{}
+	}
+	return c.models.ListModels()
+}
+
+func (c *Coordinator) CompleteModel(ctx context.Context, scope mcpserver.RunScope, req models.CompleteRequest) (*models.CompleteResponse, error) {
+	if c.models == nil {
+		return nil, fmt.Errorf("model client not configured")
+	}
+	model, ok := c.cfg.Models[req.ModelAlias]
+	if !ok {
+		return nil, fmt.Errorf("unknown model alias %q", req.ModelAlias)
+	}
+	ws, err := c.store.GetWorkspace(ctx, scope.WorkspaceID)
+	if err != nil {
+		return nil, err
+	}
+	run, err := c.store.CreateRun(ctx, &store.Run{
+		SessionID:   scope.SessionID,
+		WorkspaceID: ws.ID,
+		ParentRunID: scope.RunID,
+		AgentID:     "model:" + req.ModelAlias,
+		Model:       model.Model,
+		Role:        store.RoleModelCall,
+		SafetyTier:  config.SafetyReadOnly,
+		Status:      store.RunRunning,
+		Prompt:      req.Prompt,
+	})
+	if err != nil {
+		return nil, err
+	}
+	runCtx, cleanup := c.runContext(ctx, run.ID)
+	defer cleanup()
+	c.publishRunStatus(run, ws, store.RunRunning)
+
+	req.ProjectID = ws.ProjectID
+	req.RunID = run.ID
+	req.WorkspacePath = ws.Path
+	res, err := c.models.Complete(runCtx, req)
+	if err != nil {
+		return nil, c.finishRun(run, ws, "", "", err)
+	}
+	if res.Content != "" {
+		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "text", adapter.StreamEvent{Kind: "text", Text: res.Content})
+	}
+	if model.Pool != "" {
+		c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": model.Pool})
+	}
+	if err := c.finishRun(run, ws, "", res.Content, nil); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (c *Coordinator) checkFullSafety(agentID, tier string) error {
+	if tier == config.SafetyFull && c.cfg.Agents[agentID].DefaultSafety != config.SafetyFull {
+		return fmt.Errorf("agent %q must be configured with default_safety=full to use safety_tier=full", agentID)
+	}
+	return nil
 }
 
 func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, req mcpserver.DelegateInput) (any, error) {
@@ -341,6 +482,17 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 		} else {
 			safety = config.SafetyWorktreeAuto
 		}
+	}
+	switch safety {
+	case config.SafetyReadOnly, config.SafetyWorktreeAuto, config.SafetyFull:
+	default:
+		return nil, fmt.Errorf("invalid safety_tier %q", safety)
+	}
+	if mode == "read_only" && safety != config.SafetyReadOnly {
+		return nil, fmt.Errorf("workspace_mode=read_only requires safety_tier=read_only")
+	}
+	if err := c.checkFullSafety(ad.ID(), safety); err != nil {
+		return nil, err
 	}
 
 	var ws *store.Workspace
@@ -372,13 +524,16 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 	default:
 		return nil, fmt.Errorf("invalid workspace_mode %q", mode)
 	}
+	if needWriteLock && ws.IsMain {
+		return nil, fmt.Errorf("writable delegation requires a separate worktree")
+	}
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   scope.SessionID,
 		WorkspaceID: ws.ID,
 		ParentRunID: scope.RunID,
 		AgentID:     ad.ID(),
-		Model:       req.Model,
+		Model:       cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel),
 		Role:        store.RoleWorker,
 		SafetyTier:  safety,
 		Status:      store.RunRunning,
@@ -390,50 +545,12 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 
 	if needWriteLock {
 		if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
-			_ = c.store.UpdateRunStatus(ctx, run.ID, store.RunFailed, "", "", err.Error(), true)
-			return nil, err
+			return nil, c.finishRun(run, ws, "", "", err)
 		}
 	}
 
-	brief, _ := c.store.ProjectBrief(ctx, proj.ID, 3072)
-	runFn := func(runCtx context.Context) (*store.Run, error) {
-		defer func() {
-			if needWriteLock {
-				_ = c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID)
-			}
-		}()
-		_, err := c.executeRun(runCtx, ad, run, ws, "", brief)
-		if needWriteLock && !ws.IsMain {
-			_, _ = c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
-		}
-		updated, _ := c.store.GetRun(context.Background(), run.ID)
-		return updated, err
-	}
-
-	if req.Async {
-		go func() { _, _ = runFn(context.Background()) }()
-		return map[string]any{
-			"run_id":         run.ID,
-			"workspace_name": ws.Name,
-			"status":         store.RunRunning,
-		}, nil
-	}
-
-	updated, err := runFn(ctx)
-	if err != nil {
-		return map[string]any{
-			"run_id":         run.ID,
-			"workspace_name": ws.Name,
-			"status":         store.RunFailed,
-			"error":          err.Error(),
-		}, nil
-	}
-	return map[string]any{
-		"run_id":         updated.ID,
-		"workspace_name": ws.Name,
-		"status":         updated.Status,
-		"output":         updated.FinalOutput,
-	}, nil
+	brief := c.buildWorkerSystemBrief(ctx, proj.ID, 3072)
+	return c.runWorker(ctx, ad, run, ws, "", brief, req.Async)
 }
 
 // Handoff checkpoints an existing worktree and starts a different agent inside that same worktree
@@ -446,6 +563,9 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	ws, err := c.store.GetWorkspaceByName(ctx, scope.ProjectID, req.WorkspaceName)
 	if err != nil {
 		return nil, err
+	}
+	if ws.IsMain && scope.RunID != "" {
+		return nil, fmt.Errorf("a worker handoff requires a separate worktree")
 	}
 	if ws.LockRunID != "" {
 		return nil, fmt.Errorf("cannot hand off %q: %w (held by %s)", ws.Name, store.ErrWorkspaceLock, ws.LockRunID)
@@ -467,7 +587,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err != nil {
 		return nil, err
 	}
-	brief, _ := c.store.ProjectBrief(ctx, scope.ProjectID, 2048)
+	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
 	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
@@ -475,7 +595,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		WorkspaceID: ws.ID,
 		ParentRunID: scope.RunID,
 		AgentID:     ad.ID(),
-		Model:       req.Model,
+		Model:       cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel),
 		Role:        store.RoleWorker,
 		SafetyTier:  config.SafetyWorktreeAuto,
 		Status:      store.RunRunning,
@@ -485,8 +605,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		return nil, err
 	}
 	if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
-		_ = c.store.UpdateRunStatus(ctx, run.ID, store.RunFailed, "", "", err.Error(), true)
-		return nil, err
+		return nil, c.finishRun(run, ws, "", "", err)
 	}
 
 	c.bus.PublishRunEvent(ctx, scope.SessionID, run.ID, "handoff", map[string]any{
@@ -495,45 +614,12 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		"checkpoint_id": checkpointID(cp),
 	})
 
-	runFn := func(runCtx context.Context) (*store.Run, error) {
-		defer func() {
-			_ = c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID)
-		}()
-		_, err := c.executeRun(runCtx, ad, run, ws, "", systemAppend)
-		if !ws.IsMain {
-			_, _ = c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s completed handoff", ad.ID()))
-		}
-		updated, _ := c.store.GetRun(context.Background(), run.ID)
-		return updated, err
-	}
-
-	if req.Async {
-		go func() { _, _ = runFn(context.Background()) }()
-		return map[string]any{
-			"run_id":         run.ID,
-			"workspace_name": ws.Name,
-			"checkpoint_id":  checkpointID(cp),
-			"status":         store.RunRunning,
-		}, nil
-	}
-
-	updated, err := runFn(ctx)
+	out, err := c.runWorker(ctx, ad, run, ws, "", systemAppend, req.Async)
 	if err != nil {
-		return map[string]any{
-			"run_id":         run.ID,
-			"workspace_name": ws.Name,
-			"checkpoint_id":  checkpointID(cp),
-			"status":         store.RunFailed,
-			"error":          err.Error(),
-		}, nil
+		return nil, err
 	}
-	return map[string]any{
-		"run_id":         updated.ID,
-		"workspace_name": ws.Name,
-		"checkpoint_id":  checkpointID(cp),
-		"status":         updated.Status,
-		"output":         updated.FinalOutput,
-	}, nil
+	out["checkpoint_id"] = checkpointID(cp)
+	return out, nil
 }
 
 func (c *Coordinator) TaskStatus(ctx context.Context, runID string) (any, error) {
@@ -557,20 +643,30 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 	if err != nil {
 		return nil, err
 	}
+	if prev.Status == store.RunRunning || prev.Status == store.RunQueued {
+		return nil, fmt.Errorf("worker run %q is still %s", runID, prev.Status)
+	}
 	ad, err := c.getAdapter(prev.AgentID)
 	if err != nil {
+		return nil, err
+	}
+	if err := c.checkFullSafety(ad.ID(), prev.SafetyTier); err != nil {
 		return nil, err
 	}
 	ws, err := c.store.GetWorkspace(ctx, prev.WorkspaceID)
 	if err != nil {
 		return nil, err
 	}
+	needLock := prev.SafetyTier != config.SafetyReadOnly
+	if needLock && ws.IsMain {
+		return nil, fmt.Errorf("a writable worker follow-up requires a separate worktree")
+	}
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   prev.SessionID,
 		WorkspaceID: ws.ID,
 		ParentRunID: scope.RunID,
 		AgentID:     prev.AgentID,
-		Model:       prev.Model,
+		Model:       cmp.Or(prev.Model, c.cfg.Agents[ad.ID()].DefaultModel),
 		Role:        store.RoleWorker,
 		SafetyTier:  prev.SafetyTier,
 		Status:      store.RunRunning,
@@ -579,56 +675,70 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 	if err != nil {
 		return nil, err
 	}
-	needLock := prev.SafetyTier != config.SafetyReadOnly
 	if needLock {
 		if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
-			_ = c.store.UpdateRunStatus(ctx, run.ID, store.RunFailed, "", "", err.Error(), true)
-			return nil, err
+			return nil, c.finishRun(run, ws, "", "", err)
 		}
-		defer c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID)
 	}
-	_, runErr := c.executeRun(ctx, ad, run, ws, prev.ExternalID, "")
-	if needLock && !ws.IsMain {
-		_, _ = c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s follow-up completed", ad.ID()))
+	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, 2048)
+	return c.runWorker(ctx, ad, run, ws, prev.ExternalID, brief, false)
+}
+
+// runWorker owns the worker context and any write lock through checkpoint and teardown.
+func (c *Coordinator) runWorker(ctx context.Context, ad adapter.AgentAdapter, run *store.Run, ws *store.Workspace, resumeExtID, brief string, async bool) (map[string]any, error) {
+	if async {
+		ctx = context.WithoutCancel(ctx)
 	}
-	updated, _ := c.store.GetRun(ctx, run.ID)
+	runCtx, cleanup := c.runContext(ctx, run.ID)
+	execute := func() error {
+		defer cleanup()
+		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
+		if run.SafetyTier != config.SafetyReadOnly {
+			if !ws.IsMain {
+				_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
+				err = errors.Join(err, checkpointErr)
+			}
+			err = errors.Join(err, c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID))
+		}
+		extID, out := adapterOutput(result)
+		return c.finishRun(run, ws, extID, out, err)
+	}
+	out := map[string]any{"run_id": run.ID, "workspace_name": ws.Name, "status": store.RunRunning}
+	if async {
+		go func() { _ = execute() }()
+		return out, nil
+	}
+	runErr := execute()
+	updated, err := c.store.GetRun(context.Background(), run.ID)
+	if err != nil {
+		return nil, errors.Join(runErr, err)
+	}
+	out["status"] = updated.Status
+	out["output"] = updated.FinalOutput
 	if runErr != nil {
-		return map[string]any{"run_id": run.ID, "status": store.RunFailed, "error": runErr.Error()}, nil
+		out["error"] = runErr.Error()
 	}
-	return map[string]any{"run_id": updated.ID, "status": updated.Status, "output": updated.FinalOutput}, nil
+	return out, nil
 }
 
 // CancelRun stops a run. For a live run it waits until the agent subprocess has
 // exited before releasing the workspace lock, so no second writer can start in
 // the same worktree while the old process is still alive.
 func (c *Coordinator) CancelRun(ctx context.Context, runID string) error {
+	c.mu.RLock()
+	cancel, ok := c.cancels[runID]
+	c.mu.RUnlock()
+	if ok {
+		cancel()
+		return nil
+	}
 	run, err := c.store.GetRun(ctx, runID)
 	if err != nil {
 		return err
 	}
-	c.mu.RLock()
-	ar, live := c.active[runID]
-	c.mu.RUnlock()
-	if live {
-		ar.cancelled.Store(true)
-		ar.cancel()
-		timer := time.NewTimer(cancelWaitTimeout)
-		defer timer.Stop()
-		select {
-		case <-ar.done:
-		case <-timer.C:
-			return fmt.Errorf("run %s did not stop within %s; workspace lock retained", runID, cancelWaitTimeout)
-		case <-ctx.Done():
-			return fmt.Errorf("wait for run %s to stop: %w", runID, ctx.Err())
-		}
+	if run.Status == store.RunRunning || run.Status == store.RunQueued {
+		return fmt.Errorf("run %q is not active", runID)
 	}
-	if err := c.store.UpdateRunStatus(ctx, runID, store.RunCancelled, "", "", "cancelled", true); err != nil {
-		return err
-	}
-	if err := c.store.ReleaseWorkspaceLock(ctx, run.WorkspaceID, runID); err != nil {
-		return err
-	}
-	c.bus.PublishRunEvent(ctx, run.SessionID, runID, "status", map[string]any{"status": store.RunCancelled})
 	return nil
 }
 
@@ -738,8 +848,20 @@ func (c *Coordinator) RejectMerge(ctx context.Context, mergeID string) error {
 	return nil
 }
 
-// executeRun registers a scoped MCP token, invokes the adapter, persists events/usage/rate-limits,
-// and cleans up on exit.
+func (c *Coordinator) runContext(ctx context.Context, runID string) (context.Context, func()) {
+	runCtx, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.cancels[runID] = cancel
+	c.mu.Unlock()
+	return runCtx, func() {
+		cancel()
+		c.mu.Lock()
+		delete(c.cancels, runID)
+		c.mu.Unlock()
+	}
+}
+
+// executeRun registers a scoped MCP token, invokes the adapter, and persists usage and events.
 func (c *Coordinator) executeRun(
 	ctx context.Context,
 	ad adapter.AgentAdapter,
@@ -748,62 +870,35 @@ func (c *Coordinator) executeRun(
 	resumeExtID string,
 	systemAppend string,
 ) (*adapter.RunResult, error) {
-	runCtx, cancel := context.WithCancel(ctx)
-	ar := &activeRun{cancel: cancel, done: make(chan struct{})}
-	c.mu.Lock()
-	c.active[run.ID] = ar
+	c.mu.RLock()
 	mcpBase := c.mcpBaseURL
-	c.mu.Unlock()
-	defer func() {
-		cancel()
-		c.mu.Lock()
-		delete(c.active, run.ID)
-		c.mu.Unlock()
-		c.bus.EndRun(run.ID)
-		close(ar.done)
-	}()
-
+	c.mu.RUnlock()
+	c.publishRunStatus(run, ws, store.RunRunning)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if run.Role == store.RoleWorker {
-		select {
-		case c.workerSlots <- struct{}{}:
-		default:
-			c.bus.PublishRunEvent(ctx, run.SessionID, run.ID, "status", map[string]any{
-				"status": "queued",
-				"agent":  ad.ID(),
-				"reason": "waiting for a free worker slot (daemon.max_concurrent_runs)",
-			})
-			select {
-			case c.workerSlots <- struct{}{}:
-			case <-runCtx.Done():
-				err := runCtx.Err()
-				_ = c.store.UpdateRunStatus(context.Background(), run.ID, store.RunCancelled, "", "", err.Error(), true)
-				return nil, err
-			}
+		release, err := c.acquireWorkerSlot(ctx, run, ws)
+		if err != nil {
+			return nil, err
 		}
-		defer func() { <-c.workerSlots }()
+		defer release()
 	}
 
 	tok := c.mcp.RegisterRun(mcpserver.RunScope{
-		ProjectID:     ws.ProjectID,
-		SessionID:     run.SessionID,
-		RunID:         run.ID,
-		WorkspaceID:   ws.ID,
-		WorkspacePath: ws.Path,
-		AgentID:       ad.ID(),
-		Role:          run.Role,
+		ProjectID:   ws.ProjectID,
+		SessionID:   run.SessionID,
+		RunID:       run.ID,
+		WorkspaceID: ws.ID,
+		AgentID:     ad.ID(),
+		Role:        run.Role,
 	})
 	defer c.mcp.UnregisterRun(tok)
 
-	c.bus.PublishRunEvent(ctx, run.SessionID, run.ID, "status", map[string]any{
-		"status":    store.RunRunning,
-		"agent":     ad.ID(),
-		"workspace": ws.Name,
-		"role":      run.Role,
-	})
-
 	start := time.Now()
-	res, err := ad.Run(runCtx, adapter.RunRequest{
+	res, err := ad.Run(ctx, adapter.RunRequest{
 		RunID:            run.ID,
+		Role:             run.Role,
 		Prompt:           run.Prompt,
 		WorkDir:          ws.Path,
 		Model:            run.Model,
@@ -860,40 +955,66 @@ func (c *Coordinator) executeRun(
 		}
 	}
 
-	if err == nil && ar.cancelled.Load() {
-		// The process finished inside the termination grace window; the user's
-		// cancellation still wins.
-		err = context.Canceled
+	if err == nil {
+		err = ctx.Err()
 	}
-	if err != nil {
-		status := store.RunFailed
-		if errors.Is(err, context.Canceled) || ar.cancelled.Load() {
+	return res, err
+}
+
+func adapterOutput(res *adapter.RunResult) (externalID, output string) {
+	if res == nil {
+		return "", ""
+	}
+	return res.ExternalID, res.FinalOutput
+}
+
+func (c *Coordinator) publishRunStatus(run *store.Run, ws *store.Workspace, status string) {
+	c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "status", map[string]any{
+		"status":        status,
+		"agent":         run.AgentID,
+		"model":         run.Model,
+		"workspace":     ws.Name,
+		"role":          run.Role,
+		"parent_run_id": run.ParentRunID,
+	})
+}
+
+func (c *Coordinator) finishRun(run *store.Run, ws *store.Workspace, externalID, output string, runErr error) error {
+	ctx := context.Background()
+	status, message := store.RunCompleted, ""
+	if runErr != nil {
+		status = store.RunFailed
+		if errors.Is(runErr, context.Canceled) {
 			status = store.RunCancelled
 		}
-		extID := ""
-		if res != nil {
-			extID = res.ExternalID
-		}
-		if uerr := c.store.UpdateRunStatus(context.Background(), run.ID, status, extID, "", err.Error(), true); uerr != nil {
-			slog.Warn("record run failure", "run_id", run.ID, "err", uerr)
-		}
-		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "error", map[string]any{"error": err.Error()})
-		return res, err
+		message = runErr.Error()
 	}
+	if err := c.store.UpdateRunStatus(ctx, run.ID, status, externalID, output, message, true); err != nil {
+		return errors.Join(runErr, err)
+	}
+	if runErr != nil {
+		c.bus.PublishRunEvent(ctx, run.SessionID, run.ID, "error", map[string]any{"error": message})
+	}
+	c.publishRunStatus(run, ws, status)
+	c.bus.EndRun(run.ID)
+	return runErr
+}
 
-	extID, out := "", ""
-	if res != nil {
-		extID = res.ExternalID
-		out = res.FinalOutput
+// acquireWorkerSlot blocks until a worker slot is free (daemon.max_concurrent_runs)
+// or ctx is cancelled. The returned function releases the slot.
+func (c *Coordinator) acquireWorkerSlot(ctx context.Context, run *store.Run, ws *store.Workspace) (func(), error) {
+	select {
+	case c.workerSlots <- struct{}{}:
+	default:
+		c.publishRunStatus(run, ws, store.RunQueued)
+		select {
+		case c.workerSlots <- struct{}{}:
+			c.publishRunStatus(run, ws, store.RunRunning)
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	if uerr := c.store.UpdateRunStatus(context.Background(), run.ID, store.RunCompleted, extID, out, "", true); uerr != nil {
-		slog.Warn("record run completion", "run_id", run.ID, "err", uerr)
-	}
-	c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "status", map[string]any{
-		"status": store.RunCompleted,
-		"agent":  ad.ID(),
-	})
-	return res, nil
+	return func() { <-c.workerSlots }, nil
 }
 
 func checkpointID(cp *store.Checkpoint) string {

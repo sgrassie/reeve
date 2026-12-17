@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/stuart/mousagetes/internal/config"
-	"github.com/stuart/mousagetes/internal/quota"
-	"github.com/stuart/mousagetes/internal/store"
+	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/quota"
+	"github.com/stuart/reeve/internal/store"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -136,5 +136,39 @@ func TestModelCompleteAndLlamaProbe(t *testing.T) {
 	}
 	if !foundLocal {
 		t.Fatalf("local-llama pool missing from summary")
+	}
+}
+
+func TestModelContextFilesStayInWorkspace(t *testing.T) {
+	ws := t.TempDir()
+	const configPath = ".agents/mcp_config.json"
+	if err := os.Mkdir(filepath.Join(ws, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for path, content := range map[string]string{
+		filepath.Join(ws, configPath): "run credential",
+		filepath.Join(ws, "file.txt"): strings.Repeat("a", maxContextFileBytes) + "truncated part",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outside := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(outside, []byte("external secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{"escape": outside, "config-link": configPath, "inside": "file.txt"} {
+		if err := os.Symlink(target, filepath.Join(ws, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, path := range []string{outside, "escape", configPath, "config-link"} {
+		if _, err := readContextFiles(ws, []string{path}); err == nil {
+			t.Errorf("expected %q to be rejected", path)
+		}
+	}
+	attached, err := readContextFiles(ws, []string{"inside"})
+	if err != nil || !strings.Contains(attached, "[truncated]") || strings.Contains(attached, "truncated part") {
+		t.Fatalf("expected a truncated in-workspace attachment, length=%d, error=%v", len(attached), err)
 	}
 }
