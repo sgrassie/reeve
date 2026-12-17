@@ -64,10 +64,17 @@ func TestProberCodexClaudeAndLlamaFixtures(t *testing.T) {
 	}
 
 	mp := &stubModelProber{}
-	prober := NewProber(cfg, eng, mp).WithDirs(codexDir, claudeDir)
+	agyFixture := fmt.Sprintf(
+		`{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.65,"reset_time":%q},{"id":"gemini-weekly","window":"weekly","remaining_fraction":0.42,"reset_time":%q}]}]}}}`,
+		now.Add(20*time.Minute).Format(time.RFC3339),
+		now.Add(72*time.Hour).Format(time.RFC3339),
+	)
+	prober := NewProber(cfg, eng, mp).
+		WithDirs(codexDir, claudeDir).
+		WithAgyRunner(func(context.Context, string) ([]byte, error) { return []byte(agyFixture), nil })
 	results := prober.ProbeAll(ctx)
-	if len(results) < 3 {
-		t.Fatalf("expected at least 3 probe results, got %+v", results)
+	if len(results) < 4 {
+		t.Fatalf("expected at least 4 probe results, got %+v", results)
 	}
 	if len(mp.called) != 1 || mp.called[0] != "local-llama" {
 		t.Fatalf("expected local-llama probe call, got %+v", mp.called)
@@ -80,6 +87,15 @@ func TestProberCodexClaudeAndLlamaFixtures(t *testing.T) {
 	byID := map[string]PoolStatus{}
 	for _, ps := range summary {
 		byID[ps.Pool.ID] = ps
+	}
+
+	agy5h := byID["agy-sub"].Windows["5h"]
+	if agy5h.Source != SourceCLILive || agy5h.UtilizationPct == nil || *agy5h.UtilizationPct < 34.9 || *agy5h.UtilizationPct > 35.1 || agy5h.ResetsInSec == nil {
+		t.Fatalf("unexpected agy-sub 5h window: %+v", agy5h)
+	}
+	agy7d := byID["agy-sub"].Windows["7d"]
+	if agy7d.Source != SourceCLILive || agy7d.UtilizationPct == nil || *agy7d.UtilizationPct < 57.9 || *agy7d.UtilizationPct > 58.1 {
+		t.Fatalf("unexpected agy-sub 7d window: %+v", agy7d)
 	}
 
 	codex5h := byID["codex-sub"].Windows["5h"]

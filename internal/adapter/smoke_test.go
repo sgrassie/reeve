@@ -83,3 +83,29 @@ func TestSmokeOpenCodeHeadless(t *testing.T) {
 		t.Fatalf("expected non-empty FinalOutput, got %+v", res)
 	}
 }
+
+func TestSmokeAntigravityHeadless(t *testing.T) {
+	ad := NewAntigravity(config.AgentConfig{Binary: "agy", Pool: "agy-sub", DefaultSafety: config.SafetyReadOnly})
+	if !ad.Health(context.Background()).Installed {
+		t.Skip("agy binary not installed")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var eventsSeen int
+	res, err := ad.Run(ctx, RunRequest{
+		RunID:      "smoke_agy",
+		Prompt:     "Reply with only the word OK. Do not use any tools.",
+		WorkDir:    t.TempDir(),
+		SafetyTier: config.SafetyReadOnly,
+	}, func(ev StreamEvent) {
+		eventsSeen++
+	})
+	if err != nil {
+		t.Fatalf("agy Run failed: %v", err)
+	}
+	t.Logf("agy extID=%q reply=%q usage=%+v events=%d", res.ExternalID, res.FinalOutput, res.Usage, eventsSeen)
+	if res.ExternalID == "" || strings.TrimSpace(res.FinalOutput) == "" {
+		t.Fatalf("expected non-empty ExternalID and FinalOutput, got %+v", res)
+	}
+}

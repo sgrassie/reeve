@@ -2,10 +2,12 @@ package quota
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -28,12 +30,13 @@ type LocalModelProber interface {
 }
 
 type Prober struct {
-	cfg            *config.Config
-	engine         *Engine
-	modelProber    LocalModelProber
-	codexDir       string
-	claudeDir      string
-	nowFunc        func() time.Time
+	cfg         *config.Config
+	engine      *Engine
+	modelProber LocalModelProber
+	codexDir    string
+	claudeDir   string
+	agyRunner   func(ctx context.Context, binary string) ([]byte, error)
+	nowFunc     func() time.Time
 }
 
 func NewProber(cfg *config.Config, engine *Engine, modelProber LocalModelProber) *Prober {
@@ -44,8 +47,15 @@ func NewProber(cfg *config.Config, engine *Engine, modelProber LocalModelProber)
 		modelProber: modelProber,
 		codexDir:    filepath.Join(home, ".codex", "sessions"),
 		claudeDir:   filepath.Join(home, ".claude", "projects"),
+		agyRunner:   runAgyUsageJSON,
 		nowFunc:     func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// WithAgyRunner overrides how `agy usage --json` is executed (for deterministic unit tests).
+func (p *Prober) WithAgyRunner(fn func(ctx context.Context, binary string) ([]byte, error)) *Prober {
+	p.agyRunner = fn
+	return p
 }
 
 // WithDirs overrides the local CLI session log directories (primarily for deterministic tests).
@@ -70,6 +80,9 @@ func (p *Prober) ProbeAll(ctx context.Context) []ProbeResult {
 			results = append(results, res)
 		case pc.Provider == "anthropic" && pc.PlanType == config.PlanSub5h7d:
 			res := p.probeClaudePool(ctx, poolID)
+			results = append(results, res)
+		case pc.Provider == "google" && pc.PlanType == config.PlanSub5h7d:
+			res := p.probeAgyPool(ctx, poolID)
 			results = append(results, res)
 		}
 	}
@@ -336,6 +349,135 @@ func (p *Prober) probeClaudePool(ctx context.Context, poolID string) ProbeResult
 		"cli_messages_7d": msgCount7d,
 		"latest_model":    latestModel,
 	}
+	return res
+}
+
+type agyUsageBucket struct {
+	ID                string   `json:"id"`
+	Name              string   `json:"name"`
+	Window            string   `json:"window"`
+	RemainingFraction *float64 `json:"remaining_fraction"`
+	ResetTime         string   `json:"reset_time"`
+}
+
+type agyUsageGroup struct {
+	Name    string           `json:"name"`
+	Buckets []agyUsageBucket `json:"buckets"`
+}
+
+type agyUsagePayload struct {
+	Status  string `json:"status"`
+	Command struct {
+		Name string `json:"name"`
+		Data struct {
+			Groups []agyUsageGroup `json:"groups"`
+		} `json:"data"`
+	} `json:"command"`
+}
+
+func runAgyUsageJSON(ctx context.Context, binary string) ([]byte, error) {
+	if _, err := exec.LookPath(binary); err != nil {
+		return nil, err
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, binary, "usage", "--json")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return stdout.Bytes(), nil
+}
+
+// probeAgyPool runs `agy usage --json` and records authoritative 5h and weekly (7d)
+// quota utilisation and reset timestamps for personal Google AI Pro/Ultra plans.
+func (p *Prober) probeAgyPool(ctx context.Context, poolID string) ProbeResult {
+	res := ProbeResult{PoolID: poolID, Provider: "agy_usage"}
+	if p.agyRunner == nil {
+		return res
+	}
+	binary := "agy"
+	if ac, ok := p.cfg.Agents["agy"]; ok && ac.Binary != "" {
+		binary = ac.Binary
+	}
+
+	raw, err := p.agyRunner(ctx, binary)
+	if err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	var parsed agyUsagePayload
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &parsed); err != nil {
+		res.Error = err.Error()
+		return res
+	}
+
+	now := p.nowFunc()
+	// Prefer the primary "Gemini Models" group for the agy-sub pool.
+	var targetGroup *agyUsageGroup
+	for i := range parsed.Command.Data.Groups {
+		g := &parsed.Command.Data.Groups[i]
+		if strings.Contains(strings.ToLower(g.Name), "gemini") {
+			targetGroup = g
+			break
+		}
+	}
+	if targetGroup == nil && len(parsed.Command.Data.Groups) > 0 {
+		targetGroup = &parsed.Command.Data.Groups[0]
+	}
+	if targetGroup == nil {
+		return res
+	}
+
+	metaMap := map[string]any{"group": targetGroup.Name}
+	updatedAny := false
+	for _, b := range targetGroup.Buckets {
+		winKind := ""
+		switch strings.ToLower(b.Window) {
+		case "5h":
+			winKind = "5h"
+		case "weekly", "7d":
+			winKind = "7d"
+		default:
+			continue
+		}
+		var usedPct *float64
+		if b.RemainingFraction != nil {
+			used := (1.0 - *b.RemainingFraction) * 100.0
+			if used < 0 {
+				used = 0
+			}
+			if used > 100 {
+				used = 100
+			}
+			usedPct = &used
+			metaMap[winKind+"_used_pct"] = used
+		}
+		var resetsAt *time.Time
+		if b.ResetTime != "" {
+			if t, err := time.Parse(time.RFC3339, b.ResetTime); err == nil {
+				resetsAt = &t
+			}
+		}
+		rawMeta, _ := json.Marshal(map[string]any{
+			"group":     targetGroup.Name,
+			"bucket_id": b.ID,
+		})
+		_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+			PoolID:         poolID,
+			WindowKind:     winKind,
+			UtilizationPct: usedPct,
+			ResetsAt:       resetsAt,
+			Source:         SourceCLILive,
+			RawMetaJSON:    string(rawMeta),
+			ObservedAt:     now,
+		})
+		updatedAny = true
+	}
+
+	res.Updated = updatedAny
+	res.Meta = metaMap
 	return res
 }
 

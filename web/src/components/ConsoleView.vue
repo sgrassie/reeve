@@ -72,6 +72,8 @@ function formatQuotaEvent(p: Record<string, unknown>): ActivityRow['summary'] {
     const meta = (r.meta && typeof r.meta === 'object' ? r.meta : {}) as Record<string, unknown>
     if (typeof meta.cli_tokens_5h === 'number') {
       parts.push(`${pool} (${formatTokens(meta.cli_tokens_5h)} / 5h)`)
+    } else if (typeof meta['5h_used_pct'] === 'number') {
+      parts.push(`${pool} (${(meta['5h_used_pct'] as number).toFixed(0)}% / 5h)`)
     } else if (typeof meta.secondary_used_pct === 'number') {
       parts.push(`${pool} (${meta.secondary_used_pct}% / 7d)`)
     } else if (typeof meta.total_slots === 'number') {
