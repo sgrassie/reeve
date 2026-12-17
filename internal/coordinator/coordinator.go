@@ -24,6 +24,7 @@ type Coordinator struct {
 	git      *gitwt.Manager
 	bus      *events.Bus
 	quota    *quota.Engine
+	prober   *quota.Prober
 	models   *models.Client
 	mcp      *mcpserver.Server
 	adapters map[string]adapter.AgentAdapter
@@ -48,6 +49,7 @@ func New(
 		git:        gitMgr,
 		bus:        bus,
 		quota:      qe,
+		prober:     quota.NewProber(cfg, qe, modelClient),
 		models:     modelClient,
 		adapters:   adapters,
 		mcpBaseURL: "http://" + cfg.Daemon.Listen + "/mcp",
@@ -55,6 +57,33 @@ func New(
 	}
 	c.mcp = mcpserver.New(st, modelClient, c)
 	return c
+}
+
+// ProbeQuotas runs all local CLI log probes and llama-server probes and publishes a quota update event.
+func (c *Coordinator) ProbeQuotas(ctx context.Context) []quota.ProbeResult {
+	results := c.prober.ProbeAll(ctx)
+	c.bus.Publish("quota.updated", "", map[string]any{"results": results})
+	return results
+}
+
+// StartQuotaProbeLoop probes immediately and then on interval until ctx is cancelled.
+func (c *Coordinator) StartQuotaProbeLoop(ctx context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = 60 * time.Second
+	}
+	go func() {
+		c.ProbeQuotas(ctx)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.ProbeQuotas(ctx)
+			}
+		}
+	}()
 }
 
 // SetMCPBaseURL overrides the base URL handed to spawned agents (e.g. when listening on an ephemeral port).

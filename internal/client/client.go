@@ -271,6 +271,16 @@ func (c *Client) CalibrateQuota(ctx context.Context, poolID, windowKind, resetsI
 	}, nil)
 }
 
+func (c *Client) ProbeQuotas(ctx context.Context) ([]quota.ProbeResult, error) {
+	var out struct {
+		Results []quota.ProbeResult `json:"results"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/quota/probe", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Results, nil
+}
+
 // StreamEvents subscribes to the daemon's SSE event stream until ctx is cancelled.
 func (c *Client) StreamEvents(ctx context.Context, sessionID string) (<-chan events.Envelope, error) {
 	u := c.baseURL + "/api/v1/events"

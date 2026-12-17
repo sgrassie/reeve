@@ -2,6 +2,7 @@ package quota
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -175,11 +176,25 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 			ws.ResetsInSec = &sec
 			ws.Source = snap.Source
 		}
-		if snap.UtilizationPct != nil && snap.ObservedAt.After(now.Add(-dur)) {
+		// Only carry forward utilization_pct if the observed window has not already reset.
+		windowAlreadyReset := snap.ResetsAt != nil && !snap.ResetsAt.After(now)
+		if !windowAlreadyReset && snap.UtilizationPct != nil && snap.ObservedAt.After(now.Add(-dur)) {
 			pct := *snap.UtilizationPct
 			ws.UtilizationPct = &pct
 			if ws.Source == SourceEstimated {
 				ws.Source = snap.Source
+			}
+		}
+		if snap.Source == SourceCLILive && snap.RawMetaJSON != "" {
+			var meta map[string]any
+			if json.Unmarshal([]byte(snap.RawMetaJSON), &meta) == nil {
+				key := "cli_tokens_" + kind
+				if rawTok, ok := meta[key].(float64); ok && int64(rawTok) > ws.Usage.TotalTokens {
+					ws.Usage.TotalTokens = int64(rawTok)
+					if ws.Source == SourceEstimated {
+						ws.Source = SourceCLILive
+					}
+				}
 			}
 		}
 		ws.RawMetaJSON = snap.RawMetaJSON

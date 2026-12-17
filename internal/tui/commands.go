@@ -243,6 +243,21 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "/quota":
+		if len(fields) >= 2 && fields[1] == "probe" {
+			return m, func() tea.Msg {
+				results, err := m.cl.ProbeQuotas(m.ctx)
+				if err != nil {
+					return actionResultMsg{err: err}
+				}
+				updated := 0
+				for _, r := range results {
+					if r.Updated {
+						updated++
+					}
+				}
+				return actionResultMsg{notice: fmt.Sprintf("Probed quotas (%d pools updated)", updated), refresh: true}
+			}
+		}
 		if len(fields) >= 4 && fields[1] == "calibrate" {
 			poolID, resetsIn := fields[2], fields[3]
 			win := "5h"
@@ -256,7 +271,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				return actionResultMsg{notice: fmt.Sprintf("Calibrated %s (%s) reset in %s", poolID, win, resetsIn), refresh: true}
 			}
 		}
-		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /quota calibrate <pool> <duration> [5h|7d]", Created: time.Now()})
+		m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /quota probe | /quota calibrate <pool> <duration> [5h|7d]", Created: time.Now()})
 		return m, nil
 
 	default:

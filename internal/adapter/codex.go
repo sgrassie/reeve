@@ -128,8 +128,14 @@ func (a *CodexAdapter) parseLine(line string, res *RunResult, textBuf *strings.B
 		}
 	}
 
-	// Capture Codex rate_limits telemetry when present in session/stream events.
-	if rl, ok := raw["rate_limits"].(map[string]any); ok {
+	// Capture Codex rate_limits telemetry whether top-level or nested under payload (event_msg/token_count).
+	rl, _ := raw["rate_limits"].(map[string]any)
+	if rl == nil {
+		if payload, ok := raw["payload"].(map[string]any); ok {
+			rl, _ = payload["rate_limits"].(map[string]any)
+		}
+	}
+	if rl != nil {
 		for winKey, mappedWin := range map[string]string{"primary": "5h", "secondary": "7d"} {
 			if bucket, ok := rl[winKey].(map[string]any); ok {
 				sig := RateLimitSignal{

@@ -155,6 +155,8 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		}
 		addr := ln.Addr().String()
 		coord.SetMCPBaseURL("http://" + addr + "/mcp")
+		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
+		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		httpSrv := &http.Server{
 			Handler:           api.NewServer(coord),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -164,6 +166,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		}()
 		cl = client.New("http://" + addr)
 		stopEmbedded = func() {
+			probeLoopCancel()
 			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpSrv.Shutdown(shutCtx)
@@ -193,6 +196,8 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -224,6 +229,12 @@ func cmdStatus(ctx context.Context, coord *coordinator.Coordinator) error {
 }
 
 func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string) error {
+	if len(args) > 0 && args[0] == "probe" {
+		results := coord.ProbeQuotas(ctx)
+		b, _ := json.MarshalIndent(results, "", "  ")
+		fmt.Println(string(b))
+		fmt.Println()
+	}
 	if len(args) > 0 && args[0] == "calibrate" {
 		fs := flag.NewFlagSet("quota calibrate", flag.ContinueOnError)
 		win := fs.String("window", "5h", "quota window (5h or 7d)")
@@ -252,19 +263,23 @@ func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string
 		return err
 	}
 	tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "POOL\tPLAN\tWINDOW\tTOKENS\tRESETS IN\tSOURCE")
+	fmt.Fprintln(tw, "POOL\tPLAN\tWINDOW\tTOKENS\tUTIL %\tRESETS IN\tSOURCE")
 	for _, ps := range summary {
 		for _, win := range []string{"5h", "7d", "shared", "local", "24h"} {
 			ws, ok := ps.Windows[win]
 			if !ok {
 				continue
 			}
+			utilStr := "-"
+			if ws.UtilizationPct != nil {
+				utilStr = fmt.Sprintf("%.1f%%", *ws.UtilizationPct)
+			}
 			resetStr := "-"
 			if ws.ResetsInSec != nil {
 				resetStr = (time.Duration(*ws.ResetsInSec) * time.Second).Round(time.Minute).String()
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n",
-				ps.Pool.ID, ps.Pool.PlanType, ws.WindowKind, ws.Usage.TotalTokens, resetStr, ws.Source)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+				ps.Pool.ID, ps.Pool.PlanType, ws.WindowKind, ws.Usage.TotalTokens, utilStr, resetStr, ws.Source)
 		}
 	}
 	return tw.Flush()

@@ -1,0 +1,398 @@
+package quota
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type ProbeResult struct {
+	PoolID   string         `json:"pool_id"`
+	Provider string         `json:"provider"`
+	Updated  bool           `json:"updated"`
+	Meta     map[string]any `json:"meta,omitempty"`
+	Error    string         `json:"error,omitempty"`
+}
+
+type LocalModelProber interface {
+	ProbeLlamaServer(ctx context.Context, modelAlias string) (map[string]any, error)
+}
+
+type Prober struct {
+	cfg            *config.Config
+	engine         *Engine
+	modelProber    LocalModelProber
+	codexDir       string
+	claudeDir      string
+	nowFunc        func() time.Time
+}
+
+func NewProber(cfg *config.Config, engine *Engine, modelProber LocalModelProber) *Prober {
+	home, _ := os.UserHomeDir()
+	return &Prober{
+		cfg:         cfg,
+		engine:      engine,
+		modelProber: modelProber,
+		codexDir:    filepath.Join(home, ".codex", "sessions"),
+		claudeDir:   filepath.Join(home, ".claude", "projects"),
+		nowFunc:     func() time.Time { return time.Now().UTC() },
+	}
+}
+
+// WithDirs overrides the local CLI session log directories (primarily for deterministic tests).
+func (p *Prober) WithDirs(codexDir, claudeDir string) *Prober {
+	if codexDir != "" {
+		p.codexDir = codexDir
+	}
+	if claudeDir != "" {
+		p.claudeDir = claudeDir
+	}
+	return p
+}
+
+// ProbeAll runs all applicable local CLI session log probes and llama-server probes.
+func (p *Prober) ProbeAll(ctx context.Context) []ProbeResult {
+	var results []ProbeResult
+
+	for poolID, pc := range p.cfg.Pools {
+		switch {
+		case pc.Provider == "openai" && pc.PlanType == config.PlanSub5h7d:
+			res := p.probeCodexPool(ctx, poolID)
+			results = append(results, res)
+		case pc.Provider == "anthropic" && pc.PlanType == config.PlanSub5h7d:
+			res := p.probeClaudePool(ctx, poolID)
+			results = append(results, res)
+		}
+	}
+
+	if p.modelProber != nil {
+		for alias, mc := range p.cfg.Models {
+			if mc.Kind != config.ModelKindLlamaServer {
+				continue
+			}
+			meta, err := p.modelProber.ProbeLlamaServer(ctx, alias)
+			pr := ProbeResult{
+				PoolID:   mc.Pool,
+				Provider: "llama.cpp:" + alias,
+				Meta:     meta,
+			}
+			if err != nil {
+				pr.Error = err.Error()
+			} else {
+				pr.Updated = true
+			}
+			results = append(results, pr)
+		}
+	}
+
+	return results
+}
+
+type codexRateBucket struct {
+	UsedPercent   *float64 `json:"used_percent"`
+	WindowMinutes int      `json:"window_minutes"`
+	ResetsAt      int64    `json:"resets_at"`
+}
+
+type codexRateLimits struct {
+	LimitID   string           `json:"limit_id"`
+	PlanType  string           `json:"plan_type"`
+	Primary   *codexRateBucket `json:"primary"`
+	Secondary *codexRateBucket `json:"secondary"`
+}
+
+// probeCodexPool inspects the most recent Codex session JSONL logs for authoritative
+// primary (5h) and secondary (7d) used_percent and resets_at timestamps.
+func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult {
+	res := ProbeResult{PoolID: poolID, Provider: "codex_sessions"}
+	files := recentJSONLFiles(p.codexDir, 25, 7*24*time.Hour, p.nowFunc())
+	if len(files) == 0 {
+		return res
+	}
+
+	var latestTime time.Time
+	var latestRL *codexRateLimits
+
+	for _, fpath := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		scanJSONL(fpath, func(line []byte) {
+			if !strings.Contains(string(line), "rate_limits") {
+				return
+			}
+			var row struct {
+				Timestamp  string           `json:"timestamp"`
+				RateLimits *codexRateLimits `json:"rate_limits"`
+				Payload    struct {
+					Type       string           `json:"type"`
+					RateLimits *codexRateLimits `json:"rate_limits"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &row) != nil {
+				return
+			}
+			rl := row.Payload.RateLimits
+			if rl == nil {
+				rl = row.RateLimits
+			}
+			if rl == nil || (rl.Primary == nil && rl.Secondary == nil) {
+				return
+			}
+			ts, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+			if err != nil {
+				ts = p.nowFunc()
+			}
+			if latestRL == nil || ts.After(latestTime) {
+				latestTime = ts
+				latestRL = rl
+			}
+		})
+	}
+
+	if latestRL == nil {
+		return res
+	}
+
+	metaMap := map[string]any{
+		"plan_type":   latestRL.PlanType,
+		"limit_id":    latestRL.LimitID,
+		"observed_at": latestTime.Format(time.RFC3339),
+	}
+	rawMeta, _ := json.Marshal(metaMap)
+
+	recordBucket := func(winKind string, b *codexRateBucket) {
+		if b == nil {
+			return
+		}
+		var resets *time.Time
+		if b.ResetsAt > 0 {
+			t := time.Unix(b.ResetsAt, 0).UTC()
+			resets = &t
+		}
+		_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+			PoolID:         poolID,
+			WindowKind:     winKind,
+			UtilizationPct: b.UsedPercent,
+			ResetsAt:       resets,
+			Source:         SourceCLILive,
+			RawMetaJSON:    string(rawMeta),
+			ObservedAt:     latestTime,
+		})
+	}
+
+	recordBucket("5h", latestRL.Primary)
+	recordBucket("7d", latestRL.Secondary)
+
+	res.Updated = true
+	res.Meta = metaMap
+	if latestRL.Primary != nil && latestRL.Primary.UsedPercent != nil {
+		res.Meta["primary_used_pct"] = *latestRL.Primary.UsedPercent
+	}
+	if latestRL.Secondary != nil && latestRL.Secondary.UsedPercent != nil {
+		res.Meta["secondary_used_pct"] = *latestRL.Secondary.UsedPercent
+	}
+	return res
+}
+
+// probeClaudePool scans recent Claude Code session JSONL logs (~/.claude/projects)
+// to compute rolling 5h/7d token usage across all local Claude Code sessions (deduplicated
+// by message ID) and extract any observed rate-limit reset timestamps.
+func (p *Prober) probeClaudePool(ctx context.Context, poolID string) ProbeResult {
+	res := ProbeResult{PoolID: poolID, Provider: "claude_sessions"}
+	now := p.nowFunc()
+	files := recentJSONLFiles(p.claudeDir, 40, 7*24*time.Hour, now)
+	if len(files) == 0 {
+		return res
+	}
+
+	cutoff5h := now.Add(-5 * time.Hour)
+	cutoff7d := now.Add(-7 * 24 * time.Hour)
+
+	seenMsg := make(map[string]struct{})
+	var tok5h, tok7d int64
+	var cacheRead5h, cacheRead7d int64
+	var msgCount5h, msgCount7d int64
+	var latestModel string
+	var latestTS time.Time
+
+	for _, fpath := range files {
+		if ctx.Err() != nil {
+			break
+		}
+		scanJSONL(fpath, func(line []byte) {
+			if !strings.Contains(string(line), `"usage"`) {
+				return
+			}
+			var row struct {
+				Timestamp string `json:"timestamp"`
+				Message   struct {
+					ID    string `json:"id"`
+					Model string `json:"model"`
+					Usage struct {
+						InputTokens              int64 `json:"input_tokens"`
+						OutputTokens             int64 `json:"output_tokens"`
+						CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+						CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+					} `json:"usage"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(line, &row) != nil {
+				return
+			}
+			if row.Message.ID != "" {
+				if _, dup := seenMsg[row.Message.ID]; dup {
+					return
+				}
+				seenMsg[row.Message.ID] = struct{}{}
+			}
+			u := row.Message.Usage
+			billed := u.InputTokens + u.OutputTokens
+			if billed == 0 && u.CacheReadInputTokens == 0 && u.CacheCreationInputTokens == 0 {
+				return
+			}
+			ts, err := time.Parse(time.RFC3339Nano, row.Timestamp)
+			if err != nil {
+				return
+			}
+			if ts.Before(cutoff7d) {
+				return
+			}
+			tok7d += billed
+			cacheRead7d += u.CacheReadInputTokens
+			msgCount7d++
+			if ts.After(cutoff5h) {
+				tok5h += billed
+				cacheRead5h += u.CacheReadInputTokens
+				msgCount5h++
+			}
+			if ts.After(latestTS) {
+				latestTS = ts
+				latestModel = row.Message.Model
+			}
+		})
+	}
+
+	if msgCount7d == 0 {
+		return res
+	}
+
+	meta5h := map[string]any{
+		"cli_tokens_5h":     tok5h,
+		"cli_cache_read_5h": cacheRead5h,
+		"cli_messages_5h":   msgCount5h,
+		"latest_model":      latestModel,
+	}
+	meta7d := map[string]any{
+		"cli_tokens_7d":     tok7d,
+		"cli_cache_read_7d": cacheRead7d,
+		"cli_messages_7d":   msgCount7d,
+		"latest_model":      latestModel,
+	}
+	raw5h, _ := json.Marshal(meta5h)
+	raw7d, _ := json.Marshal(meta7d)
+
+	// Preserve existing snapped/manual reset timestamps if present in SQLite.
+	existing, _ := p.engine.store.LatestQuotaSnapshots(ctx, poolID)
+	var reset5h, reset7d *time.Time
+	if s, ok := existing["5h"]; ok && s.ResetsAt != nil && s.ResetsAt.After(now) {
+		reset5h = s.ResetsAt
+	}
+	if s, ok := existing["7d"]; ok && s.ResetsAt != nil && s.ResetsAt.After(now) {
+		reset7d = s.ResetsAt
+	}
+
+	_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+		PoolID:      poolID,
+		WindowKind:  "5h",
+		ResetsAt:    reset5h,
+		Source:      SourceCLILive,
+		RawMetaJSON: string(raw5h),
+		ObservedAt:  now,
+	})
+	_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+		PoolID:      poolID,
+		WindowKind:  "7d",
+		ResetsAt:    reset7d,
+		Source:      SourceCLILive,
+		RawMetaJSON: string(raw7d),
+		ObservedAt:  now,
+	})
+
+	res.Updated = true
+	res.Meta = map[string]any{
+		"cli_tokens_5h":   tok5h,
+		"cli_tokens_7d":   tok7d,
+		"cli_messages_5h": msgCount5h,
+		"cli_messages_7d": msgCount7d,
+		"latest_model":    latestModel,
+	}
+	return res
+}
+
+type fileEntry struct {
+	path    string
+	modTime time.Time
+}
+
+func recentJSONLFiles(root string, maxFiles int, maxAge time.Duration, now time.Time) []string {
+	if root == "" {
+		return nil
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return nil
+	}
+	cutoff := now.Add(-maxAge)
+	var files []fileEntry
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".jsonl") {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil || fi.ModTime().Before(cutoff) {
+			return nil
+		}
+		files = append(files, fileEntry{path: path, modTime: fi.ModTime()})
+		return nil
+	})
+	sort.Slice(files, func(i, j int) bool {
+		return files[i].modTime.After(files[j].modTime)
+	})
+	if len(files) > maxFiles {
+		files = files[:maxFiles]
+	}
+	out := make([]string, len(files))
+	for i, f := range files {
+		out[i] = f.path
+	}
+	return out
+}
+
+func scanJSONL(path string, fn func(line []byte)) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) > 0 {
+			fn(line)
+		}
+	}
+}

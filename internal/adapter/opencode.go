@@ -34,7 +34,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, req RunRequest, emit func(Str
 		prompt = req.SystemAppend + "\n\n" + prompt
 	}
 
-	args := []string{"run", "--format", "json"}
+	args := []string{"run", "--format", "json", "--archived"}
 	if req.ResumeExternalID != "" {
 		args = append(args, "--session", req.ResumeExternalID)
 	}
@@ -44,6 +44,13 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, req RunRequest, emit func(Str
 	}
 	if model != "" {
 		args = append(args, "--model", model)
+	}
+	safety := req.SafetyTier
+	if safety == "" {
+		safety = a.cfg.DefaultSafety
+	}
+	if safety == config.SafetyWorktreeAuto || safety == config.SafetyFull {
+		args = append(args, "--auto")
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)

@@ -81,6 +81,7 @@ func (s *Server) routes() {
 
 	// Quotas & local model probes.
 	s.mux.HandleFunc("GET /api/v1/quota", s.handleQuotaSummary)
+	s.mux.HandleFunc("POST /api/v1/quota/probe", s.handleQuotaProbe)
 	s.mux.HandleFunc("POST /api/v1/quota/{pool}/calibrate", s.handleQuotaCalibrate)
 	s.mux.HandleFunc("POST /api/v1/models/{alias}/probe", s.handleModelProbe)
 }
@@ -452,6 +453,16 @@ func (s *Server) handleQuotaSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"pools": summary})
+}
+
+func (s *Server) handleQuotaProbe(w http.ResponseWriter, r *http.Request) {
+	results := s.coord.ProbeQuotas(r.Context())
+	summary, err := s.coord.Quota().Summary(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": results, "pools": summary})
 }
 
 func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
