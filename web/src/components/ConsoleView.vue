@@ -227,7 +227,7 @@ function statusBadge(st: string): string {
 </script>
 
 <template>
-  <div class="cockpit-grid">
+  <div class="console-grid">
     <section class="chat-panel card">
       <div class="panel-header">
         <div>
@@ -315,7 +315,7 @@ function statusBadge(st: string): string {
 </template>
 
 <style scoped>
-.cockpit-grid {
+.console-grid {
   display: grid;
   grid-template-columns: 1.5fr 1fr;
   gap: 14px;

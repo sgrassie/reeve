@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, formatResetCountdown, formatTokens, subscribeEvents } from './api'
-import CockpitView from './components/CockpitView.vue'
+import ConsoleView from './components/ConsoleView.vue'
 import MemoryView from './components/MemoryView.vue'
 import QuotasView from './components/QuotasView.vue'
 import WorktreesView from './components/WorktreesView.vue'
@@ -18,9 +18,9 @@ import type {
   Workspace,
 } from './types'
 
-type Tab = 'cockpit' | 'worktrees' | 'memory' | 'quotas'
+type Tab = 'console' | 'worktrees' | 'memory' | 'quotas'
 
-const activeTab = ref<Tab>('cockpit')
+const activeTab = ref<Tab>('console')
 const defaultProjectDir = ref('')
 const defaultOrchestrator = ref('claude')
 const projects = ref<Project[]>([])
@@ -214,8 +214,8 @@ onBeforeUnmount(() => {
     <div class="layout">
       <aside class="sidebar">
         <nav class="nav">
-          <button :class="{ active: activeTab === 'cockpit' }" @click="activeTab = 'cockpit'">
-            Cockpit
+          <button :class="{ active: activeTab === 'console' }" @click="activeTab = 'console'">
+            Console
           </button>
           <button :class="{ active: activeTab === 'worktrees' }" @click="activeTab = 'worktrees'">
             Worktrees &amp; Diffs
@@ -271,8 +271,8 @@ onBeforeUnmount(() => {
           {{ toast.text }}
         </div>
 
-        <CockpitView
-          v-if="activeTab === 'cockpit'"
+        <ConsoleView
+          v-if="activeTab === 'console'"
           :session="activeSession"
           :runs="runs"
           :live-events="liveEvents"

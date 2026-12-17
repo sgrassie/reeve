@@ -129,7 +129,7 @@ func TestTUIStateFetchQuotaRenderingAndSlashCommands(t *testing.T) {
 	}
 
 	// Add canonical memory via /memory put and switch drawer to Memory tab.
-	u, cmd = m.executeSlashCommand("/memory put arch/tui decision Bubble Tea cockpit")
+	u, cmd = m.executeSlashCommand("/memory put arch/tui decision Bubble Tea console")
 	m = u.(Model)
 	u, _ = m.Update(cmd())
 	m = u.(Model)
