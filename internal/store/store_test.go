@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -156,5 +157,55 @@ func TestStoreQuotaUsageAndSnapshots(t *testing.T) {
 	}
 	if snaps["5h"].UtilizationPct == nil || *snaps["5h"].UtilizationPct != 42.5 {
 		t.Fatalf("unexpected snapshot: %+v", snaps["5h"])
+	}
+}
+
+func TestStoreSettingsAndLastActiveProject(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+
+	ctx := context.Background()
+	if _, err := s.GetSetting(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing setting, got %v", err)
+	}
+	if id, err := s.GetLastActiveProjectID(ctx); err != nil || id != "" {
+		t.Fatalf("expected empty last active project ID initially, got %q (err=%v)", id, err)
+	}
+
+	p1, err := s.UpsertProject(ctx, "alpha", "/tmp/alpha", "main", "claude")
+	if err != nil {
+		t.Fatalf("UpsertProject alpha: %v", err)
+	}
+	p2, err := s.UpsertProject(ctx, "beta", "/tmp/beta", "main", "claude")
+	if err != nil {
+		t.Fatalf("UpsertProject beta: %v", err)
+	}
+
+	if err := s.SetLastActiveProjectID(ctx, p1.ID); err != nil {
+		t.Fatalf("SetLastActiveProjectID p1: %v", err)
+	}
+	if id, err := s.GetLastActiveProjectID(ctx); err != nil || id != p1.ID {
+		t.Fatalf("expected %q, got %q (err=%v)", p1.ID, id, err)
+	}
+
+	// Overwrite with p2 and verify persistence across reopen.
+	if err := s.SetLastActiveProjectID(ctx, p2.ID); err != nil {
+		t.Fatalf("SetLastActiveProjectID p2: %v", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	s2, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s2.Close()
+
+	if id, err := s2.GetLastActiveProjectID(ctx); err != nil || id != p2.ID {
+		t.Fatalf("expected persisted %q after reopen, got %q (err=%v)", p2.ID, id, err)
 	}
 }

@@ -108,11 +108,18 @@ async function selectSession(sess: Session) {
   attachSSE(sess.id)
 }
 
-async function selectProject(project: Project) {
+async function selectProject(project: Project, persist = true) {
   activeProject.value = project
   activeSession.value = null
   runs.value = []
   liveEvents.value = []
+  if (persist) {
+    try {
+      await api.setActiveProject(project.id)
+    } catch (err) {
+      notify((err as Error).message, 'error')
+    }
+  }
   await refreshProjectData()
   if (sessions.value.length > 0) {
     await selectSession(sessions.value[0])
@@ -127,7 +134,7 @@ async function selectProject(project: Project) {
 async function onProjectAdded(project: Project) {
   showProjectBrowser.value = false
   projects.value = await api.listProjects()
-  await selectProject(project)
+  await selectProject(project, false)
   notify(`Opened project "${project.name}"`)
 }
 
@@ -173,13 +180,10 @@ async function bootstrap() {
     projects.value = projs
 
     if (projs.length > 0) {
-      activeProject.value = projs[0]
-      await refreshProjectData()
-      if (sessions.value.length > 0) {
-        await selectSession(sessions.value[0])
-      } else if (defaultProjectDir.value) {
-        await createSession({ projectDir: defaultProjectDir.value, orchestrator: defaultOrchestrator.value })
-      }
+      const restored = bs.last_active_project_id
+        ? projs.find((p) => p.id === bs.last_active_project_id)
+        : undefined
+      await selectProject(restored || projs[0], !restored)
     } else if (defaultProjectDir.value) {
       await createSession({ projectDir: defaultProjectDir.value, orchestrator: defaultOrchestrator.value })
     }

@@ -121,7 +121,31 @@ func (c *Coordinator) EnsureProject(ctx context.Context, projectDir, orchAgent s
 	if orchAgent == "" {
 		orchAgent = c.cfg.Daemon.DefaultOrchestrator
 	}
-	return c.git.EnsureProject(ctx, projectDir, orchAgent)
+	proj, ws, err := c.git.EnsureProject(ctx, projectDir, orchAgent)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
+		return nil, nil, err
+	}
+	return proj, ws, nil
+}
+
+// SetActiveProject validates projectID and persists it as the last-active project.
+func (c *Coordinator) SetActiveProject(ctx context.Context, projectID string) (*store.Project, error) {
+	proj, err := c.store.GetProject(ctx, projectID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
+		return nil, err
+	}
+	return proj, nil
+}
+
+// LastActiveProjectID returns the persisted last-active project ID, or "" if none is set.
+func (c *Coordinator) LastActiveProjectID(ctx context.Context) (string, error) {
+	return c.store.GetLastActiveProjectID(ctx)
 }
 
 // CreateSession registers the git repo if needed and creates a new orchestrator session.
@@ -143,6 +167,9 @@ func (c *Coordinator) CreateSession(ctx context.Context, projectDir, title, orch
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := c.store.SetLastActiveProjectID(ctx, proj.ID); err != nil {
+		return nil, nil, err
+	}
 	c.bus.Publish("session.created", sess.ID, sess)
 	return proj, sess, nil
 }
@@ -159,6 +186,7 @@ func (c *Coordinator) SwitchOrchestrator(ctx context.Context, sessionID, newAgen
 	if err != nil {
 		return nil, err
 	}
+	_ = c.store.SetLastActiveProjectID(ctx, sess.ProjectID)
 	c.bus.Publish("session.orchestrator_switched", sess.ID, sess)
 	return sess, nil
 }

@@ -174,3 +174,11 @@ CREATE TABLE IF NOT EXISTS pending_merges (
     resolved_at  TEXT
 );
 `
+
+const schemaV2 = `
+CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`

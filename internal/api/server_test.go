@@ -174,3 +174,124 @@ func TestAPIHealthSessionPromptAndQuotaCalibrate(t *testing.T) {
 		t.Fatalf("POST /api/v1/projects expected 201, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
+
+func initTestRepo(t *testing.T) string {
+	t.Helper()
+	repoDir := t.TempDir()
+	cmd := exec.Command("git", "init", "-b", "main")
+	cmd.Dir = repoDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v (%s)", err, string(out))
+	}
+	_ = os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644)
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
+		c := exec.Command("git", args...)
+		c.Dir = repoDir
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+	return repoDir
+}
+
+func TestAPIActiveProjectPersistenceAndBootstrap(t *testing.T) {
+	ctx := context.Background()
+	repoA := initTestRepo(t)
+	repoB := initTestRepo(t)
+
+	cfg := config.Default()
+	cfg.Daemon.WorktreeRoot = t.TempDir()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	qe := quota.NewEngine(st)
+	_ = qe.SyncConfigPools(ctx, cfg)
+	bus := events.NewBus(st)
+	gitMgr := gitwt.NewManager(st, cfg.Daemon.WorktreeRoot)
+	modelClient := models.NewClient(cfg, qe)
+	coord := coordinator.New(cfg, st, gitMgr, bus, qe, modelClient, map[string]adapter.AgentAdapter{
+		"claude": adapter.NewMock("claude", "claude-sub", nil),
+	})
+	srv := NewServer(coord)
+
+	getBootstrap := func() string {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/bootstrap", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("bootstrap expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			LastActiveProjectID string `json:"last_active_project_id"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode bootstrap: %v", err)
+		}
+		return resp.LastActiveProjectID
+	}
+
+	// Initially no active project is set.
+	if got := getBootstrap(); got != "" {
+		t.Fatalf("expected empty initial last_active_project_id, got %q", got)
+	}
+
+	// Add project A -> becomes last active.
+	addA, _ := json.Marshal(map[string]any{"root_path": repoA})
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader(addA)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("add project A expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resA struct {
+		Project store.Project `json:"project"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resA)
+	if got := getBootstrap(); got != resA.Project.ID {
+		t.Fatalf("expected last_active_project_id %q after adding A, got %q", resA.Project.ID, got)
+	}
+
+	// Create session in project B -> project B becomes last active.
+	sessBBody, _ := json.Marshal(map[string]any{"project_dir": repoB, "orchestrator": "claude"})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions", bytes.NewReader(sessBBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create session B expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var resB struct {
+		Project store.Project `json:"project"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &resB)
+	if got := getBootstrap(); got != resB.Project.ID {
+		t.Fatalf("expected last_active_project_id %q after session in B, got %q", resB.Project.ID, got)
+	}
+
+	// Explicitly switch active project back to A via PUT /api/v1/projects/active.
+	setBody, _ := json.Marshal(map[string]any{"project_id": resA.Project.ID})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/projects/active", bytes.NewReader(setBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/v1/projects/active expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if got := getBootstrap(); got != resA.Project.ID {
+		t.Fatalf("expected last_active_project_id %q after PUT active, got %q", resA.Project.ID, got)
+	}
+
+	// Missing project_id -> 400.
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/projects/active", bytes.NewReader([]byte(`{}`))))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for empty project_id, got %d", rec.Code)
+	}
+
+	// Unknown project_id -> 404.
+	unknownBody, _ := json.Marshal(map[string]any{"project_id": "proj_does_not_exist"})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPut, "/api/v1/projects/active", bytes.NewReader(unknownBody)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown project_id, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
