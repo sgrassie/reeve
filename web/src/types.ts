@@ -147,3 +147,17 @@ export interface BootstrapResponse {
   default_orchestrator: string
   require_merge_approval: boolean
 }
+
+export interface BrowseEntry {
+  name: string
+  path: string
+  is_git_repo: boolean
+}
+
+export interface BrowseResponse {
+  path: string
+  parent: string
+  home: string
+  is_git_repo: boolean
+  entries: BrowseEntry[]
+}

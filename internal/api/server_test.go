@@ -138,4 +138,39 @@ func TestAPIHealthSessionPromptAndQuotaCalibrate(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("expected 404 for unknown API path, got %d", rec.Code)
 	}
+
+	// 6. Filesystem browser and add-project endpoint.
+	parentDir := filepath.Dir(repoDir)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/fs/browse?path="+parentDir, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fs/browse expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var browseResp struct {
+		Path    string `json:"path"`
+		Entries []struct {
+			Name      string `json:"name"`
+			Path      string `json:"path"`
+			IsGitRepo bool   `json:"is_git_repo"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &browseResp); err != nil {
+		t.Fatalf("decode browseResp: %v", err)
+	}
+	foundRepo := false
+	for _, e := range browseResp.Entries {
+		if e.Name == filepath.Base(repoDir) && e.IsGitRepo {
+			foundRepo = true
+		}
+	}
+	if !foundRepo {
+		t.Fatalf("expected test git repo in browse entries, got %+v", browseResp.Entries)
+	}
+
+	addBody, _ := json.Marshal(map[string]any{"root_path": repoDir})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/projects", bytes.NewReader(addBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/v1/projects expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
 }

@@ -1,5 +1,6 @@
 import type {
   BootstrapResponse,
+  BrowseResponse,
   HealthResponse,
   MemoryEntry,
   PendingMerge,
@@ -27,7 +28,19 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   bootstrap: () => req<BootstrapResponse>('/api/v1/bootstrap'),
   health: () => req<HealthResponse>('/api/v1/health'),
+  browseFS: (path = '', showHidden = false) => {
+    const params = new URLSearchParams()
+    if (path) params.set('path', path)
+    if (showHidden) params.set('show_hidden', 'true')
+    const qs = params.toString()
+    return req<BrowseResponse>(`/api/v1/fs/browse${qs ? '?' + qs : ''}`)
+  },
   listProjects: () => req<{ projects: Project[] }>('/api/v1/projects').then((r) => r.projects || []),
+  addProject: (rootPath: string, orchestrator = '') =>
+    req<{ project: Project; workspace: Workspace }>('/api/v1/projects', {
+      method: 'POST',
+      body: JSON.stringify({ root_path: rootPath, orchestrator }),
+    }),
   listSessions: (projectId: string) =>
     req<{ sessions: Session[] }>(`/api/v1/sessions?project_id=${encodeURIComponent(projectId)}`).then(
       (r) => r.sessions || [],

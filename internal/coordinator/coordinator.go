@@ -116,6 +116,14 @@ func (c *Coordinator) getAdapter(id string) (adapter.AgentAdapter, error) {
 	return a, nil
 }
 
+// EnsureProject discovers and registers a git repository and its main workspace.
+func (c *Coordinator) EnsureProject(ctx context.Context, projectDir, orchAgent string) (*store.Project, *store.Workspace, error) {
+	if orchAgent == "" {
+		orchAgent = c.cfg.Daemon.DefaultOrchestrator
+	}
+	return c.git.EnsureProject(ctx, projectDir, orchAgent)
+}
+
 // CreateSession registers the git repo if needed and creates a new orchestrator session.
 func (c *Coordinator) CreateSession(ctx context.Context, projectDir, title, orchAgent, orchModel string) (*store.Project, *store.Session, error) {
 	if orchAgent == "" {

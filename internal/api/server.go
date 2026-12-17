@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -68,7 +70,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
 
 	// Projects & sessions.
+	s.mux.HandleFunc("GET /api/v1/fs/browse", s.handleBrowseFS)
 	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	s.mux.HandleFunc("POST /api/v1/projects", s.handleAddProject)
 	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
 	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
@@ -200,6 +204,123 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"projects": projs})
+}
+
+func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		RootPath     string `json:"root_path"`
+		Orchestrator string `json:"orchestrator"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	dir := strings.TrimSpace(body.RootPath)
+	if dir == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("root_path is required"))
+		return
+	}
+	proj, ws, err := s.coord.EnsureProject(r.Context(), dir, body.Orchestrator)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "workspace": ws})
+}
+
+func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
+	home, _ := os.UserHomeDir()
+	rawPath := strings.TrimSpace(r.URL.Query().Get("path"))
+	showHidden := r.URL.Query().Get("show_hidden") == "true"
+
+	if rawPath == "" {
+		if s.defaultProjectDir != "" {
+			rawPath = filepath.Dir(s.defaultProjectDir)
+		} else {
+			rawPath = home
+		}
+	}
+	if strings.HasPrefix(rawPath, "~") && home != "" {
+		if rawPath == "~" {
+			rawPath = home
+		} else if strings.HasPrefix(rawPath, "~/") {
+			rawPath = filepath.Join(home, rawPath[2:])
+		}
+	}
+
+	absPath, err := filepath.Abs(rawPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	info, err := os.Stat(absPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if !info.IsDir() {
+		absPath = filepath.Dir(absPath)
+	}
+
+	dirEntries, err := os.ReadDir(absPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+
+	type browseEntry struct {
+		Name      string `json:"name"`
+		Path      string `json:"path"`
+		IsGitRepo bool   `json:"is_git_repo"`
+	}
+
+	entries := make([]browseEntry, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		name := de.Name()
+		if !showHidden && strings.HasPrefix(name, ".") {
+			continue
+		}
+		if !de.IsDir() {
+			// Follow symlinks that point to directories.
+			if de.Type()&os.ModeSymlink == 0 {
+				continue
+			}
+			fi, err := os.Stat(filepath.Join(absPath, name))
+			if err != nil || !fi.IsDir() {
+				continue
+			}
+		}
+		full := filepath.Join(absPath, name)
+		entries = append(entries, browseEntry{
+			Name:      name,
+			Path:      full,
+			IsGitRepo: hasGitDir(full),
+		})
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsGitRepo != entries[j].IsGitRepo {
+			return entries[i].IsGitRepo
+		}
+		return strings.ToLower(entries[i].Name) < strings.ToLower(entries[j].Name)
+	})
+
+	parent := filepath.Dir(absPath)
+	if parent == absPath {
+		parent = ""
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"path":        absPath,
+		"parent":      parent,
+		"home":        home,
+		"is_git_repo": hasGitDir(absPath),
+		"entries":     entries,
+	})
+}
+
+func hasGitDir(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, ".git"))
+	return err == nil
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {

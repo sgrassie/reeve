@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api, subscribeEvents } from './api'
 import ConsoleView from './components/ConsoleView.vue'
 import MemoryView from './components/MemoryView.vue'
+import ProjectBrowserModal from './components/ProjectBrowserModal.vue'
 import QuotaPillBar from './components/QuotaPillBar.vue'
 import QuotasView from './components/QuotasView.vue'
 import WorktreesView from './components/WorktreesView.vue'
@@ -22,6 +23,7 @@ import type {
 type Tab = 'console' | 'worktrees' | 'memory' | 'quotas'
 
 const activeTab = ref<Tab>('console')
+const showProjectBrowser = ref(false)
 const defaultProjectDir = ref('')
 const defaultOrchestrator = ref('claude')
 const projects = ref<Project[]>([])
@@ -104,6 +106,35 @@ async function selectSession(sess: Session) {
   activeSession.value = detail.session
   runs.value = detail.runs || []
   attachSSE(sess.id)
+}
+
+async function selectProject(project: Project) {
+  activeProject.value = project
+  activeSession.value = null
+  runs.value = []
+  liveEvents.value = []
+  await refreshProjectData()
+  if (sessions.value.length > 0) {
+    await selectSession(sessions.value[0])
+  } else {
+    await createSession({
+      projectDir: project.root_path,
+      orchestrator: project.default_orchestrator || defaultOrchestrator.value,
+    })
+  }
+}
+
+async function onProjectAdded(project: Project) {
+  showProjectBrowser.value = false
+  projects.value = await api.listProjects()
+  await selectProject(project)
+  notify(`Opened project "${project.name}"`)
+}
+
+function onProjectSelect(ev: Event) {
+  const id = (ev.target as HTMLSelectElement).value
+  const p = projects.value.find((x) => x.id === id)
+  if (p) void selectProject(p)
 }
 
 async function createSession(opts: { projectDir: string; orchestrator: string; title?: string }) {
@@ -191,6 +222,21 @@ onBeforeUnmount(() => {
 
     <div class="layout">
       <aside class="sidebar">
+        <div class="sidebar-section">
+          <div class="section-row">
+            <span class="section-label">Project</span>
+            <button type="button" class="mini-btn" @click="showProjectBrowser = true">+ Add</button>
+          </div>
+          <select
+            :value="activeProject?.id || ''"
+            @change="onProjectSelect"
+          >
+            <option v-for="p in projects" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option>
+          </select>
+        </div>
+
         <nav class="nav">
           <button :class="{ active: activeTab === 'console' }" @click="activeTab = 'console'">
             Console
@@ -288,6 +334,15 @@ onBeforeUnmount(() => {
         />
       </main>
     </div>
+
+    <ProjectBrowserModal
+      v-if="showProjectBrowser"
+      :default-orchestrator="activeSession?.orchestrator_agent || defaultOrchestrator"
+      :existing-paths="projects.map((p) => p.root_path)"
+      @close="showProjectBrowser = false"
+      @added="onProjectAdded"
+      @notify="notify"
+    />
   </div>
 </template>
 
@@ -366,6 +421,15 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.mini-btn {
+  padding: 2px 7px;
+  font-size: 11px;
 }
 .section-label {
   font-size: 11px;
