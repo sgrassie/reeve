@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { api } from '../api'
+import { api, formatTokens } from '../api'
 import type { AgentHealth, Run, Session, SSEEnvelope } from '../types'
 
 const props = defineProps<{
@@ -17,21 +17,191 @@ const emit = defineEmits<{
 
 const promptText = ref('')
 const sending = ref(false)
+const clearedBeforeIdx = ref(0)
 
 const orchestratorRuns = computed(() => props.runs.filter((r) => r.role === 'orchestrator'))
 const workerRuns = computed(() => props.runs.filter((r) => r.role !== 'orchestrator').slice().reverse())
 
-const liveStreamLines = computed(() =>
-  props.liveEvents.slice(-30).map((ev) => {
-    const p = ev.payload || {}
-    if (ev.type === 'run.text') return { kind: 'text', text: String(p.text || '') }
-    if (ev.type === 'run.tool_call') return { kind: 'tool', text: `[tool] ${p.tool_name}(${p.tool_args || ''})` }
-    if (ev.type === 'run.handoff')
-      return { kind: 'handoff', text: `Handed off ${p.workspace} -> ${p.to_agent} (${p.checkpoint_id || ''})` }
-    if (ev.type === 'run.error') return { kind: 'error', text: String(p.error || 'run error') }
-    return { kind: 'status', text: `${ev.type}: ${JSON.stringify(p)}` }
-  }),
+interface ActivityRow {
+  time: string
+  tag: string
+  badgeClass: string
+  summary: string
+  detail?: string
+}
+
+function formatTime(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function summarizeArgs(raw: unknown): string {
+  if (!raw) return ''
+  let obj: Record<string, unknown> | null = null
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return raw.slice(0, 100)
+    }
+  } else if (typeof raw === 'object') {
+    obj = raw as Record<string, unknown>
+  }
+  if (!obj) return ''
+  return Object.entries(obj)
+    .slice(0, 4)
+    .map(([k, v]) => {
+      const s = typeof v === 'string' ? v : JSON.stringify(v)
+      return `${k}=${s.length > 36 ? s.slice(0, 35) + '…' : s}`
+    })
+    .join(' · ')
+}
+
+function formatQuotaEvent(p: Record<string, unknown>): ActivityRow['summary'] {
+  const results = Array.isArray(p.results) ? (p.results as Array<Record<string, unknown>>) : []
+  if (results.length === 0) {
+    if (p.pool_id) return `Updated pool ${p.pool_id}`
+    return 'Quota pools refreshed'
+  }
+  const parts: string[] = []
+  for (const r of results) {
+    if (!r.updated) continue
+    const pool = String(r.pool_id || r.provider || '')
+    const meta = (r.meta && typeof r.meta === 'object' ? r.meta : {}) as Record<string, unknown>
+    if (typeof meta.cli_tokens_5h === 'number') {
+      parts.push(`${pool} (${formatTokens(meta.cli_tokens_5h)} / 5h)`)
+    } else if (typeof meta.secondary_used_pct === 'number') {
+      parts.push(`${pool} (${meta.secondary_used_pct}% / 7d)`)
+    } else if (typeof meta.total_slots === 'number') {
+      parts.push(`${pool} (${meta.active_slots ?? 0}/${meta.total_slots} slots)`)
+    } else {
+      parts.push(pool)
+    }
+  }
+  return parts.length > 0 ? parts.join(' · ') : 'No pool changes'
+}
+
+function formatEvent(ev: SSEEnvelope): ActivityRow | null {
+  const p = ev.payload || {}
+  const time = formatTime(ev.timestamp)
+
+  switch (ev.type) {
+    case 'quota.updated':
+      return {
+        time,
+        tag: 'quota',
+        badgeClass: 'green',
+        summary: formatQuotaEvent(p),
+      }
+    case 'run.status': {
+      const agent = p.agent ? String(p.agent) : 'agent'
+      const role = p.role ? ` (${p.role})` : ''
+      const ws = p.workspace ? ` in ${p.workspace}` : ''
+      const status = String(p.status || 'updated')
+      return {
+        time,
+        tag: status,
+        badgeClass: status === 'completed' ? 'green' : status === 'running' ? 'amber' : '',
+        summary: `${agent}${role} ${status}${ws}`,
+      }
+    }
+    case 'run.text': {
+      const txt = String(p.text || '').trim()
+      if (!txt) return null
+      return {
+        time,
+        tag: 'reply',
+        badgeClass: 'primary',
+        summary: txt.length > 140 ? txt.slice(0, 139) + '…' : txt,
+      }
+    }
+    case 'run.thought': {
+      const txt = String(p.text || '').trim()
+      if (!txt) return null
+      return {
+        time,
+        tag: 'thought',
+        badgeClass: '',
+        summary: txt.length > 120 ? txt.slice(0, 119) + '…' : txt,
+      }
+    }
+    case 'run.tool_call':
+      return {
+        time,
+        tag: 'tool',
+        badgeClass: 'amber',
+        summary: String(p.tool_name || 'tool'),
+        detail: summarizeArgs(p.tool_args),
+      }
+    case 'run.handoff':
+      return {
+        time,
+        tag: 'handoff',
+        badgeClass: 'green',
+        summary: `${p.workspace} → ${p.to_agent}`,
+        detail: p.checkpoint_id ? `checkpoint ${p.checkpoint_id}` : undefined,
+      }
+    case 'run.error':
+      return {
+        time,
+        tag: 'error',
+        badgeClass: 'red',
+        summary: String(p.error || 'Run failed'),
+      }
+    case 'merge.pending':
+      return {
+        time,
+        tag: 'merge',
+        badgeClass: 'amber',
+        summary: `Approval requested (${p.strategy || 'squash'})`,
+        detail: p.id ? String(p.id) : undefined,
+      }
+    case 'workspace.merged':
+      return {
+        time,
+        tag: 'merged',
+        badgeClass: 'green',
+        summary: `Merged ${p.workspace || 'worktree'}`,
+        detail: p.commit_sha ? String(p.commit_sha).slice(0, 8) : undefined,
+      }
+    case 'merge.rejected':
+      return {
+        time,
+        tag: 'merge',
+        badgeClass: 'red',
+        summary: `Rejected merge ${p.merge_id || ''}`.trim(),
+      }
+    case 'session.orchestrator_switched':
+      return {
+        time,
+        tag: 'orch',
+        badgeClass: 'primary',
+        summary: `Switched orchestrator → ${p.orchestrator_agent || ''}`,
+      }
+    default:
+      return {
+        time,
+        tag: ev.type,
+        badgeClass: '',
+        summary: summarizeArgs(p) || ev.type,
+      }
+  }
+}
+
+const activityFeed = computed<ActivityRow[]>(() =>
+  props.liveEvents
+    .slice(clearedBeforeIdx.value)
+    .slice(-40)
+    .map(formatEvent)
+    .filter((r): r is ActivityRow => r !== null)
+    .reverse(),
 )
+
+function clearFeed() {
+  clearedBeforeIdx.value = props.liveEvents.length
+}
 
 async function submitPrompt() {
   if (!props.session || !promptText.value.trim() || sending.value) return
@@ -125,12 +295,18 @@ function statusBadge(st: string): string {
 
       <section class="card">
         <div class="panel-header">
-          <strong>Live SSE Event Feed</strong>
+          <strong>Live Activity</strong>
+          <button v-if="activityFeed.length > 0" class="clear-btn" @click="clearFeed">Clear</button>
         </div>
-        <div v-if="liveStreamLines.length === 0" class="muted">Waiting for live events…</div>
-        <div v-else class="event-feed mono">
-          <div v-for="(line, idx) in liveStreamLines" :key="idx" class="event-line" :class="line.kind">
-            {{ line.text }}
+        <div v-if="activityFeed.length === 0" class="muted">Waiting for live events…</div>
+        <div v-else class="event-feed">
+          <div v-for="(row, idx) in activityFeed" :key="idx" class="event-row">
+            <div class="event-row-head">
+              <span class="badge" :class="row.badgeClass">{{ row.tag }}</span>
+              <span class="muted mono event-time">{{ row.time }}</span>
+            </div>
+            <div class="event-summary">{{ row.summary }}</div>
+            <div v-if="row.detail" class="muted mono event-detail">{{ row.detail }}</div>
           </div>
         </div>
       </section>
@@ -240,16 +416,41 @@ function statusBadge(st: string): string {
   color: var(--text-muted);
   white-space: pre-wrap;
 }
-.event-feed {
-  max-height: 260px;
-  overflow-y: auto;
+.clear-btn {
+  padding: 3px 8px;
   font-size: 12px;
+}
+.event-feed {
+  max-height: 300px;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 8px;
 }
-.event-line.tool { color: var(--amber); }
-.event-line.handoff { color: var(--green); }
-.event-line.error { color: var(--red); }
-.event-line.status { color: var(--text-muted); }
+.event-row {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.event-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.event-time {
+  font-size: 11px;
+}
+.event-summary {
+  font-size: 12.5px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.event-detail {
+  font-size: 11px;
+  word-break: break-word;
+}
 </style>
