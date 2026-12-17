@@ -188,7 +188,15 @@ CREATE TABLE pending_merges (
     created_at   DATETIME NOT NULL,
     resolved_at  DATETIME
 );
+
+CREATE TABLE run_processes (
+    run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    pid        INTEGER NOT NULL,
+    started_at TEXT NOT NULL             -- OS-reported process start time, used to detect pid reuse
+);
 ```
+
+`run_processes` holds the agent subprocess identity of each live run so a restarted daemon can find and verify leftovers.
 
 ## 3. Scoped MCP Control Plane
 
@@ -207,20 +215,37 @@ Served over Streamable HTTP via `github.com/modelcontextprotocol/go-sdk` at `htt
   - `fleet_list_agents()`: Configured CLI agents, health, active runs, quota pool status/resets, and available delegatable models.
   - `fleet_delegate(agent, prompt, workspace_mode, workspace_name?, model?, safety_tier?, async?)`: Runs a worker in a new worktree, an existing worktree (taking its write lock), or read-only mode.
   - `fleet_handoff(workspace_name, to_agent, instruction, model?, create_checkpoint=true)`: Creates a git checkpoint, builds a Handoff Packet (diff summary, recent checkpoints, workspace memory, instruction), and starts `to_agent` in that same worktree.
-  - `fleet_task_status(run_id)` / `fleet_wait(run_ids[], timeout_sec?)` / `fleet_message_worker(run_id, message)` / `fleet_cancel(run_id)`.
+  - `fleet_task_status(run_id)` / `fleet_message_worker(run_id, message)` / `fleet_cancel(run_id)`.
+  - `fleet_wait(run_ids[], timeout_sec?)`: Blocks until every listed delegated run of the calling session has completed, failed or been cancelled, or the timeout passes. `timeout_sec` defaults to 300 and is clamped to 1800. Returns `{timed_out, runs: [{run_id, status, output, error}]}`; duplicate IDs are collapsed.
 - **Workspaces (`workspace_*`)**:
   - `workspace_list()`, `workspace_diff(workspace_name, against="base"|"last_checkpoint")`, `workspace_checkpoint(workspace_name, summary)`, `workspace_rollback(workspace_name, checkpoint_id)`.
   - `workspace_merge(workspace_name, strategy="squash"|"ff"|"merge")`: Merges immediately when `require_merge_approval = false`, or queues a `pending_merges` entry for user confirmation in the TUI/Web UI when `true`.
 - **Memory (`memory_*`)**:
   - `memory_search(query, kind?, status?, limit=10)`, `memory_get(topic_key)`, `memory_list(kind?, status?)`.
   - `memory_put(topic_key, kind, content, tags?, workspace_name?)`: Workers write `draft`; the orchestrator writes `canonical`.
-  - `memory_promote(id, status="canonical"|"archived")`: Orchestrator/user only.
+  - `memory_promote(id, status="canonical"|"archived")`: Orchestrator/user only. Over MCP it is limited to entries in the caller's own project; the user's HTTP route is not.
   - Passive bootstrap: Reeve prepends a compact, token-budgeted Project Brief (canonical decisions + active handoff packet) to every worker prompt.
 - **Models (`model_*`)**:
   - `model_list`: Lists configured endpoint aliases. These are separate from CLI model choices.
   - `model_complete(model, prompt, system?, context_files?, max_tokens?, json_mode?)`: Direct completion against `llama.cpp` or any configured OpenAI-compatible server with token logging.
 
 Delegated CLI runs and model calls are persisted as child runs of the requesting run, with status and output available to the chat and inspector. The daemon derives authority from the scoped token and records run identity server-side. Workers cannot delegate through `fleet_*` or promote memory. Writable workers use separate worktrees with a single writer lock.
+
+### Run lifecycle
+
+The daemon owns every run, not the request that started it. An orchestrator turn (`SendPrompt`) and an asynchronous delegation derive their context from the coordinator's base context, so a closed HTTP, SSE or MCP client does not cancel them. Only `CancelRun` (including `fleet_cancel`) or daemon shutdown stops a live run. `CancelRun` waits for the agent subprocess to exit before the workspace lock is released, so a second writer never starts beside a surviving process.
+
+**Shutdown.** On `SIGINT`/`SIGTERM` the daemon calls `Coordinator.Shutdown`, which cancels every live run and waits for them, bounded by 10 s. Each run is finished as cancelled, a writable worktree gets a checkpoint, and its write lock is released. Runs requested after shutdown has begun are recorded and finish as cancelled without invoking their agent. The HTTP server is stopped afterwards.
+
+**Recovery.** If the daemon dies without shutting down (crash, `SIGKILL`, power loss), the next start runs `Coordinator.RecoverInterrupted` once, after binding the listen address and before serving. Recovery never runs from `store.Open`. It does the following, logging failures and continuing:
+
+1. Terminates leftover agent process groups listed in `run_processes`, only where the OS-reported start time still matches the recorded one, so a recycled pid is never signalled.
+2. For each locked workspace other than `main` whose path still exists, writes a checkpoint with the summary `recovered after daemon restart`, then releases the lock.
+3. Marks every `running` or `queued` run as `failed` with the error text `interrupted by daemon restart`.
+4. Returns `running` sessions to `idle`, keeping their native external session IDs so they can be resumed.
+5. Deletes the `run_processes` rows.
+
+The standalone daemon recovers after it binds `daemon.listen`. The TUI's embedded daemon recovers only if it bound that configured address; when it falls back to an ephemeral port, another daemon may own the state, so it does not recover.
 
 ## 4. Adapters & Quota Engine
 
@@ -232,6 +257,8 @@ Each CLI adapter implements `AgentAdapter` (`ID`, `Health`, `StartRun`, `ProbeQu
 | `opencode` | `opencode run --format json` | `--session <id>` | Temp config / `OPENCODE_CONFIG` | Auto-approve edits in worktree |
 | `agy` | `agy -p --output-format stream-json` | `--conversation <id>` | `.agents/mcp_config.json` (excluded in `.git/info/exclude`) | `--mode accept-edits --sandbox` |
 | `codex` | `codex exec --json` | `codex exec resume <id>` | `-c mcp_servers...` / temp config | `--sandbox workspace-write` |
+
+The Claude adapter pre-approves the scoped MCP tools for the run's role through `--allowedTools`. `workspace_merge` is deliberately excluded for the orchestrator, so merging into the base branch needs a human decision; the other `workspace_*` and `fleet_*` tools are pre-approved. A test in `internal/mcpserver` keeps the list in step with the registered tools.
 
 Quota truth hierarchy per pool: `cli_live` > `rate_limit_snapped` > `manual` (`reeve quota calibrate`) > `estimated` (SQLite rolling 5h/7d ledger), plus `local_probe` (`/props`, `/slots`) for `llama-server`.
 
