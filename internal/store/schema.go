@@ -1,0 +1,176 @@
+package store
+
+const schemaV1 = `
+CREATE TABLE IF NOT EXISTS projects (
+    id                   TEXT PRIMARY KEY,
+    name                 TEXT NOT NULL,
+    root_path            TEXT NOT NULL UNIQUE,
+    default_branch       TEXT NOT NULL,
+    default_orchestrator TEXT NOT NULL,
+    created_at           TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    path        TEXT NOT NULL UNIQUE,
+    branch      TEXT NOT NULL,
+    base_commit TEXT NOT NULL,
+    is_main     INTEGER NOT NULL DEFAULT 0,
+    lock_run_id TEXT,
+    status      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    UNIQUE(project_id, name)
+);
+
+CREATE TABLE IF NOT EXISTS checkpoints (
+    id           TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    run_id       TEXT,
+    git_ref      TEXT NOT NULL,
+    commit_sha   TEXT NOT NULL,
+    diff_stat    TEXT NOT NULL,
+    summary      TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id                  TEXT PRIMARY KEY,
+    project_id          TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    title               TEXT NOT NULL,
+    orchestrator_agent  TEXT NOT NULL,
+    orchestrator_model  TEXT NOT NULL DEFAULT '',
+    orchestrator_ext_id TEXT NOT NULL DEFAULT '',
+    status              TEXT NOT NULL,
+    created_at          TEXT NOT NULL,
+    updated_at          TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS runs (
+    id            TEXT PRIMARY KEY,
+    session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    workspace_id  TEXT NOT NULL REFERENCES workspaces(id),
+    parent_run_id TEXT,
+    agent_id      TEXT NOT NULL,
+    model         TEXT NOT NULL DEFAULT '',
+    role          TEXT NOT NULL,
+    safety_tier   TEXT NOT NULL,
+    external_id   TEXT NOT NULL DEFAULT '',
+    status        TEXT NOT NULL,
+    prompt        TEXT NOT NULL,
+    final_output  TEXT NOT NULL DEFAULT '',
+    error_text    TEXT NOT NULL DEFAULT '',
+    started_at    TEXT NOT NULL,
+    ended_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, started_at);
+CREATE INDEX IF NOT EXISTS idx_runs_workspace ON runs(workspace_id, started_at);
+
+CREATE TABLE IF NOT EXISTS run_events (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id       TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    seq          INTEGER NOT NULL,
+    kind         TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    created_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_events_run_seq ON run_events(run_id, seq);
+
+CREATE TABLE IF NOT EXISTS memory_entries (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    workspace_id TEXT,
+    topic_key    TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    content      TEXT NOT NULL,
+    tags_json    TEXT NOT NULL DEFAULT '[]',
+    author_agent TEXT NOT NULL,
+    run_id       TEXT,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_memory_project_status ON memory_entries(project_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_memory_project_topic ON memory_entries(project_id, topic_key);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS memory_fts USING fts5(
+    topic_key,
+    content,
+    tags_json,
+    content='memory_entries',
+    content_rowid='rowid'
+);
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_ai AFTER INSERT ON memory_entries BEGIN
+    INSERT INTO memory_fts(rowid, topic_key, content, tags_json)
+    VALUES (new.rowid, new.topic_key, new.content, new.tags_json);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_ad AFTER DELETE ON memory_entries BEGIN
+    INSERT INTO memory_fts(memory_fts, rowid, topic_key, content, tags_json)
+    VALUES ('delete', old.rowid, old.topic_key, old.content, old.tags_json);
+END;
+
+CREATE TRIGGER IF NOT EXISTS memory_entries_au AFTER UPDATE ON memory_entries BEGIN
+    INSERT INTO memory_fts(memory_fts, rowid, topic_key, content, tags_json)
+    VALUES ('delete', old.rowid, old.topic_key, old.content, old.tags_json);
+    INSERT INTO memory_fts(rowid, topic_key, content, tags_json)
+    VALUES (new.rowid, new.topic_key, new.content, new.tags_json);
+END;
+
+CREATE TABLE IF NOT EXISTS quota_pools (
+    id            TEXT PRIMARY KEY,
+    display_name  TEXT NOT NULL,
+    provider      TEXT NOT NULL,
+    plan_type     TEXT NOT NULL,
+    soft_limit_5h INTEGER NOT NULL DEFAULT 0,
+    soft_limit_7d INTEGER NOT NULL DEFAULT 0,
+    config_json   TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS usage_events (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool_id            TEXT NOT NULL REFERENCES quota_pools(id),
+    agent_id           TEXT NOT NULL,
+    model              TEXT NOT NULL DEFAULT '',
+    project_id         TEXT,
+    run_id             TEXT,
+    input_tokens       INTEGER NOT NULL DEFAULT 0,
+    output_tokens      INTEGER NOT NULL DEFAULT 0,
+    thinking_tokens    INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens  INTEGER NOT NULL DEFAULT 0,
+    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+    duration_ms        INTEGER NOT NULL DEFAULT 0,
+    created_at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_pool_time ON usage_events(pool_id, created_at);
+
+CREATE TABLE IF NOT EXISTS quota_snapshots (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    pool_id         TEXT NOT NULL REFERENCES quota_pools(id),
+    window_kind     TEXT NOT NULL,
+    utilization_pct REAL,
+    resets_at       TEXT,
+    source          TEXT NOT NULL,
+    raw_meta_json   TEXT NOT NULL DEFAULT '{}',
+    observed_at     TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_quota_snapshots_pool ON quota_snapshots(pool_id, window_kind, observed_at);
+
+CREATE TABLE IF NOT EXISTS pending_merges (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+    run_id       TEXT,
+    strategy     TEXT NOT NULL,
+    status       TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    resolved_at  TEXT
+);
+`

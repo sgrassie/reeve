@@ -1,0 +1,352 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/BurntSushi/toml"
+)
+
+const (
+	PlanSub5h7d   = "sub_5h_7d"
+	PlanSubShared = "sub_shared"
+	PlanLocal     = "local"
+	PlanAPI       = "api"
+
+	SafetyReadOnly     = "read_only"
+	SafetyWorktreeAuto = "worktree_auto"
+	SafetyFull         = "full"
+
+	ModelKindOpenAI      = "openai"
+	ModelKindLlamaServer = "llama_server"
+)
+
+type Config struct {
+	Daemon DaemonConfig           `toml:"daemon"`
+	Pools  map[string]PoolConfig  `toml:"pools"`
+	Agents map[string]AgentConfig `toml:"agents"`
+	Models map[string]ModelConfig `toml:"models"`
+}
+
+type DaemonConfig struct {
+	Listen               string `toml:"listen"`
+	DBPath               string `toml:"db_path"`
+	WorktreeRoot         string `toml:"worktree_root"`
+	DefaultOrchestrator  string `toml:"default_orchestrator"`
+	RequireMergeApproval *bool  `toml:"require_merge_approval"`
+}
+
+func (d DaemonConfig) MergeApprovalRequired() bool {
+	if d.RequireMergeApproval == nil {
+		return true
+	}
+	return *d.RequireMergeApproval
+}
+
+type PoolConfig struct {
+	DisplayName string `toml:"display_name"`
+	Provider    string `toml:"provider"`
+	PlanType    string `toml:"plan_type"`
+	SoftLimit5h int64  `toml:"soft_limit_5h"`
+	SoftLimit7d int64  `toml:"soft_limit_7d"`
+}
+
+type AgentConfig struct {
+	Binary        string            `toml:"binary"`
+	Pool          string            `toml:"pool"`
+	DefaultModel  string            `toml:"default_model"`
+	DefaultSafety string            `toml:"default_safety"`
+	ExtraArgs     []string          `toml:"extra_args"`
+	Env           map[string]string `toml:"env"`
+}
+
+type ModelConfig struct {
+	BaseURL    string `toml:"base_url"`
+	APIKeyEnv  string `toml:"api_key_env"`
+	Model      string `toml:"model"`
+	Pool       string `toml:"pool"`
+	Kind       string `toml:"kind"`
+	TimeoutSec int    `toml:"timeout_sec"`
+}
+
+func boolPtr(v bool) *bool { return &v }
+
+// Default returns a ready-to-use configuration with sensible defaults for all
+// supported CLI agents and a local llama.cpp pool.
+func Default() *Config {
+	return &Config{
+		Daemon: DaemonConfig{
+			Listen:               "127.0.0.1:7420",
+			DBPath:               "~/.local/share/mousagetes/mousagetes.db",
+			WorktreeRoot:         "~/.local/share/mousagetes/worktrees",
+			DefaultOrchestrator:  "claude",
+			RequireMergeApproval: boolPtr(true),
+		},
+		Pools: map[string]PoolConfig{
+			"claude-sub": {
+				DisplayName: "Claude Subscription",
+				Provider:    "anthropic",
+				PlanType:    PlanSub5h7d,
+			},
+			"codex-sub": {
+				DisplayName: "ChatGPT / Codex",
+				Provider:    "openai",
+				PlanType:    PlanSub5h7d,
+			},
+			"agy-sub": {
+				DisplayName: "Antigravity (AI Pro)",
+				Provider:    "google",
+				PlanType:    PlanSub5h7d,
+			},
+			"local-llama": {
+				DisplayName: "Local llama.cpp",
+				Provider:    "llama.cpp",
+				PlanType:    PlanLocal,
+			},
+		},
+		Agents: map[string]AgentConfig{
+			"claude": {
+				Binary:        "claude",
+				Pool:          "claude-sub",
+				DefaultSafety: SafetyWorktreeAuto,
+			},
+			"opencode": {
+				Binary:        "opencode",
+				Pool:          "claude-sub",
+				DefaultSafety: SafetyWorktreeAuto,
+			},
+			"codex": {
+				Binary:        "codex",
+				Pool:          "codex-sub",
+				DefaultSafety: SafetyWorktreeAuto,
+			},
+			"agy": {
+				Binary:        "agy",
+				Pool:          "agy-sub",
+				DefaultSafety: SafetyWorktreeAuto,
+			},
+		},
+		Models: map[string]ModelConfig{
+			"local-llama": {
+				BaseURL:    "http://127.0.0.1:8080/v1",
+				Model:      "local",
+				Pool:       "local-llama",
+				Kind:       ModelKindLlamaServer,
+				TimeoutSec: 120,
+			},
+		},
+	}
+}
+
+// GlobalConfigPath returns ~/.config/mousagetes/config.toml.
+func GlobalConfigPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "config.toml"
+	}
+	return filepath.Join(home, ".config", "mousagetes", "config.toml")
+}
+
+// Load reads defaults, overlays the global config if present, and overlays
+// <projectRoot>/.mousagetes/config.toml if projectRoot is non-empty and the file exists.
+func Load(projectRoot string) (*Config, error) {
+	return LoadFiles(GlobalConfigPath(), projectConfigPath(projectRoot))
+}
+
+func projectConfigPath(projectRoot string) string {
+	if projectRoot == "" {
+		return ""
+	}
+	return filepath.Join(projectRoot, ".mousagetes", "config.toml")
+}
+
+// LoadFiles layers the given TOML file paths on top of Default(). Missing files are skipped.
+func LoadFiles(paths ...string) (*Config, error) {
+	cfg := Default()
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		if err := overlayFile(cfg, p); err != nil {
+			return nil, err
+		}
+	}
+	cfg.Daemon.DBPath = expandHome(cfg.Daemon.DBPath)
+	cfg.Daemon.WorktreeRoot = expandHome(cfg.Daemon.WorktreeRoot)
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func overlayFile(dst *Config, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	var layer Config
+	if _, err := toml.Decode(string(data), &layer); err != nil {
+		return fmt.Errorf("decode config %s: %w", path, err)
+	}
+	mergeConfig(dst, &layer)
+	return nil
+}
+
+func mergeConfig(dst, src *Config) {
+	if src.Daemon.Listen != "" {
+		dst.Daemon.Listen = src.Daemon.Listen
+	}
+	if src.Daemon.DBPath != "" {
+		dst.Daemon.DBPath = src.Daemon.DBPath
+	}
+	if src.Daemon.WorktreeRoot != "" {
+		dst.Daemon.WorktreeRoot = src.Daemon.WorktreeRoot
+	}
+	if src.Daemon.DefaultOrchestrator != "" {
+		dst.Daemon.DefaultOrchestrator = src.Daemon.DefaultOrchestrator
+	}
+	if src.Daemon.RequireMergeApproval != nil {
+		dst.Daemon.RequireMergeApproval = boolPtr(*src.Daemon.RequireMergeApproval)
+	}
+	for k, v := range src.Pools {
+		existing := dst.Pools[k]
+		if v.DisplayName != "" {
+			existing.DisplayName = v.DisplayName
+		}
+		if v.Provider != "" {
+			existing.Provider = v.Provider
+		}
+		if v.PlanType != "" {
+			existing.PlanType = v.PlanType
+		}
+		if v.SoftLimit5h > 0 {
+			existing.SoftLimit5h = v.SoftLimit5h
+		}
+		if v.SoftLimit7d > 0 {
+			existing.SoftLimit7d = v.SoftLimit7d
+		}
+		dst.Pools[k] = existing
+	}
+	for k, v := range src.Agents {
+		existing := dst.Agents[k]
+		if v.Binary != "" {
+			existing.Binary = v.Binary
+		}
+		if v.Pool != "" {
+			existing.Pool = v.Pool
+		}
+		if v.DefaultModel != "" {
+			existing.DefaultModel = v.DefaultModel
+		}
+		if v.DefaultSafety != "" {
+			existing.DefaultSafety = v.DefaultSafety
+		}
+		if len(v.ExtraArgs) > 0 {
+			existing.ExtraArgs = append([]string(nil), v.ExtraArgs...)
+		}
+		if len(v.Env) > 0 {
+			if existing.Env == nil {
+				existing.Env = make(map[string]string, len(v.Env))
+			}
+			for ek, ev := range v.Env {
+				existing.Env[ek] = ev
+			}
+		}
+		dst.Agents[k] = existing
+	}
+	for k, v := range src.Models {
+		existing := dst.Models[k]
+		if v.BaseURL != "" {
+			existing.BaseURL = v.BaseURL
+		}
+		if v.APIKeyEnv != "" {
+			existing.APIKeyEnv = v.APIKeyEnv
+		}
+		if v.Model != "" {
+			existing.Model = v.Model
+		}
+		if v.Pool != "" {
+			existing.Pool = v.Pool
+		}
+		if v.Kind != "" {
+			existing.Kind = v.Kind
+		}
+		if v.TimeoutSec > 0 {
+			existing.TimeoutSec = v.TimeoutSec
+		}
+		dst.Models[k] = existing
+	}
+}
+
+func (c *Config) Validate() error {
+	if c.Daemon.Listen == "" {
+		return fmt.Errorf("daemon.listen must not be empty")
+	}
+	if c.Daemon.DBPath == "" {
+		return fmt.Errorf("daemon.db_path must not be empty")
+	}
+	for id, p := range c.Pools {
+		switch p.PlanType {
+		case PlanSub5h7d, PlanSubShared, PlanLocal, PlanAPI:
+		default:
+			return fmt.Errorf("pool %q has invalid plan_type %q", id, p.PlanType)
+		}
+	}
+	for id, a := range c.Agents {
+		if a.Pool != "" {
+			if _, ok := c.Pools[a.Pool]; !ok {
+				return fmt.Errorf("agent %q references unknown pool %q", id, a.Pool)
+			}
+		}
+		if a.DefaultSafety != "" {
+			switch a.DefaultSafety {
+			case SafetyReadOnly, SafetyWorktreeAuto, SafetyFull:
+			default:
+				return fmt.Errorf("agent %q has invalid default_safety %q", id, a.DefaultSafety)
+			}
+		}
+	}
+	for id, m := range c.Models {
+		if m.Pool != "" {
+			if _, ok := c.Pools[m.Pool]; !ok {
+				return fmt.Errorf("model %q references unknown pool %q", id, m.Pool)
+			}
+		}
+		if m.Kind == "" {
+			m.Kind = ModelKindOpenAI
+			c.Models[id] = m
+		}
+		switch m.Kind {
+		case ModelKindOpenAI, ModelKindLlamaServer:
+		default:
+			return fmt.Errorf("model %q has invalid kind %q", id, m.Kind)
+		}
+		if m.TimeoutSec <= 0 {
+			m.TimeoutSec = 120
+			c.Models[id] = m
+		}
+	}
+	return nil
+}
+
+func expandHome(p string) string {
+	if p == "" || !strings.HasPrefix(p, "~") {
+		return p
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return p
+	}
+	if p == "~" {
+		return home
+	}
+	if strings.HasPrefix(p, "~/") {
+		return filepath.Join(home, p[2:])
+	}
+	return p
+}

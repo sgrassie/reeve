@@ -1,0 +1,444 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"sync"
+
+	"github.com/google/uuid"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stuart/mousagetes/internal/models"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+// RunScope identifies the authenticated agent run attached to an MCP URL token.
+type RunScope struct {
+	Token         string
+	ProjectID     string
+	SessionID     string
+	RunID         string
+	WorkspaceID   string
+	WorkspacePath string
+	AgentID       string
+	Role          string // store.RoleOrchestrator or store.RoleWorker
+}
+
+// ControlPlane defines the coordinator actions exposed through MCP tools.
+type ControlPlane interface {
+	ListAgents(ctx context.Context) (any, error)
+	Delegate(ctx context.Context, scope RunScope, req DelegateInput) (any, error)
+	Handoff(ctx context.Context, scope RunScope, req HandoffInput) (any, error)
+	TaskStatus(ctx context.Context, runID string) (any, error)
+	MessageWorker(ctx context.Context, scope RunScope, runID, message string) (any, error)
+	CancelRun(ctx context.Context, runID string) error
+
+	ListWorkspaces(ctx context.Context, projectID string) ([]*store.Workspace, error)
+	DiffWorkspace(ctx context.Context, projectID, workspaceName, against string) (stat, patch string, err error)
+	CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error)
+	RollbackWorkspace(ctx context.Context, projectID, workspaceName, checkpointID string) error
+	MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error)
+}
+
+type DelegateInput struct {
+	Agent         string `json:"agent" jsonschema:"Target worker agent ID (claude, codex, opencode, agy, or mock)"`
+	Prompt        string `json:"prompt" jsonschema:"Task instructions for the worker agent"`
+	WorkspaceMode string `json:"workspace_mode,omitempty" jsonschema:"new_worktree (default), reuse_worktree, or read_only"`
+	WorkspaceName string `json:"workspace_name,omitempty" jsonschema:"Worktree name to create or reuse"`
+	Model         string `json:"model,omitempty" jsonschema:"Optional model override for the worker"`
+	SafetyTier    string `json:"safety_tier,omitempty" jsonschema:"read_only, worktree_auto, or full"`
+	Async         bool   `json:"async,omitempty" jsonschema:"When true, return immediately with run_id instead of waiting for completion"`
+}
+
+type HandoffInput struct {
+	WorkspaceName    string `json:"workspace_name" jsonschema:"Existing worktree name to hand off"`
+	ToAgent          string `json:"to_agent" jsonschema:"Incoming agent ID taking over this worktree"`
+	Instruction      string `json:"instruction" jsonschema:"Instructions for the incoming agent"`
+	Model            string `json:"model,omitempty" jsonschema:"Optional model override"`
+	CreateCheckpoint *bool  `json:"create_checkpoint,omitempty" jsonschema:"Create a git checkpoint before handoff (default true)"`
+	Async            bool   `json:"async,omitempty" jsonschema:"When true, start handoff asynchronously"`
+}
+
+type Server struct {
+	store  *store.Store
+	models *models.Client
+	cp     ControlPlane
+
+	mu       sync.RWMutex
+	scopes   map[string]RunScope
+	servers  map[string]*mcp.Server
+	handlers map[string]http.Handler
+}
+
+func New(st *store.Store, modelClient *models.Client, cp ControlPlane) *Server {
+	return &Server{
+		store:    st,
+		models:   modelClient,
+		cp:       cp,
+		scopes:   make(map[string]RunScope),
+		servers:  make(map[string]*mcp.Server),
+		handlers: make(map[string]http.Handler),
+	}
+}
+
+// RegisterRun mints a scoped MCP token and builds a role-restricted MCP server instance.
+func (s *Server) RegisterRun(scope RunScope) string {
+	if scope.Token == "" {
+		scope.Token = "tok_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	}
+	srv := s.buildScopedServer(scope)
+	handler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
+		return srv
+	}, &mcp.StreamableHTTPOptions{
+		Stateless: true,
+	})
+
+	s.mu.Lock()
+	s.scopes[scope.Token] = scope
+	s.servers[scope.Token] = srv
+	s.handlers[scope.Token] = handler
+	s.mu.Unlock()
+	return scope.Token
+}
+
+func (s *Server) UnregisterRun(token string) {
+	s.mu.Lock()
+	delete(s.scopes, token)
+	delete(s.servers, token)
+	delete(s.handlers, token)
+	s.mu.Unlock()
+}
+
+// ScopedServer returns the in-process *mcp.Server for a token (useful for direct tests).
+func (s *Server) ScopedServer(token string) (*mcp.Server, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	srv, ok := s.servers[token]
+	return srv, ok
+}
+
+// ServeHTTP dispatches /mcp/<token> requests to the matching run's scoped MCP handler.
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.URL.Path, "/mcp/")
+	token = strings.Trim(token, "/")
+	if idx := strings.IndexByte(token, '/'); idx >= 0 {
+		token = token[:idx]
+	}
+
+	s.mu.RLock()
+	h, ok := s.handlers[token]
+	s.mu.RUnlock()
+	if !ok {
+		http.Error(w, "invalid or expired MCP run token", http.StatusUnauthorized)
+		return
+	}
+	h.ServeHTTP(w, r)
+}
+
+func (s *Server) buildScopedServer(scope RunScope) *mcp.Server {
+	srv := mcp.NewServer(&mcp.Implementation{
+		Name:    "mousagetes",
+		Version: "0.1.0",
+	}, nil)
+
+	s.registerMemoryTools(srv, scope)
+	s.registerModelTools(srv, scope)
+	s.registerWorkspaceReadTools(srv, scope)
+
+	if scope.Role == store.RoleOrchestrator {
+		s.registerOrchestratorTools(srv, scope)
+	}
+	return srv
+}
+
+func (s *Server) registerMemoryTools(srv *mcp.Server, scope RunScope) {
+	type searchArgs struct {
+		Query  string `json:"query" jsonschema:"Full-text search query"`
+		Kind   string `json:"kind,omitempty" jsonschema:"Optional filter: decision, fact, pitfall, handoff, todo"`
+		Status string `json:"status,omitempty" jsonschema:"Optional filter: canonical or draft"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"Max entries to return (default 10)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "memory_search",
+		Description: "Search shared project memory using full-text search.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in searchArgs) (*mcp.CallToolResult, any, error) {
+		entries, err := s.store.SearchMemory(ctx, scope.ProjectID, in.Query, in.Kind, in.Status, in.Limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(entries)
+	})
+
+	type getArgs struct {
+		TopicKey string `json:"topic_key" jsonschema:"Topic key such as arch/auth-middleware"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "memory_get",
+		Description: "Retrieve shared memory entries by topic_key.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in getArgs) (*mcp.CallToolResult, any, error) {
+		entries, err := s.store.GetMemoryByKey(ctx, scope.ProjectID, in.TopicKey)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(entries)
+	})
+
+	type listArgs struct {
+		Kind   string `json:"kind,omitempty" jsonschema:"Optional kind filter"`
+		Status string `json:"status,omitempty" jsonschema:"Optional status filter"`
+		Limit  int    `json:"limit,omitempty" jsonschema:"Max entries (default 30)"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "memory_list",
+		Description: "List shared project memory entries.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in listArgs) (*mcp.CallToolResult, any, error) {
+		entries, err := s.store.ListMemory(ctx, scope.ProjectID, "", in.Kind, in.Status, in.Limit)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(entries)
+	})
+
+	type putArgs struct {
+		TopicKey string   `json:"topic_key" jsonschema:"Stable topic key e.g. arch/auth-flow"`
+		Kind     string   `json:"kind" jsonschema:"decision, fact, pitfall, handoff, or todo"`
+		Content  string   `json:"content" jsonschema:"Concise factual note to store in shared project memory"`
+		Tags     []string `json:"tags,omitempty" jsonschema:"Optional tags"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "memory_put",
+		Description: "Write an entry to shared project memory. Worker writes are stored as draft until promoted by the orchestrator or user.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in putArgs) (*mcp.CallToolResult, any, error) {
+		status := store.MemoryStatusDraft
+		if scope.Role == store.RoleOrchestrator {
+			status = store.MemoryStatusCanonical
+		}
+		entry, err := s.store.PutMemory(ctx, &store.MemoryEntry{
+			ProjectID:   scope.ProjectID,
+			WorkspaceID: scope.WorkspaceID,
+			TopicKey:    in.TopicKey,
+			Kind:        in.Kind,
+			Status:      status,
+			Content:     in.Content,
+			Tags:        in.Tags,
+			AuthorAgent: scope.AgentID,
+			RunID:       scope.RunID,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(entry)
+	})
+}
+
+func (s *Server) registerModelTools(srv *mcp.Server, scope RunScope) {
+	type modelCompleteArgs struct {
+		Model        string   `json:"model" jsonschema:"Configured model alias (e.g. local-llama)"`
+		Prompt       string   `json:"prompt" jsonschema:"Prompt for the delegatable model"`
+		System       string   `json:"system,omitempty" jsonschema:"Optional system prompt"`
+		ContextFiles []string `json:"context_files,omitempty" jsonschema:"Optional workspace-relative file paths to attach"`
+		MaxTokens    int      `json:"max_tokens,omitempty" jsonschema:"Optional max tokens"`
+		JSONMode     bool     `json:"json_mode,omitempty" jsonschema:"Request JSON object output"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "model_complete",
+		Description: "Delegate a bounded completion/summarisation/review subtask to a configured local llama.cpp or OpenAI-compatible model.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in modelCompleteArgs) (*mcp.CallToolResult, any, error) {
+		if s.models == nil {
+			return nil, nil, fmt.Errorf("model client not configured")
+		}
+		res, err := s.models.Complete(ctx, models.CompleteRequest{
+			ModelAlias:    in.Model,
+			System:        in.System,
+			Prompt:        in.Prompt,
+			ContextFiles:  in.ContextFiles,
+			WorkspacePath: scope.WorkspacePath,
+			MaxTokens:     in.MaxTokens,
+			JSONMode:      in.JSONMode,
+			ProjectID:     scope.ProjectID,
+			RunID:         scope.RunID,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+}
+
+func (s *Server) registerWorkspaceReadTools(srv *mcp.Server, scope RunScope) {
+	type emptyArgs struct{}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "workspace_list",
+		Description: "List active git worktrees for the current project.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+		list, err := s.cp.ListWorkspaces(ctx, scope.ProjectID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(list)
+	})
+
+	type diffArgs struct {
+		WorkspaceName string `json:"workspace_name" jsonschema:"Name of the worktree (e.g. wt/auth-refactor)"`
+		Against       string `json:"against,omitempty" jsonschema:"base (default) or last_checkpoint"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "workspace_diff",
+		Description: "Inspect diff stats and unified patch for a git worktree.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in diffArgs) (*mcp.CallToolResult, any, error) {
+		stat, patch, err := s.cp.DiffWorkspace(ctx, scope.ProjectID, in.WorkspaceName, in.Against)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]string{"stat": stat, "patch": patch})
+	})
+}
+
+func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
+	type emptyArgs struct{}
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_list_agents",
+		Description: "List available worker agents, quota pool status/reset countdowns, and delegatable local/OpenAI models.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
+		info, err := s.cp.ListAgents(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(info)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_delegate",
+		Description: "Delegate a task to a worker agent in a new worktree, an existing worktree, or read-only mode.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in DelegateInput) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.Delegate(ctx, scope, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_handoff",
+		Description: "Checkpoint an existing worktree and hand it over to a different agent so it can pick up where the previous agent left off.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in HandoffInput) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.Handoff(ctx, scope, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	type runIDArgs struct {
+		RunID string `json:"run_id" jsonschema:"ID of the worker run"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_task_status",
+		Description: "Check status and output of a delegated worker run.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIDArgs) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.TaskStatus(ctx, in.RunID)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	type messageArgs struct {
+		RunID   string `json:"run_id" jsonschema:"ID of the worker run to resume/message"`
+		Message string `json:"message" jsonschema:"Follow-up instructions for that worker"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_message_worker",
+		Description: "Send follow-up instructions to a worker run in its existing worktree.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in messageArgs) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.MessageWorker(ctx, scope, in.RunID, in.Message)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_cancel",
+		Description: "Cancel a running worker and release its worktree lock.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in runIDArgs) (*mcp.CallToolResult, any, error) {
+		if err := s.cp.CancelRun(ctx, in.RunID); err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"cancelled": true, "run_id": in.RunID})
+	})
+
+	type promoteArgs struct {
+		ID     string `json:"id" jsonschema:"Memory entry ID"`
+		Status string `json:"status" jsonschema:"canonical or archived"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "memory_promote",
+		Description: "Promote a worker draft memory entry to canonical or archive it.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in promoteArgs) (*mcp.CallToolResult, any, error) {
+		entry, err := s.store.PromoteMemory(ctx, in.ID, in.Status)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(entry)
+	})
+
+	type checkpointArgs struct {
+		WorkspaceName string `json:"workspace_name" jsonschema:"Worktree name"`
+		Summary       string `json:"summary" jsonschema:"Short description of this checkpoint"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "workspace_checkpoint",
+		Description: "Snapshot a worktree's current state to a git checkpoint ref.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in checkpointArgs) (*mcp.CallToolResult, any, error) {
+		cp, err := s.cp.CheckpointWorkspace(ctx, scope.ProjectID, in.WorkspaceName, scope.RunID, in.Summary)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(cp)
+	})
+
+	type rollbackArgs struct {
+		WorkspaceName string `json:"workspace_name" jsonschema:"Worktree name"`
+		CheckpointID  string `json:"checkpoint_id" jsonschema:"Checkpoint ID to restore"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "workspace_rollback",
+		Description: "Restore a worktree to an earlier git checkpoint.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in rollbackArgs) (*mcp.CallToolResult, any, error) {
+		if err := s.cp.RollbackWorkspace(ctx, scope.ProjectID, in.WorkspaceName, in.CheckpointID); err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(map[string]any{"rolled_back": true, "checkpoint_id": in.CheckpointID})
+	})
+
+	type mergeArgs struct {
+		WorkspaceName string `json:"workspace_name" jsonschema:"Worktree name to merge into base branch"`
+		Strategy      string `json:"strategy,omitempty" jsonschema:"squash (default), ff, or merge"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "workspace_merge",
+		Description: "Merge a worktree branch into the project base branch (or queue a pending merge approval if require_merge_approval is enabled).",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in mergeArgs) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.MergeWorkspace(ctx, scope.ProjectID, in.WorkspaceName, scope.RunID, in.Strategy)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+}
+
+func jsonResult(v any) (*mcp.CallToolResult, any, error) {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return nil, nil, err
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{
+			&mcp.TextContent{Text: string(b)},
+		},
+	}, nil, nil
+}

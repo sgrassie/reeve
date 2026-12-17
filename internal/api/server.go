@@ -1,0 +1,520 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/coordinator"
+	"github.com/stuart/mousagetes/internal/mcpserver"
+	"github.com/stuart/mousagetes/internal/quota"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type Server struct {
+	coord *coordinator.Coordinator
+	mux   *http.ServeMux
+}
+
+func NewServer(coord *coordinator.Coordinator) *Server {
+	s := &Server{
+		coord: coord,
+		mux:   http.NewServeMux(),
+	}
+	s.routes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Allow local Vite dev server during Phase 4 Web UI development.
+	if origin := r.Header.Get("Origin"); strings.HasPrefix(origin, "http://127.0.0.1:") || strings.HasPrefix(origin, "http://localhost:") {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) routes() {
+	// Scoped MCP server for orchestrator and worker runs.
+	s.mux.Handle("/mcp/", s.coord.MCPServer())
+
+	// Live SSE stream for TUI and Vue 3 Web UI.
+	s.mux.HandleFunc("GET /api/v1/events", s.handleSSE)
+
+	// Health & fleet overview.
+	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+
+	// Projects & sessions.
+	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
+	s.mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
+	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
+	s.mux.HandleFunc("POST /api/v1/sessions/{id}/prompt", s.handleSendPrompt)
+	s.mux.HandleFunc("POST /api/v1/sessions/{id}/orchestrator", s.handleSwitchOrchestrator)
+
+	// Runs.
+	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
+	s.mux.HandleFunc("GET /api/v1/runs/{id}/events", s.handleGetRunEvents)
+	s.mux.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
+
+	// Workspaces & handoffs & merges.
+	s.mux.HandleFunc("GET /api/v1/workspaces", s.handleListWorkspaces)
+	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/diff", s.handleWorkspaceDiff)
+	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/handoff", s.handleWorkspaceHandoff)
+	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/rollback", s.handleWorkspaceRollback)
+	s.mux.HandleFunc("GET /api/v1/merges", s.handleListMerges)
+	s.mux.HandleFunc("POST /api/v1/merges/{id}/approve", s.handleApproveMerge)
+	s.mux.HandleFunc("POST /api/v1/merges/{id}/reject", s.handleRejectMerge)
+
+	// Shared project memory.
+	s.mux.HandleFunc("GET /api/v1/memory", s.handleListOrSearchMemory)
+	s.mux.HandleFunc("POST /api/v1/memory", s.handlePutMemory)
+	s.mux.HandleFunc("POST /api/v1/memory/{id}/promote", s.handlePromoteMemory)
+
+	// Quotas & local model probes.
+	s.mux.HandleFunc("GET /api/v1/quota", s.handleQuotaSummary)
+	s.mux.HandleFunc("POST /api/v1/quota/{pool}/calibrate", s.handleQuotaCalibrate)
+	s.mux.HandleFunc("POST /api/v1/models/{alias}/probe", s.handleModelProbe)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	fleet, err := s.coord.ListAgents(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"fleet":  fleet,
+	})
+}
+
+func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+
+	sessionFilter := r.URL.Query().Get("session_id")
+	subID, ch := s.coord.Bus().Subscribe(128)
+	defer s.coord.Bus().Unsubscribe(subID)
+
+	fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+	flusher.Flush()
+
+	keepalive := time.NewTicker(20 * time.Second)
+	defer keepalive.Stop()
+
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-keepalive.C:
+			fmt.Fprintf(w, ": ping\n\n")
+			flusher.Flush()
+		case env, open := <-ch:
+			if !open {
+				return
+			}
+			if sessionFilter != "" && env.SessionID != "" && env.SessionID != sessionFilter {
+				continue
+			}
+			b, _ := json.Marshal(env)
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", env.Type, string(b))
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
+	projs, err := s.coord.Store().ListProjects(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"projects": projs})
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("project_id is required"))
+		return
+	}
+	sessions, err := s.coord.Store().ListSessions(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+}
+
+func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectDir   string `json:"project_dir"`
+		Title        string `json:"title"`
+		Orchestrator string `json:"orchestrator"`
+		Model        string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if body.ProjectDir == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("project_dir is required"))
+		return
+	}
+	proj, sess, err := s.coord.CreateSession(r.Context(), body.ProjectDir, body.Title, body.Orchestrator, body.Model)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "session": sess})
+}
+
+func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sess, err := s.coord.Store().GetSession(r.Context(), id)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	runs, _ := s.coord.Store().ListRunsBySession(r.Context(), id)
+	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "runs": runs})
+}
+
+func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Prompt) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
+		return
+	}
+	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}
+
+func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var body struct {
+		Agent string `json:"agent"`
+		Model string `json:"model"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	sess, err := s.coord.SwitchOrchestrator(r.Context(), id, body.Agent, body.Model)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"session": sess})
+}
+
+func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
+	run, err := s.coord.Store().GetRun(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+}
+
+func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
+	evs, err := s.coord.Store().ListRunEvents(r.Context(), r.PathValue("id"), 0)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": evs})
+}
+
+func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
+	if err := s.coord.CancelRun(r.Context(), r.PathValue("id")); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+}
+
+func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("project_id is required"))
+		return
+	}
+	list, err := s.coord.ListWorkspaces(r.Context(), projectID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspaces": list})
+}
+
+func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	against := r.URL.Query().Get("against")
+	stat, patch, err := s.coord.DiffWorkspace(r.Context(), ws.ProjectID, ws.Name, against)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws.Name, "stat": stat, "patch": patch})
+}
+
+func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	var body struct {
+		SessionID   string `json:"session_id"`
+		ToAgent     string `json:"to_agent"`
+		Model       string `json:"model"`
+		Instruction string `json:"instruction"`
+		Async       bool   `json:"async"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	res, err := s.coord.Handoff(r.Context(), mcpserver.RunScope{
+		ProjectID:   ws.ProjectID,
+		SessionID:   body.SessionID,
+		WorkspaceID: ws.ID,
+		AgentID:     "user",
+		Role:        store.RoleOrchestrator,
+	}, mcpserver.HandoffInput{
+		WorkspaceName: ws.Name,
+		ToAgent:       body.ToAgent,
+		Model:         body.Model,
+		Instruction:   body.Instruction,
+		Async:         body.Async,
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	var body struct {
+		CheckpointID string `json:"checkpoint_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if err := s.coord.RollbackWorkspace(r.Context(), ws.ProjectID, ws.Name, body.CheckpointID); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true})
+}
+
+func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	status := r.URL.Query().Get("status")
+	merges, err := s.coord.Store().ListPendingMerges(r.Context(), projectID, status)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"merges": merges})
+}
+
+func (s *Server) handleApproveMerge(w http.ResponseWriter, r *http.Request) {
+	sha, err := s.coord.ApproveMerge(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approved": true, "commit_sha": sha})
+}
+
+func (s *Server) handleRejectMerge(w http.ResponseWriter, r *http.Request) {
+	if err := s.coord.RejectMerge(r.Context(), r.PathValue("id")); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"rejected": true})
+}
+
+func (s *Server) handleListOrSearchMemory(w http.ResponseWriter, r *http.Request) {
+	projectID := r.URL.Query().Get("project_id")
+	if projectID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("project_id is required"))
+		return
+	}
+	q := r.URL.Query().Get("q")
+	kind := r.URL.Query().Get("kind")
+	status := r.URL.Query().Get("status")
+
+	var (
+		entries []*store.MemoryEntry
+		err     error
+	)
+	if strings.TrimSpace(q) != "" {
+		entries, err = s.coord.Store().SearchMemory(r.Context(), projectID, q, kind, status, 30)
+	} else {
+		entries, err = s.coord.Store().ListMemory(r.Context(), projectID, "", kind, status, 50)
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
+func (s *Server) handlePutMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID string   `json:"project_id"`
+		TopicKey  string   `json:"topic_key"`
+		Kind      string   `json:"kind"`
+		Content   string   `json:"content"`
+		Tags      []string `json:"tags"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	// User-created memory entries are canonical directly.
+	entry, err := s.coord.Store().PutMemory(r.Context(), &store.MemoryEntry{
+		ProjectID:   body.ProjectID,
+		TopicKey:    body.TopicKey,
+		Kind:        body.Kind,
+		Status:      store.MemoryStatusCanonical,
+		Content:     body.Content,
+		Tags:        body.Tags,
+		AuthorAgent: "user",
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+}
+
+func (s *Server) handlePromoteMemory(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Status string `json:"status"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	entry, err := s.coord.Store().PromoteMemory(r.Context(), r.PathValue("id"), body.Status)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entry": entry})
+}
+
+func (s *Server) handleQuotaSummary(w http.ResponseWriter, r *http.Request) {
+	summary, err := s.coord.Quota().Summary(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pools": summary})
+}
+
+func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
+	poolID := r.PathValue("pool")
+	var body struct {
+		WindowKind     string   `json:"window_kind"`
+		ResetsIn       string   `json:"resets_in"`
+		ResetsAt       string   `json:"resets_at"`
+		UtilizationPct *float64 `json:"utilization_pct"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	var resetsAt time.Time
+	if body.ResetsAt != "" {
+		t, err := time.Parse(time.RFC3339, body.ResetsAt)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid resets_at: %w", err))
+			return
+		}
+		resetsAt = t
+	} else if body.ResetsIn != "" {
+		d, err := time.ParseDuration(body.ResetsIn)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid resets_in: %w", err))
+			return
+		}
+		resetsAt = time.Now().UTC().Add(d)
+	} else {
+		writeErr(w, http.StatusBadRequest, errors.New("resets_in or resets_at is required"))
+		return
+	}
+	if err := s.coord.Quota().CalibrateReset(r.Context(), poolID, body.WindowKind, resetsAt, body.UtilizationPct, quota.SourceManual); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pool_id": poolID, "resets_at": resetsAt})
+}
+
+func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request) {
+	meta, err := s.coord.Models().ProbeLlamaServer(r.Context(), r.PathValue("alias"))
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"meta": meta})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, status int, err error) {
+	writeJSON(w, status, map[string]string{"error": err.Error()})
+}
+
+func writeStoreErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	writeErr(w, http.StatusInternalServerError, err)
+}

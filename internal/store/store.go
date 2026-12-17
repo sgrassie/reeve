@@ -1,0 +1,703 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/google/uuid"
+	_ "modernc.org/sqlite"
+)
+
+const timeFormat = time.RFC3339Nano
+
+type Store struct {
+	db *sql.DB
+}
+
+func Open(path string) (*Store, error) {
+	if path != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, fmt.Errorf("create db directory: %w", err)
+		}
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
+	}
+	// Serialise connections inside this process to avoid SQLITE_BUSY under concurrent goroutines.
+	db.SetMaxOpenConns(1)
+
+	pragmas := []string{
+		"PRAGMA journal_mode = WAL;",
+		"PRAGMA foreign_keys = ON;",
+		"PRAGMA busy_timeout = 5000;",
+	}
+	for _, p := range pragmas {
+		if _, err := db.Exec(p); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("apply pragma %q: %w", p, err)
+		}
+	}
+
+	s := &Store{db: db}
+	if err := s.migrate(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+func (s *Store) migrate() error {
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE version = 1`).Scan(&count); err != nil {
+		return fmt.Errorf("check migration v1: %w", err)
+	}
+	if count == 0 {
+		tx, err := s.db.Begin()
+		if err != nil {
+			return fmt.Errorf("begin migration v1: %w", err)
+		}
+		if _, err := tx.Exec(schemaV1); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("apply schema v1: %w", err)
+		}
+		if _, err := tx.Exec(`INSERT INTO schema_migrations (version, applied_at) VALUES (1, ?)`, formatTime(time.Now().UTC())); err != nil {
+			tx.Rollback()
+			return fmt.Errorf("record migration v1: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return fmt.Errorf("commit migration v1: %w", err)
+		}
+	}
+	return nil
+}
+
+func formatTime(t time.Time) string {
+	return t.UTC().Format(timeFormat)
+}
+
+func parseTime(s string) time.Time {
+	t, err := time.Parse(timeFormat, s)
+	if err != nil {
+		t, _ = time.Parse(time.RFC3339, s)
+	}
+	return t
+}
+
+func newID(prefix string) string {
+	return prefix + "_" + uuid.NewString()[:12]
+}
+
+// --- Projects ---
+
+func (s *Store) UpsertProject(ctx context.Context, name, rootPath, defaultBranch, defaultOrch string) (*Project, error) {
+	if existing, err := s.GetProjectByPath(ctx, rootPath); err == nil {
+		return existing, nil
+	} else if !errors.Is(err, ErrNotFound) {
+		return nil, err
+	}
+	p := &Project{
+		ID:                  newID("proj"),
+		Name:                name,
+		RootPath:            rootPath,
+		DefaultBranch:       defaultBranch,
+		DefaultOrchestrator: defaultOrch,
+		CreatedAt:           time.Now().UTC(),
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO projects (id, name, root_path, default_branch, default_orchestrator, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		p.ID, p.Name, p.RootPath, p.DefaultBranch, p.DefaultOrchestrator, formatTime(p.CreatedAt),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert project: %w", err)
+	}
+	return p, nil
+}
+
+func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects WHERE id = ?`, id)
+	return scanProject(row)
+}
+
+func (s *Store) GetProjectByPath(ctx context.Context, rootPath string) (*Project, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects WHERE root_path = ?`, rootPath)
+	return scanProject(row)
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]*Project, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects ORDER BY created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+	var out []*Project
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanProject(r scanner) (*Project, error) {
+	var p Project
+	var created string
+	if err := r.Scan(&p.ID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.DefaultOrchestrator, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan project: %w", err)
+	}
+	p.CreatedAt = parseTime(created)
+	return &p, nil
+}
+
+// --- Workspaces ---
+
+func (s *Store) CreateWorkspace(ctx context.Context, w *Workspace) (*Workspace, error) {
+	if w.ID == "" {
+		w.ID = newID("ws")
+	}
+	if w.Status == "" {
+		w.Status = WorkspaceActive
+	}
+	if w.CreatedAt.IsZero() {
+		w.CreatedAt = time.Now().UTC()
+	}
+	isMain := 0
+	if w.IsMain {
+		isMain = 1
+	}
+	var lock sql.NullString
+	if w.LockRunID != "" {
+		lock = sql.NullString{String: w.LockRunID, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO workspaces (id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		w.ID, w.ProjectID, w.Name, w.Path, w.Branch, w.BaseCommit, isMain, lock, w.Status, formatTime(w.CreatedAt),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert workspace: %w", err)
+	}
+	return w, nil
+}
+
+func (s *Store) GetWorkspace(ctx context.Context, id string) (*Workspace, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at FROM workspaces WHERE id = ?`, id)
+	return scanWorkspace(row)
+}
+
+func (s *Store) GetWorkspaceByName(ctx context.Context, projectID, name string) (*Workspace, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at
+		 FROM workspaces WHERE project_id = ? AND name = ?`, projectID, name)
+	return scanWorkspace(row)
+}
+
+func (s *Store) ListWorkspaces(ctx context.Context, projectID string) ([]*Workspace, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at
+		 FROM workspaces WHERE project_id = ? ORDER BY is_main DESC, created_at DESC`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list workspaces: %w", err)
+	}
+	defer rows.Close()
+	var out []*Workspace
+	for rows.Next() {
+		w, err := scanWorkspace(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, w)
+	}
+	return out, rows.Err()
+}
+
+// AcquireWorkspaceLock atomically claims the write lock on a workspace for runID.
+func (s *Store) AcquireWorkspaceLock(ctx context.Context, workspaceID, runID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE workspaces SET lock_run_id = ? WHERE id = ? AND (lock_run_id IS NULL OR lock_run_id = '' OR lock_run_id = ?)`,
+		runID, workspaceID, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("acquire workspace lock: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("acquire workspace lock rows: %w", err)
+	}
+	if n == 0 {
+		// Check whether workspace exists vs locked.
+		if _, err := s.GetWorkspace(ctx, workspaceID); errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		return ErrWorkspaceLock
+	}
+	return nil
+}
+
+func (s *Store) ReleaseWorkspaceLock(ctx context.Context, workspaceID, runID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ? AND (lock_run_id = ? OR ? = '')`,
+		workspaceID, runID, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("release workspace lock: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateWorkspaceStatus(ctx context.Context, workspaceID, status string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE workspaces SET status = ? WHERE id = ?`, status, workspaceID)
+	if err != nil {
+		return fmt.Errorf("update workspace status: %w", err)
+	}
+	return nil
+}
+
+func scanWorkspace(r scanner) (*Workspace, error) {
+	var w Workspace
+	var isMain int
+	var lock sql.NullString
+	var created string
+	if err := r.Scan(&w.ID, &w.ProjectID, &w.Name, &w.Path, &w.Branch, &w.BaseCommit, &isMain, &lock, &w.Status, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan workspace: %w", err)
+	}
+	w.IsMain = isMain != 0
+	w.LockRunID = lock.String
+	w.CreatedAt = parseTime(created)
+	return &w, nil
+}
+
+// --- Checkpoints ---
+
+func (s *Store) CreateCheckpoint(ctx context.Context, cp *Checkpoint) (*Checkpoint, error) {
+	if cp.ID == "" {
+		cp.ID = newID("chk")
+	}
+	if cp.CreatedAt.IsZero() {
+		cp.CreatedAt = time.Now().UTC()
+	}
+	var runID sql.NullString
+	if cp.RunID != "" {
+		runID = sql.NullString{String: cp.RunID, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO checkpoints (id, workspace_id, run_id, git_ref, commit_sha, diff_stat, summary, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		cp.ID, cp.WorkspaceID, runID, cp.GitRef, cp.CommitSHA, cp.DiffStat, cp.Summary, formatTime(cp.CreatedAt),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert checkpoint: %w", err)
+	}
+	return cp, nil
+}
+
+func (s *Store) GetCheckpoint(ctx context.Context, id string) (*Checkpoint, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, workspace_id, run_id, git_ref, commit_sha, diff_stat, summary, created_at FROM checkpoints WHERE id = ?`, id)
+	return scanCheckpoint(row)
+}
+
+func (s *Store) ListCheckpoints(ctx context.Context, workspaceID string) ([]*Checkpoint, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, workspace_id, run_id, git_ref, commit_sha, diff_stat, summary, created_at
+		 FROM checkpoints WHERE workspace_id = ? ORDER BY created_at DESC`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("list checkpoints: %w", err)
+	}
+	defer rows.Close()
+	var out []*Checkpoint
+	for rows.Next() {
+		cp, err := scanCheckpoint(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cp)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) LatestCheckpoint(ctx context.Context, workspaceID string) (*Checkpoint, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, workspace_id, run_id, git_ref, commit_sha, diff_stat, summary, created_at
+		 FROM checkpoints WHERE workspace_id = ? ORDER BY created_at DESC LIMIT 1`, workspaceID)
+	return scanCheckpoint(row)
+}
+
+func scanCheckpoint(r scanner) (*Checkpoint, error) {
+	var cp Checkpoint
+	var runID sql.NullString
+	var created string
+	if err := r.Scan(&cp.ID, &cp.WorkspaceID, &runID, &cp.GitRef, &cp.CommitSHA, &cp.DiffStat, &cp.Summary, &created); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan checkpoint: %w", err)
+	}
+	cp.RunID = runID.String
+	cp.CreatedAt = parseTime(created)
+	return &cp, nil
+}
+
+// --- Sessions ---
+
+func (s *Store) CreateSession(ctx context.Context, projectID, title, orchAgent, orchModel string) (*Session, error) {
+	now := time.Now().UTC()
+	sess := &Session{
+		ID:                newID("sess"),
+		ProjectID:         projectID,
+		Title:             title,
+		OrchestratorAgent: orchAgent,
+		OrchestratorModel: orchModel,
+		Status:            SessionIdle,
+		CreatedAt:         now,
+		UpdatedAt:         now,
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO sessions (id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, '', ?, ?, ?)`,
+		sess.ID, sess.ProjectID, sess.Title, sess.OrchestratorAgent, sess.OrchestratorModel, sess.Status, formatTime(now), formatTime(now),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert session: %w", err)
+	}
+	return sess, nil
+}
+
+func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, created_at, updated_at
+		 FROM sessions WHERE id = ?`, id)
+	return scanSession(row)
+}
+
+func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, created_at, updated_at
+		 FROM sessions WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	defer rows.Close()
+	var out []*Session
+	for rows.Next() {
+		sess, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sess)
+	}
+	return out, rows.Err()
+}
+
+// UpdateSessionOrchestrator switches the active orchestrator for a session and clears the
+// previous CLI's native external session ID so the new orchestrator starts cleanly with shared memory.
+func (s *Store) UpdateSessionOrchestrator(ctx context.Context, sessionID, agent, model string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET orchestrator_agent = ?, orchestrator_model = ?, orchestrator_ext_id = '', updated_at = ? WHERE id = ?`,
+		agent, model, formatTime(time.Now().UTC()), sessionID,
+	)
+	if err != nil {
+		return fmt.Errorf("update session orchestrator: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) UpdateSessionState(ctx context.Context, sessionID, status, extID string) error {
+	if extID != "" {
+		_, err := s.db.ExecContext(ctx,
+			`UPDATE sessions SET status = ?, orchestrator_ext_id = ?, updated_at = ? WHERE id = ?`,
+			status, extID, formatTime(time.Now().UTC()), sessionID,
+		)
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET status = ?, updated_at = ? WHERE id = ?`,
+		status, formatTime(time.Now().UTC()), sessionID,
+	)
+	return err
+}
+
+func scanSession(r scanner) (*Session, error) {
+	var sess Session
+	var created, updated string
+	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan session: %w", err)
+	}
+	sess.CreatedAt = parseTime(created)
+	sess.UpdatedAt = parseTime(updated)
+	return &sess, nil
+}
+
+// --- Runs & Events ---
+
+func (s *Store) CreateRun(ctx context.Context, r *Run) (*Run, error) {
+	if r.ID == "" {
+		r.ID = newID("run")
+	}
+	if r.Status == "" {
+		r.Status = RunQueued
+	}
+	if r.StartedAt.IsZero() {
+		r.StartedAt = time.Now().UTC()
+	}
+	var parent sql.NullString
+	if r.ParentRunID != "" {
+		parent = sql.NullString{String: r.ParentRunID, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO runs (id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ID, r.SessionID, r.WorkspaceID, parent, r.AgentID, r.Model, r.Role, r.SafetyTier, r.ExternalID, r.Status, r.Prompt, r.FinalOutput, r.ErrorText, formatTime(r.StartedAt),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("insert run: %w", err)
+	}
+	return r, nil
+}
+
+func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE id = ?`, id)
+	return scanRun(row)
+}
+
+func (s *Store) ListRunsBySession(ctx context.Context, sessionID string) ([]*Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE session_id = ? ORDER BY started_at ASC`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list runs by session: %w", err)
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, limit int) ([]*Run, error) {
+	if limit <= 0 {
+		limit = 20
+	}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?`, workspaceID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list runs by workspace: %w", err)
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, finalOutput, errText string, ended bool) error {
+	var endedAt sql.NullString
+	if ended {
+		endedAt = sql.NullString{String: formatTime(time.Now().UTC()), Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE runs
+		 SET status = ?,
+		     external_id = CASE WHEN ? != '' THEN ? ELSE external_id END,
+		     final_output = CASE WHEN ? != '' THEN ? ELSE final_output END,
+		     error_text = CASE WHEN ? != '' THEN ? ELSE error_text END,
+		     ended_at = COALESCE(?, ended_at)
+		 WHERE id = ?`,
+		status, externalID, externalID, finalOutput, finalOutput, errText, errText, endedAt, runID,
+	)
+	if err != nil {
+		return fmt.Errorf("update run status: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) AppendRunEvent(ctx context.Context, runID string, seq int, kind, payloadJSON string) (*RunEvent, error) {
+	now := time.Now().UTC()
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO run_events (run_id, seq, kind, payload_json, created_at) VALUES (?, ?, ?, ?, ?)`,
+		runID, seq, kind, payloadJSON, formatTime(now),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("append run event: %w", err)
+	}
+	id, _ := res.LastInsertId()
+	return &RunEvent{
+		ID:          id,
+		RunID:       runID,
+		Seq:         seq,
+		Kind:        kind,
+		PayloadJSON: payloadJSON,
+		CreatedAt:   now,
+	}, nil
+}
+
+func (s *Store) ListRunEvents(ctx context.Context, runID string, afterSeq int) ([]*RunEvent, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, run_id, seq, kind, payload_json, created_at
+		 FROM run_events WHERE run_id = ? AND seq > ? ORDER BY seq ASC`, runID, afterSeq)
+	if err != nil {
+		return nil, fmt.Errorf("list run events: %w", err)
+	}
+	defer rows.Close()
+	var out []*RunEvent
+	for rows.Next() {
+		var e RunEvent
+		var created string
+		if err := rows.Scan(&e.ID, &e.RunID, &e.Seq, &e.Kind, &e.PayloadJSON, &created); err != nil {
+			return nil, fmt.Errorf("scan run event: %w", err)
+		}
+		e.CreatedAt = parseTime(created)
+		out = append(out, &e)
+	}
+	return out, rows.Err()
+}
+
+func scanRun(r scanner) (*Run, error) {
+	var run Run
+	var parent, ended sql.NullString
+	var started string
+	if err := r.Scan(&run.ID, &run.SessionID, &run.WorkspaceID, &parent, &run.AgentID, &run.Model, &run.Role, &run.SafetyTier, &run.ExternalID, &run.Status, &run.Prompt, &run.FinalOutput, &run.ErrorText, &started, &ended); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan run: %w", err)
+	}
+	run.ParentRunID = parent.String
+	run.StartedAt = parseTime(started)
+	if ended.Valid && ended.String != "" {
+		t := parseTime(ended.String)
+		run.EndedAt = &t
+	}
+	return &run, nil
+}
+
+// --- Pending Merges ---
+
+func (s *Store) CreatePendingMerge(ctx context.Context, projectID, workspaceID, runID, strategy string) (*PendingMerge, error) {
+	pm := &PendingMerge{
+		ID:          newID("mrg"),
+		ProjectID:   projectID,
+		WorkspaceID: workspaceID,
+		RunID:       runID,
+		Strategy:    strategy,
+		Status:      MergeStatusPending,
+		CreatedAt:   time.Now().UTC(),
+	}
+	var run sql.NullString
+	if runID != "" {
+		run = sql.NullString{String: runID, Valid: true}
+	}
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO pending_merges (id, project_id, workspace_id, run_id, strategy, status, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		pm.ID, pm.ProjectID, pm.WorkspaceID, run, pm.Strategy, pm.Status, formatTime(pm.CreatedAt),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create pending merge: %w", err)
+	}
+	return pm, nil
+}
+
+func (s *Store) GetPendingMerge(ctx context.Context, id string) (*PendingMerge, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, workspace_id, run_id, strategy, status, created_at, resolved_at FROM pending_merges WHERE id = ?`, id)
+	return scanPendingMerge(row)
+}
+
+func (s *Store) ListPendingMerges(ctx context.Context, projectID, status string) ([]*PendingMerge, error) {
+	query := `SELECT id, project_id, workspace_id, run_id, strategy, status, created_at, resolved_at FROM pending_merges WHERE project_id = ?`
+	args := []any{projectID}
+	if status != "" {
+		query += ` AND status = ?`
+		args = append(args, status)
+	}
+	query += ` ORDER BY created_at DESC`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list pending merges: %w", err)
+	}
+	defer rows.Close()
+	var out []*PendingMerge
+	for rows.Next() {
+		pm, err := scanPendingMerge(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, pm)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ResolvePendingMerge(ctx context.Context, id, status string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ?`,
+		status, formatTime(time.Now().UTC()), id,
+	)
+	if err != nil {
+		return fmt.Errorf("resolve pending merge: %w", err)
+	}
+	return nil
+}
+
+func scanPendingMerge(r scanner) (*PendingMerge, error) {
+	var pm PendingMerge
+	var run, resolved sql.NullString
+	var created string
+	if err := r.Scan(&pm.ID, &pm.ProjectID, &pm.WorkspaceID, &run, &pm.Strategy, &pm.Status, &created, &resolved); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("scan pending merge: %w", err)
+	}
+	pm.RunID = run.String
+	pm.CreatedAt = parseTime(created)
+	if resolved.Valid && resolved.String != "" {
+		t := parseTime(resolved.String)
+		pm.ResolvedAt = &t
+	}
+	return &pm, nil
+}

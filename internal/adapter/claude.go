@@ -1,0 +1,200 @@
+package adapter
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/config"
+)
+
+type ClaudeAdapter struct {
+	cfg config.AgentConfig
+}
+
+func NewClaude(cfg config.AgentConfig) *ClaudeAdapter {
+	if cfg.Binary == "" {
+		cfg.Binary = "claude"
+	}
+	return &ClaudeAdapter{cfg: cfg}
+}
+
+func (a *ClaudeAdapter) ID() string   { return "claude" }
+func (a *ClaudeAdapter) Pool() string { return a.cfg.Pool }
+func (a *ClaudeAdapter) Health(_ context.Context) HealthStatus {
+	return checkBinaryHealth("claude", a.cfg.Pool, a.cfg.Binary)
+}
+
+func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (*RunResult, error) {
+	args := []string{"-p", req.Prompt, "--output-format", "stream-json", "--verbose"}
+
+	if req.ResumeExternalID != "" {
+		args = append(args, "--resume", req.ResumeExternalID)
+	}
+	model := req.Model
+	if model == "" {
+		model = a.cfg.DefaultModel
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if strings.TrimSpace(req.SystemAppend) != "" {
+		args = append(args, "--append-system-prompt", req.SystemAppend)
+	}
+
+	safety := req.SafetyTier
+	if safety == "" {
+		safety = a.cfg.DefaultSafety
+	}
+	switch safety {
+	case config.SafetyReadOnly:
+		args = append(args, "--permission-mode", "plan")
+	case config.SafetyWorktreeAuto:
+		args = append(args, "--permission-mode", "acceptEdits")
+	case config.SafetyFull:
+		args = append(args, "--dangerously-skip-permissions")
+	}
+
+	if req.MCPURL != "" {
+		tmpFile, err := writeTempClaudeMCPConfig(req.MCPURL)
+		if err != nil {
+			return nil, fmt.Errorf("write claude mcp config: %w", err)
+		}
+		defer os.Remove(tmpFile)
+		args = append(args, "--mcp-config", tmpFile)
+	}
+	args = append(args, a.cfg.ExtraArgs...)
+	args = append(args, req.ExtraArgs...)
+
+	env := mergeEnv(a.cfg.Env, req.Env)
+	result := &RunResult{}
+	var textBuf strings.Builder
+
+	stderrText, err := runJSONLCommand(ctx, a.cfg.Binary, args, req.WorkDir, env, func(line string) {
+		a.parseLine(line, result, &textBuf, emit)
+	})
+	if sig := ParseRateLimitHint(stderrText, time.Now().UTC()); sig != nil {
+		result.RateLimits = append(result.RateLimits, *sig)
+		if emit != nil {
+			emit(StreamEvent{Kind: "rate_limit", RateLimit: sig})
+		}
+	}
+	if result.FinalOutput == "" {
+		result.FinalOutput = strings.TrimSpace(textBuf.String())
+	}
+	return result, err
+}
+
+func (a *ClaudeAdapter) parseLine(line string, res *RunResult, textBuf *strings.Builder, emit func(StreamEvent)) {
+	var raw map[string]any
+	if err := json.Unmarshal([]byte(line), &raw); err != nil {
+		return
+	}
+	if sid, ok := raw["session_id"].(string); ok && sid != "" {
+		res.ExternalID = sid
+	}
+	evType, _ := raw["type"].(string)
+
+	switch evType {
+	case "assistant":
+		msg, _ := raw["message"].(map[string]any)
+		blocks, _ := msg["content"].([]any)
+		for _, b := range blocks {
+			bm, _ := b.(map[string]any)
+			bt, _ := bm["type"].(string)
+			switch bt {
+			case "text":
+				if txt, _ := bm["text"].(string); txt != "" {
+					textBuf.WriteString(txt)
+					if emit != nil {
+						emit(StreamEvent{Kind: "text", Text: txt})
+					}
+				}
+			case "thinking":
+				if txt, _ := bm["thinking"].(string); txt != "" && emit != nil {
+					emit(StreamEvent{Kind: "thought", Text: txt})
+				}
+			case "tool_use":
+				name, _ := bm["name"].(string)
+				inBytes, _ := json.Marshal(bm["input"])
+				if emit != nil {
+					emit(StreamEvent{Kind: "tool_call", ToolName: name, ToolArgs: string(inBytes)})
+				}
+			}
+		}
+	case "result":
+		if r, ok := raw["result"].(string); ok && r != "" {
+			res.FinalOutput = r
+		}
+		if uMap, ok := raw["usage"].(map[string]any); ok {
+			u := UsageDelta{
+				InputTokens:      asInt64(uMap["input_tokens"]),
+				OutputTokens:     asInt64(uMap["output_tokens"]),
+				CacheReadTokens:  asInt64(uMap["cache_read_input_tokens"]),
+				CacheWriteTokens: asInt64(uMap["cache_creation_input_tokens"]),
+			}
+			res.Usage.Add(u)
+			if emit != nil {
+				emit(StreamEvent{Kind: "usage", Usage: &u})
+			}
+		}
+	}
+}
+
+func writeTempClaudeMCPConfig(mcpURL string) (string, error) {
+	cfg := map[string]any{
+		"mcpServers": map[string]any{
+			"mousagetes": map[string]any{
+				"type": "http",
+				"url":  mcpURL,
+			},
+		},
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp("", "mousagetes-claude-mcp-*.json")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Write(data); err != nil {
+		os.Remove(f.Name())
+		return "", err
+	}
+	return f.Name(), nil
+}
+
+func mergeEnv(base, override map[string]string) map[string]string {
+	if len(base) == 0 && len(override) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(override))
+	for k, v := range base {
+		out[k] = v
+	}
+	for k, v := range override {
+		out[k] = v
+	}
+	return out
+}
+
+func asInt64(v any) int64 {
+	switch n := v.(type) {
+	case float64:
+		return int64(n)
+	case int64:
+		return n
+	case int:
+		return int64(n)
+	case json.Number:
+		i, _ := n.Int64()
+		return i
+	default:
+		return 0
+	}
+}

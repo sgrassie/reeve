@@ -1,0 +1,152 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type stubControlPlane struct{}
+
+func (stubControlPlane) ListAgents(context.Context) (any, error)                        { return nil, nil }
+func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) { return nil, nil }
+func (stubControlPlane) Handoff(context.Context, RunScope, HandoffInput) (any, error)   { return nil, nil }
+func (stubControlPlane) TaskStatus(context.Context, string) (any, error)                { return nil, nil }
+func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string) (any, error) {
+	return nil, nil
+}
+func (stubControlPlane) CancelRun(context.Context, string) error                             { return nil }
+func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error)  { return nil, nil }
+func (stubControlPlane) DiffWorkspace(context.Context, string, string, string) (string, string, error) {
+	return "", "", nil
+}
+func (stubControlPlane) CheckpointWorkspace(context.Context, string, string, string, string) (*store.Checkpoint, error) {
+	return nil, nil
+}
+func (stubControlPlane) RollbackWorkspace(context.Context, string, string, string) error { return nil }
+func (stubControlPlane) MergeWorkspace(context.Context, string, string, string, string) (any, error) {
+	return nil, nil
+}
+
+func connectInMemory(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
+	t.Helper()
+	t1, t2 := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	go func() {
+		_ = srv.Run(ctx, t1)
+	}()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test-client", Version: "0.1"}, nil)
+	sess, err := client.Connect(ctx, t2, nil)
+	if err != nil {
+		t.Fatalf("client connect: %v", err)
+	}
+	t.Cleanup(func() { _ = sess.Close() })
+	return sess
+}
+
+func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	proj, _ := st.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	mcpSrv := New(st, nil, stubControlPlane{})
+
+	workerTok := mcpSrv.RegisterRun(RunScope{
+		ProjectID: proj.ID,
+		RunID:     "run_worker",
+		AgentID:   "codex",
+		Role:      store.RoleWorker,
+	})
+	orchTok := mcpSrv.RegisterRun(RunScope{
+		ProjectID: proj.ID,
+		RunID:     "run_orch",
+		AgentID:   "claude",
+		Role:      store.RoleOrchestrator,
+	})
+
+	// Invalid HTTP token must be rejected.
+	req := httptest.NewRequest(http.MethodPost, "/mcp/invalid_token", nil)
+	rec := httptest.NewRecorder()
+	mcpSrv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for invalid token, got %d", rec.Code)
+	}
+
+	// Verify worker cannot see fleet_* or memory_promote.
+	wSrv, _ := mcpSrv.ScopedServer(workerTok)
+	wSess := connectInMemory(t, wSrv)
+	wTools, err := wSess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("worker ListTools: %v", err)
+	}
+	for _, tool := range wTools.Tools {
+		if tool.Name == "fleet_delegate" || tool.Name == "memory_promote" || tool.Name == "workspace_merge" {
+			t.Fatalf("worker should not have access to orchestrator tool %q", tool.Name)
+		}
+	}
+
+	// Worker writes a memory entry -> must become draft with author_agent="codex".
+	putRes, err := wSess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "memory_put",
+		Arguments: map[string]any{
+			"topic_key": "pitfall/sqlite-lock",
+			"kind":      "pitfall",
+			"content":   "SetMaxOpenConns(1) avoids SQLITE_BUSY",
+		},
+	})
+	if err != nil {
+		t.Fatalf("worker memory_put: %v", err)
+	}
+	var saved store.MemoryEntry
+	txt := putRes.Content[0].(*mcp.TextContent).Text
+	if err := json.Unmarshal([]byte(txt), &saved); err != nil {
+		t.Fatalf("decode memory_put result: %v", err)
+	}
+	if saved.Status != store.MemoryStatusDraft || saved.AuthorAgent != "codex" {
+		t.Fatalf("expected draft/codex, got %s/%s", saved.Status, saved.AuthorAgent)
+	}
+
+	// Orchestrator sees fleet_delegate and can promote worker's draft to canonical.
+	oSrv, _ := mcpSrv.ScopedServer(orchTok)
+	oSess := connectInMemory(t, oSrv)
+	oTools, err := oSess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatalf("orchestrator ListTools: %v", err)
+	}
+	hasDelegate := false
+	for _, tool := range oTools.Tools {
+		if tool.Name == "fleet_delegate" {
+			hasDelegate = true
+		}
+	}
+	if !hasDelegate {
+		t.Fatalf("orchestrator missing fleet_delegate tool")
+	}
+
+	promRes, err := oSess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "memory_promote",
+		Arguments: map[string]any{
+			"id":     saved.ID,
+			"status": "canonical",
+		},
+	})
+	if err != nil {
+		t.Fatalf("orchestrator memory_promote: %v", err)
+	}
+	var promoted store.MemoryEntry
+	if err := json.Unmarshal([]byte(promRes.Content[0].(*mcp.TextContent).Text), &promoted); err != nil {
+		t.Fatal(err)
+	}
+	if promoted.Status != store.MemoryStatusCanonical {
+		t.Fatalf("expected canonical after promotion, got %s", promoted.Status)
+	}
+}

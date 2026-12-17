@@ -1,0 +1,104 @@
+package events
+
+import (
+	"context"
+	"encoding/json"
+	"sync"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+type Envelope struct {
+	Type      string    `json:"type"`
+	SessionID string    `json:"session_id,omitempty"`
+	RunID     string    `json:"run_id,omitempty"`
+	Seq       int       `json:"seq,omitempty"`
+	Payload   any       `json:"payload"`
+	Timestamp time.Time `json:"timestamp"`
+}
+
+type Bus struct {
+	store *store.Store
+
+	mu     sync.RWMutex
+	subs   map[int]chan Envelope
+	nextID int
+	runSeq map[string]int
+}
+
+func NewBus(st *store.Store) *Bus {
+	return &Bus{
+		store:  st,
+		subs:   make(map[int]chan Envelope),
+		runSeq: make(map[string]int),
+	}
+}
+
+func (b *Bus) Subscribe(buffer int) (int, <-chan Envelope) {
+	if buffer <= 0 {
+		buffer = 128
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	id := b.nextID
+	b.nextID++
+	ch := make(chan Envelope, buffer)
+	b.subs[id] = ch
+	return id, ch
+}
+
+func (b *Bus) Unsubscribe(id int) {
+	b.mu.Lock()
+	ch, ok := b.subs[id]
+	if ok {
+		delete(b.subs, id)
+	}
+	b.mu.Unlock()
+	if ok {
+		close(ch)
+	}
+}
+
+// PublishRunEvent persists a run event to SQLite and broadcasts it to all live subscribers.
+func (b *Bus) PublishRunEvent(ctx context.Context, sessionID, runID, kind string, payload any) {
+	b.mu.Lock()
+	b.runSeq[runID]++
+	seq := b.runSeq[runID]
+	b.mu.Unlock()
+
+	raw, _ := json.Marshal(payload)
+	if b.store != nil && runID != "" {
+		_, _ = b.store.AppendRunEvent(ctx, runID, seq, kind, string(raw))
+	}
+	b.broadcast(Envelope{
+		Type:      "run." + kind,
+		SessionID: sessionID,
+		RunID:     runID,
+		Seq:       seq,
+		Payload:   payload,
+		Timestamp: time.Now().UTC(),
+	})
+}
+
+// Publish broadcasts a non-run system event (quota update, workspace change, merge request).
+func (b *Bus) Publish(eventType, sessionID string, payload any) {
+	b.broadcast(Envelope{
+		Type:      eventType,
+		SessionID: sessionID,
+		Payload:   payload,
+		Timestamp: time.Now().UTC(),
+	})
+}
+
+func (b *Bus) broadcast(env Envelope) {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	for _, ch := range b.subs {
+		select {
+		case ch <- env:
+		default:
+			// Drop for slow consumers rather than stalling agent execution.
+		}
+	}
+}

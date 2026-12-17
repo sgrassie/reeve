@@ -1,0 +1,309 @@
+package models
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/mousagetes/internal/quota"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+const maxContextFileBytes = 32 * 1024
+
+type Client struct {
+	cfg    *config.Config
+	quota  *quota.Engine
+	http   *http.Client
+}
+
+func NewClient(cfg *config.Config, qe *quota.Engine) *Client {
+	return &Client{
+		cfg:   cfg,
+		quota: qe,
+		http:  &http.Client{Timeout: 180 * time.Second},
+	}
+}
+
+func (c *Client) WithHTTPClient(hc *http.Client) *Client {
+	if hc != nil {
+		c.http = hc
+	}
+	return c
+}
+
+type CompleteRequest struct {
+	ModelAlias    string
+	System        string
+	Prompt        string
+	ContextFiles  []string
+	WorkspacePath string
+	MaxTokens     int
+	JSONMode      bool
+	ProjectID     string
+	RunID         string
+}
+
+type CompleteResponse struct {
+	ModelAlias   string `json:"model_alias"`
+	Model        string `json:"model"`
+	Content      string `json:"content"`
+	InputTokens  int64  `json:"input_tokens"`
+	OutputTokens int64  `json:"output_tokens"`
+	DurationMS   int64  `json:"duration_ms"`
+}
+
+type ModelInfo struct {
+	Alias   string `json:"alias"`
+	Model   string `json:"model"`
+	BaseURL string `json:"base_url"`
+	Pool    string `json:"pool"`
+	Kind    string `json:"kind"`
+}
+
+func (c *Client) ListModels() []ModelInfo {
+	out := make([]ModelInfo, 0, len(c.cfg.Models))
+	for alias, mc := range c.cfg.Models {
+		out = append(out, ModelInfo{
+			Alias:   alias,
+			Model:   mc.Model,
+			BaseURL: mc.BaseURL,
+			Pool:    mc.Pool,
+			Kind:    mc.Kind,
+		})
+	}
+	return out
+}
+
+func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteResponse, error) {
+	mc, ok := c.cfg.Models[req.ModelAlias]
+	if !ok {
+		return nil, fmt.Errorf("unknown model alias %q", req.ModelAlias)
+	}
+	userContent := req.Prompt
+	if len(req.ContextFiles) > 0 && req.WorkspacePath != "" {
+		attached, err := readContextFiles(req.WorkspacePath, req.ContextFiles)
+		if err != nil {
+			return nil, err
+		}
+		if attached != "" {
+			userContent = attached + "\n\n" + req.Prompt
+		}
+	}
+
+	messages := make([]map[string]string, 0, 2)
+	if strings.TrimSpace(req.System) != "" {
+		messages = append(messages, map[string]string{"role": "system", "content": req.System})
+	}
+	messages = append(messages, map[string]string{"role": "user", "content": userContent})
+
+	body := map[string]any{
+		"model":    mc.Model,
+		"messages": messages,
+		"stream":   false,
+	}
+	if req.MaxTokens > 0 {
+		body["max_tokens"] = req.MaxTokens
+	}
+	if req.JSONMode {
+		body["response_format"] = map[string]string{"type": "json_object"}
+	}
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal chat request: %w", err)
+	}
+
+	endpoint := strings.TrimRight(mc.BaseURL, "/") + "/chat/completions"
+	timeout := time.Duration(mc.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 120 * time.Second
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("create request: %w", err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	if mc.APIKeyEnv != "" {
+		if key := os.Getenv(mc.APIKeyEnv); key != "" {
+			httpReq.Header.Set("Authorization", "Bearer "+key)
+		}
+	}
+
+	start := time.Now()
+	resp, err := c.http.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("model %q request failed: %w", req.ModelAlias, err)
+	}
+	defer resp.Body.Close()
+	durMS := time.Since(start).Milliseconds()
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read model response: %w", err)
+	}
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.ModelAlias, resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+
+	var parsed struct {
+		Model   string `json:"model"`
+		Choices []struct {
+			Message struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+		Usage struct {
+			PromptTokens     int64 `json:"prompt_tokens"`
+			CompletionTokens int64 `json:"completion_tokens"`
+			TotalTokens      int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, fmt.Errorf("decode model response: %w", err)
+	}
+	if len(parsed.Choices) == 0 {
+		return nil, fmt.Errorf("model %q returned no choices", req.ModelAlias)
+	}
+
+	modelName := parsed.Model
+	if modelName == "" {
+		modelName = mc.Model
+	}
+	if c.quota != nil && mc.Pool != "" {
+		_ = c.quota.RecordUsage(ctx, store.UsageEvent{
+			PoolID:       mc.Pool,
+			AgentID:      "model:" + req.ModelAlias,
+			Model:        modelName,
+			ProjectID:    req.ProjectID,
+			RunID:        req.RunID,
+			InputTokens:  parsed.Usage.PromptTokens,
+			OutputTokens: parsed.Usage.CompletionTokens,
+			DurationMS:   durMS,
+		})
+	}
+
+	return &CompleteResponse{
+		ModelAlias:   req.ModelAlias,
+		Model:        modelName,
+		Content:      parsed.Choices[0].Message.Content,
+		InputTokens:  parsed.Usage.PromptTokens,
+		OutputTokens: parsed.Usage.CompletionTokens,
+		DurationMS:   durMS,
+	}, nil
+}
+
+// ProbeLlamaServer polls llama-server's /props and /slots endpoints and records a local_probe snapshot.
+func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[string]any, error) {
+	mc, ok := c.cfg.Models[modelAlias]
+	if !ok {
+		return nil, fmt.Errorf("unknown model alias %q", modelAlias)
+	}
+	rootURL := strings.TrimSuffix(strings.TrimRight(mc.BaseURL, "/"), "/v1")
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+
+	meta := map[string]any{"base_url": rootURL}
+	var utilPct *float64
+
+	if slotsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/slots"); err == nil {
+		var slots []struct {
+			ID        int  `json:"id"`
+			IsProcess bool `json:"is_processing"`
+			NCtx      int  `json:"n_ctx"`
+		}
+		if json.Unmarshal(slotsRaw, &slots) == nil && len(slots) > 0 {
+			active := 0
+			nCtx := 0
+			for _, sl := range slots {
+				if sl.IsProcess {
+					active++
+				}
+				if sl.NCtx > nCtx {
+					nCtx = sl.NCtx
+				}
+			}
+			pct := float64(active) / float64(len(slots)) * 100.0
+			utilPct = &pct
+			meta["active_slots"] = active
+			meta["total_slots"] = len(slots)
+			meta["n_ctx"] = nCtx
+		}
+	}
+
+	if propsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/props"); err == nil {
+		var props map[string]any
+		if json.Unmarshal(propsRaw, &props) == nil {
+			if modelPath, ok := props["model_path"]; ok {
+				meta["model_path"] = modelPath
+			}
+			if totalSlots, ok := props["total_slots"]; ok {
+				meta["total_slots"] = totalSlots
+			}
+		}
+	}
+
+	rawMeta, _ := json.Marshal(meta)
+	if c.quota != nil && mc.Pool != "" {
+		_ = c.quota.RecordSnapshot(ctx, store.QuotaSnapshot{
+			PoolID:         mc.Pool,
+			WindowKind:     "local",
+			UtilizationPct: utilPct,
+			Source:         quota.SourceLocalProbe,
+			RawMetaJSON:    string(rawMeta),
+			ObservedAt:     time.Now().UTC(),
+		})
+	}
+	return meta, nil
+}
+
+func fetchJSON(ctx context.Context, client *http.Client, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+}
+
+func readContextFiles(workspacePath string, relPaths []string) (string, error) {
+	absRoot, err := filepath.Abs(workspacePath)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	for _, rel := range relPaths {
+		cleaned := filepath.Clean(rel)
+		full := filepath.Join(absRoot, cleaned)
+		if !strings.HasPrefix(full, absRoot+string(os.PathSeparator)) && full != absRoot {
+			return "", fmt.Errorf("context file %q escapes workspace", rel)
+		}
+		data, err := os.ReadFile(full)
+		if err != nil {
+			return "", fmt.Errorf("read context file %q: %w", rel, err)
+		}
+		if len(data) > maxContextFileBytes {
+			data = append(data[:maxContextFileBytes], []byte("\n... [truncated]")...)
+		}
+		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
+	}
+	return b.String(), nil
+}

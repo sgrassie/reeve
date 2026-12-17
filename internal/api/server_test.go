@@ -1,0 +1,122 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/stuart/mousagetes/internal/adapter"
+	"github.com/stuart/mousagetes/internal/config"
+	"github.com/stuart/mousagetes/internal/coordinator"
+	"github.com/stuart/mousagetes/internal/events"
+	"github.com/stuart/mousagetes/internal/gitwt"
+	"github.com/stuart/mousagetes/internal/models"
+	"github.com/stuart/mousagetes/internal/quota"
+	"github.com/stuart/mousagetes/internal/store"
+)
+
+func TestAPIHealthSessionPromptAndQuotaCalibrate(t *testing.T) {
+	ctx := context.Background()
+	repoDir := t.TempDir()
+	cmd := exec.Command("git", "init", "-b", "main")
+	cmd.Dir = repoDir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v (%s)", err, string(out))
+	}
+	_ = os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644)
+	for _, args := range [][]string{{"add", "."}, {"commit", "-m", "init"}} {
+		c := exec.Command("git", args...)
+		c.Dir = repoDir
+		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=T", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=T", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+	}
+
+	cfg := config.Default()
+	cfg.Daemon.WorktreeRoot = t.TempDir()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	qe := quota.NewEngine(st)
+	_ = qe.SyncConfigPools(ctx, cfg)
+	bus := events.NewBus(st)
+	gitMgr := gitwt.NewManager(st, cfg.Daemon.WorktreeRoot)
+	modelClient := models.NewClient(cfg, qe)
+	coord := coordinator.New(cfg, st, gitMgr, bus, qe, modelClient, map[string]adapter.AgentAdapter{
+		"claude": adapter.NewMock("claude", "claude-sub", nil),
+		"codex":  adapter.NewMock("codex", "codex-sub", nil),
+	})
+	srv := NewServer(coord)
+
+	// 1. Health endpoint.
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Create session.
+	createBody, _ := json.Marshal(map[string]any{
+		"project_dir":  repoDir,
+		"title":        "API Test",
+		"orchestrator": "claude",
+	})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions", bytes.NewReader(createBody)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create session expected 201, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Session store.Session `json:"session"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// 3. Send prompt.
+	promptBody, _ := json.Marshal(map[string]any{"prompt": "Check status"})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/sessions/"+created.Session.ID+"/prompt", bytes.NewReader(promptBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("send prompt expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Calibrate quota reset timer and verify summary reflects it.
+	calBody, _ := json.Marshal(map[string]any{"window_kind": "5h", "resets_in": "3h15m"})
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/quota/claude-sub/calibrate", bytes.NewReader(calBody)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("calibrate expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/quota", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("quota expected 200, got %d", rec.Code)
+	}
+	var qResp struct {
+		Pools []quota.PoolStatus `json:"pools"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &qResp)
+	found := false
+	for _, p := range qResp.Pools {
+		if p.Pool.ID == "claude-sub" {
+			found = true
+			w5 := p.Windows["5h"]
+			if w5.Usage.TotalTokens != 150 || w5.ResetsInSec == nil || *w5.ResetsInSec <= 0 {
+				t.Fatalf("unexpected claude-sub 5h window: %+v", w5)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("claude-sub missing from /api/v1/quota")
+	}
+}
