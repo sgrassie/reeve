@@ -50,10 +50,14 @@ function pillSummary(ps: PoolStatus): string {
     return `${label} · ${slots}`
   }
   const w5 = ps.windows['5h']
-  const pct = w5?.utilization_pct !== undefined ? ` ${w5.utilization_pct.toFixed(0)}%` : ''
-  const tok = w5?.utilization_pct === undefined ? ` ${formatTokens(w5?.usage.total_tokens ?? 0)}` : ''
+  const w7 = ps.windows['7d']
+  const fmtWin = (w?: WindowStatus) => {
+    if (!w) return '—'
+    if (w.utilization_pct !== undefined) return `${w.utilization_pct.toFixed(0)}%`
+    return formatTokens(w.usage.total_tokens ?? 0)
+  }
   const reset = w5?.resets_in_sec ? ` ↻${formatResetCountdown(w5.resets_in_sec)}` : ''
-  return `${label}${pct}${tok}${reset}`
+  return `${label} ${fmtWin(w5)} / ${fmtWin(w7)}${reset}`
 }
 
 function orderedWindows(ps: PoolStatus): WindowStatus[] {
