@@ -38,6 +38,14 @@ type Coordinator struct {
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
 
+	// baseCtx is the parent of every run's cancellation; Shutdown cancels it.
+	// runs counts live run contexts. shuttingDown (guarded by mu) stops new
+	// runs from joining runs once Shutdown has started waiting on it.
+	baseCtx      context.Context
+	baseCancel   context.CancelFunc
+	runs         sync.WaitGroup
+	shuttingDown bool
+
 	// workerSlots caps concurrently executing worker runs. Orchestrator runs are
 	// not capped: they may block on synchronous delegations, so capping them
 	// could deadlock.
@@ -72,6 +80,7 @@ func New(
 		cancels:        make(map[string]context.CancelFunc),
 		activeSessions: make(map[string]struct{}),
 	}
+	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
 	if maxRuns <= 0 {
 		maxRuns = defaultMaxConcurrentRuns
@@ -284,12 +293,17 @@ func (c *Coordinator) acquireSession(sessionID string) (func(), error) {
 }
 
 // SendPrompt executes one orchestrator turn for a session using its active orchestrator adapter.
-func (c *Coordinator) SendPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
+// The turn is owned by the daemon, not the caller: once the session is
+// acquired, cancelling ctx does not stop it. Use CancelRun or Shutdown instead.
+func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*store.Run, error) {
 	release, err := c.acquireSession(sessionID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
+	// Bookkeeping must still be written after Shutdown cancels baseCtx, so only
+	// the run itself derives its cancellation from baseCtx (via runContext).
+	ctx := context.WithoutCancel(c.baseCtx)
 	sess, err := c.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -322,22 +336,22 @@ func (c *Coordinator) SendPrompt(ctx context.Context, sessionID, prompt string) 
 		Prompt:      prompt,
 	})
 	if err != nil {
-		_ = c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionError, "")
+		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
 		return nil, err
 	}
 
 	systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
-	runCtx, cleanup := c.runContext(ctx, run.ID)
+	runCtx, cleanup := c.runContext(c.baseCtx, run.ID)
 	defer cleanup()
 	result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
 	extID, output := adapterOutput(result)
 	runErr = c.finishRun(run, mainWS, extID, output, runErr)
 
 	if runErr != nil {
-		_ = c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionError, "")
+		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
 		return run, runErr
 	}
-	if err := c.store.UpdateSessionState(context.WithoutCancel(ctx), sess.ID, store.SessionIdle, extID); err != nil {
+	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
 		return run, err
 	}
 	return c.store.GetRun(ctx, run.ID)
@@ -687,7 +701,7 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 // runWorker owns the worker context and any write lock through checkpoint and teardown.
 func (c *Coordinator) runWorker(ctx context.Context, ad adapter.AgentAdapter, run *store.Run, ws *store.Workspace, resumeExtID, brief string, async bool) (map[string]any, error) {
 	if async {
-		ctx = context.WithoutCancel(ctx)
+		ctx = c.baseCtx
 	}
 	runCtx, cleanup := c.runContext(ctx, run.ID)
 	execute := func() error {
@@ -848,16 +862,34 @@ func (c *Coordinator) RejectMerge(ctx context.Context, mergeID string) error {
 	return nil
 }
 
+// runContext gives a run its cancellable context, derived from ctx and also
+// cancelled when baseCtx is. It registers the cancel func for CancelRun and
+// counts the run for Shutdown. A run created after Shutdown has begun gets an
+// already-cancelled context and is not counted, so runs.Add never races
+// runs.Wait.
 func (c *Coordinator) runContext(ctx context.Context, runID string) (context.Context, func()) {
 	runCtx, cancel := context.WithCancel(ctx)
+	stopBase := context.AfterFunc(c.baseCtx, cancel)
 	c.mu.Lock()
 	c.cancels[runID] = cancel
+	tracked := !c.shuttingDown
+	if tracked {
+		c.runs.Add(1)
+	}
 	c.mu.Unlock()
+	if !tracked {
+		// AfterFunc fires asynchronously; cancel now so the run cannot start.
+		cancel()
+	}
 	return runCtx, func() {
+		stopBase()
 		cancel()
 		c.mu.Lock()
 		delete(c.cancels, runID)
 		c.mu.Unlock()
+		if tracked {
+			c.runs.Done()
+		}
 	}
 }
 
