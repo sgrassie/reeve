@@ -237,15 +237,15 @@ Orchestrator turns (`SendPrompt`) and asynchronous delegations are owned by the 
 
 **Shutdown.** On `SIGINT`/`SIGTERM` the daemon calls `Coordinator.Shutdown`, which cancels every live run and waits for them, bounded by 10 s. Each run is finished as cancelled; a writable run in a non-`main` worktree gets a checkpoint, and every writable run releases its write lock. Runs requested after shutdown has begun are recorded and finish as cancelled without invoking their agent. The HTTP server is stopped afterwards.
 
-**Recovery.** If the daemon dies without shutting down (crash, `SIGKILL`, power loss), the next start runs `Coordinator.RecoverInterrupted` once, after binding the listen address and before serving. Recovery never runs from `store.Open`. It does the following, logging failures and continuing:
+**Recovery.** If the daemon dies without shutting down (crash, `SIGKILL`, power loss), the next start runs `Coordinator.RecoverInterrupted` once, after binding the listen address and before serving. Recovery runs only in the daemon that holds the database lock: an exclusive, non-blocking `flock` on `<db_path>.lock`, which every daemon entry point (`reeve daemon`, `reeve web`, and the TUI's embedded daemon) takes before it opens the store and keeps until the store is closed. Recovery never runs from `store.Open`. It does the following, logging failures and continuing:
 
-1. Terminates leftover agent process groups listed in `run_processes`, only where the OS-reported start time still matches the recorded one, so a recycled pid is never signalled.
+1. Terminates leftover agent process groups listed in `run_processes`, only where the OS-reported start time still matches the recorded one, so a recycled pid is never signalled. If a recorded pid belongs to a live process whose start time cannot be read or does not match, recovery logs a warning and leaves the process alone.
 2. Releases every workspace write lock. Beforehand, a locked workspace other than `main` whose path still exists is checkpointed with the summary `recovered after daemon restart`.
 3. Marks every `running` or `queued` run as `failed` with the error text `interrupted by daemon restart`.
 4. Returns `running` sessions to `idle`, keeping their native external session IDs so they can be resumed.
 5. Deletes the `run_processes` rows.
 
-The standalone daemon recovers after it binds `daemon.listen`. The TUI's embedded daemon recovers only if it bound that configured address; when it falls back to an ephemeral port, another daemon may own the state, so it does not recover.
+A daemon that cannot take the lock logs a warning that another Reeve daemon is using the database, skips recovery, and starts as normal. Which address a daemon listens on does not affect this: two daemons can share one database while they listen on different addresses.
 
 ## 4. Adapters & Quota Engine
 

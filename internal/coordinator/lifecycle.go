@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"syscall"
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
@@ -40,7 +41,8 @@ type RecoveryStats struct {
 }
 
 // RecoverInterrupted repairs state left by a daemon that stopped without
-// cleaning up. Call once, after binding the listen address, before serving.
+// cleaning up. Call once, before serving, and only from the daemon that holds
+// the database lock (store.AcquireDaemonLock).
 // Every step logs failures and carries on.
 func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 	var stats RecoveryStats
@@ -53,8 +55,14 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 	for _, p := range procs {
 		// Only signal a process whose start time matches the recorded one, so
 		// a recycled pid is never touched.
-		started, err := adapter.ProcessStartTime(ctx, p.PID)
+		psCtx, psCancel := context.WithTimeout(ctx, 2*time.Second)
+		started, err := adapter.ProcessStartTime(psCtx, p.PID)
+		psCancel()
 		if err != nil || started != p.StartedAt {
+			if p.PID > 1 && syscall.Kill(p.PID, 0) == nil {
+				slog.Warn("recovery: possible leftover agent process not terminated because its identity could not be confirmed",
+					"run", p.RunID, "pid", p.PID)
+			}
 			continue
 		}
 		if err := adapter.TerminateGroup(p.PID, 2*time.Second); err != nil {

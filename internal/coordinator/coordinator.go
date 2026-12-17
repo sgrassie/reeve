@@ -982,7 +982,9 @@ func (c *Coordinator) executeRun(
 	defer func() { _ = c.store.DeleteRunProcess(context.Background(), run.ID) }()
 	onProcessStart := func(pid int) {
 		bg := context.Background()
-		started, err := adapter.ProcessStartTime(bg, pid)
+		psCtx, psCancel := context.WithTimeout(bg, 2*time.Second)
+		started, err := adapter.ProcessStartTime(psCtx, pid)
+		psCancel()
 		if err != nil {
 			slog.Warn("read agent process start time", "run", run.ID, "pid", pid, "err", err)
 			return

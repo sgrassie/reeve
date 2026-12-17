@@ -20,7 +20,7 @@ func ProcessStartTime(ctx context.Context, pid int) (string, error) {
 		return "", fmt.Errorf("refusing to inspect invalid pid %d", pid)
 	}
 	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", strconv.Itoa(pid))
-	cmd.Env = append(os.Environ(), "LC_ALL=C")
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", fmt.Errorf("ps start time for pid %d: %w", pid, err)
@@ -33,8 +33,8 @@ func ProcessStartTime(ctx context.Context, pid int) (string, error) {
 }
 
 // TerminateGroup sends SIGTERM to the process group led by pid, then SIGKILL
-// once grace has elapsed if the leader is still alive. A missing process is
-// not an error.
+// once grace has elapsed if any member of the group is still alive. A missing
+// process group is not an error.
 func TerminateGroup(pid int, grace time.Duration) error {
 	if pid <= 1 {
 		return fmt.Errorf("refusing to signal invalid pid %d", pid)
@@ -47,12 +47,12 @@ func TerminateGroup(pid int, grace time.Duration) error {
 	}
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
-		if !processAlive(pid) {
+		if !groupAlive(pid) {
 			return nil
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !processAlive(pid) {
+	if !groupAlive(pid) {
 		return nil
 	}
 	if err := syscall.Kill(-pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
@@ -61,7 +61,8 @@ func TerminateGroup(pid int, grace time.Duration) error {
 	return nil
 }
 
-func processAlive(pid int) bool {
-	err := syscall.Kill(pid, 0)
+// groupAlive reports whether any process remains in the group led by pgid.
+func groupAlive(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }

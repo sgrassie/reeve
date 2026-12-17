@@ -1,7 +1,9 @@
 package adapter
 
 import (
+	"bufio"
 	"context"
+	"errors"
 	"os/exec"
 	"syscall"
 	"testing"
@@ -73,6 +75,52 @@ func TestTerminateGroupKillsChildren(t *testing.T) {
 	case <-waited:
 	case <-time.After(2 * time.Second):
 		t.Fatal("process group still running after TerminateGroup")
+	}
+}
+
+// A group member that ignores SIGTERM must still be killed when the leader
+// exits on SIGTERM.
+func TestTerminateGroupKillsMemberIgnoringTerm(t *testing.T) {
+	cmd := exec.Command("sh", "-c", `(trap "" TERM; echo ready; exec sleep 30) & wait`)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+
+	// Wait until the member has installed its SIGTERM ignore.
+	if line, err := bufio.NewReader(out).ReadString('\n'); err != nil || line != "ready\n" {
+		t.Fatalf("read readiness: %q, %v", line, err)
+	}
+
+	waited := make(chan error, 1)
+	go func() { waited <- cmd.Wait() }()
+
+	if err := TerminateGroup(pid, 200*time.Millisecond); err != nil {
+		t.Fatalf("TerminateGroup: %v", err)
+	}
+	select {
+	case <-waited:
+	case <-time.After(2 * time.Second):
+		t.Fatal("group leader still running after TerminateGroup")
+	}
+
+	// The orphaned member is reaped by init; allow it a moment.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Kill(-pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("process group %d still has members after TerminateGroup (kill 0: %v)", pid, err)
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

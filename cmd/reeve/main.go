@@ -66,6 +66,19 @@ func run(args []string) error {
 		return cmdTUI(cfg, cwd, subArgs)
 	}
 
+	// A daemon (`daemon`, or `web` when none is running) holds the database
+	// lock for its whole life. Defer the release before opening the store so
+	// the store is closed first.
+	ownsDB := false
+	if subcmd == "daemon" || subcmd == "web" {
+		release, owns, err := store.AcquireDaemonLock(cfg.Daemon.DBPath)
+		if err != nil {
+			return fmt.Errorf("acquire daemon lock: %w", err)
+		}
+		defer release()
+		ownsDB = owns
+	}
+
 	st, err := store.Open(cfg.Daemon.DBPath)
 	if err != nil {
 		return fmt.Errorf("open store: %w", err)
@@ -80,9 +93,9 @@ func run(args []string) error {
 
 	switch subcmd {
 	case "daemon":
-		return runDaemon(cfg, coord, cwd)
+		return runDaemon(cfg, coord, cwd, ownsDB)
 	case "web":
-		return cmdWeb(cfg, coord, cwd, subArgs)
+		return cmdWeb(cfg, coord, cwd, subArgs, ownsDB)
 	case "status":
 		return cmdStatus(ctx, coord)
 	case "quota":
@@ -149,31 +162,32 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	probeCancel()
 
 	if probeErr != nil {
+		releaseLock, ownsDB, err := store.AcquireDaemonLock(cfg.Daemon.DBPath)
+		if err != nil {
+			return fmt.Errorf("acquire daemon lock: %w", err)
+		}
 		st, err := store.Open(cfg.Daemon.DBPath)
 		if err != nil {
+			releaseLock()
 			return fmt.Errorf("open store for embedded daemon: %w", err)
 		}
 		coord, _, err := initCoordinator(context.Background(), cfg, st)
 		if err != nil {
 			st.Close()
+			releaseLock()
 			return err
 		}
 
-		// Recover only when we hold the configured address; a fallback listener
-		// means another process owns it, and its runs are not ours to repair.
-		ownsConfiguredAddr := true
 		ln, err := net.Listen("tcp", cfg.Daemon.Listen)
 		if err != nil {
-			ownsConfiguredAddr = false
 			ln, err = net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
 				st.Close()
+				releaseLock()
 				return fmt.Errorf("listen embedded daemon: %w", err)
 			}
 		}
-		if ownsConfiguredAddr {
-			coord.RecoverInterrupted(context.Background())
-		}
+		recoverIfDBOwner(coord, ownsDB, cfg.Daemon.DBPath)
 		addr := ln.Addr().String()
 		coord.SetMCPBaseURL("http://" + addr + "/mcp")
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
@@ -189,15 +203,12 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		cl = client.New("http://" + addr).WithToken(token)
 		stopEmbedded = func() {
 			probeLoopCancel()
-			runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
-			if err := coord.Shutdown(runCtx); err != nil {
-				slog.Warn("coordinator shutdown", "error", err)
-			}
-			runCancel()
+			shutdownCoordinator(coord)
 			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			_ = httpSrv.Shutdown(shutCtx)
 			_ = st.Close()
+			releaseLock()
 		}
 		defer stopEmbedded()
 	}
@@ -216,7 +227,28 @@ func newAPIHandler(cfg *config.Config, coord *coordinator.Coordinator, cwd, toke
 		WithDevCORS(cfg.Daemon.DevCORS)
 }
 
-func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) error {
+// recoverIfDBOwner runs start-up recovery only when this process holds the
+// database lock (store.AcquireDaemonLock). Otherwise another live daemon may
+// be running the agents recorded in the database, so recovery is skipped.
+func recoverIfDBOwner(coord *coordinator.Coordinator, ownsDB bool, dbPath string) {
+	if !ownsDB {
+		slog.Warn("another Reeve daemon is using this database; skipped recovery of interrupted runs", "db", dbPath)
+		return
+	}
+	coord.RecoverInterrupted(context.Background())
+}
+
+// shutdownCoordinator cancels every live run and waits up to 10 s for them
+// to finish.
+func shutdownCoordinator(coord *coordinator.Coordinator) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := coord.Shutdown(ctx); err != nil {
+		slog.Warn("coordinator shutdown", "error", err)
+	}
+}
+
+func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, ownsDB bool) error {
 	token, err := cfg.Daemon.LoadOrCreateAPIToken()
 	if err != nil {
 		return err
@@ -232,7 +264,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 		return fmt.Errorf("listen %s: %w", cfg.Daemon.Listen, err)
 	}
 	coord.SetMCPBaseURL("http://" + ln.Addr().String() + "/mcp")
-	coord.RecoverInterrupted(context.Background())
+	recoverIfDBOwner(coord, ownsDB, cfg.Daemon.DBPath)
 
 	httpSrv := &http.Server{
 		Handler:           logRequests(newAPIHandler(cfg, coord, cwd, token)),
@@ -257,20 +289,20 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string) e
 
 	select {
 	case err := <-errCh:
+		shutdownCoordinator(coord)
 		return err
 	case <-ctx.Done():
-		runCtx, runCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		if err := coord.Shutdown(runCtx); err != nil {
-			slog.Warn("coordinator shutdown", "error", err)
-		}
-		runCancel()
+		// Restore default signal handling so a second SIGINT/SIGTERM kills
+		// the process instead of waiting for shutdown.
+		stop()
+		shutdownCoordinator(coord)
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		return httpSrv.Shutdown(shutdownCtx)
 	}
 }
 
-func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args []string) error {
+func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args []string, ownsDB bool) error {
 	fs := flag.NewFlagSet("web", flag.ContinueOnError)
 	noOpen := fs.Bool("no-open", false, "do not launch the system browser automatically")
 	if err := fs.Parse(args); err != nil {
@@ -301,7 +333,7 @@ func cmdWeb(cfg *config.Config, coord *coordinator.Coordinator, cwd string, args
 			openBrowser(loginURL)
 		}()
 	}
-	return runDaemon(cfg, coord, cwd)
+	return runDaemon(cfg, coord, cwd, ownsDB)
 }
 
 func openBrowser(url string) {
