@@ -118,12 +118,12 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
         <strong>CLI Agent Health</strong>
         <div class="list-rows">
           <div v-for="a in agents" :key="a.agent_id" class="list-row">
-            <div>
+            <div class="row-main">
               <strong class="mono">{{ a.agent_id }}</strong>
-              <span class="muted mono" style="margin-left: 8px; font-size: 12px">{{ a.binary }}</span>
+              <div class="muted mono row-sub" :title="a.binary">{{ a.binary }}</div>
             </div>
-            <div>
-              <span class="badge" style="margin-right: 6px">{{ a.pool }}</span>
+            <div class="row-badges">
+              <span class="badge">{{ a.pool }}</span>
               <span class="badge" :class="a.installed ? 'green' : 'red'">
                 {{ a.installed ? 'installed' : 'missing' }}
               </span>
@@ -136,11 +136,13 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
         <strong>Delegatable Models &amp; Manual Calibration</strong>
         <div class="list-rows" style="margin-bottom: 14px">
           <div v-for="m in models" :key="m.alias" class="list-row">
-            <div>
+            <div class="row-main">
               <strong class="mono">{{ m.alias }}</strong>
-              <span class="muted mono" style="margin-left: 8px; font-size: 12px">{{ m.base_url }}</span>
+              <div class="muted mono row-sub">{{ m.base_url }}</div>
             </div>
-            <span class="badge primary">{{ m.kind }}</span>
+            <div class="row-badges">
+              <span class="badge primary">{{ m.kind }}</span>
+            </div>
           </div>
         </div>
 
@@ -152,8 +154,8 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
             <option value="5h">5h</option>
             <option value="7d">7d</option>
           </select>
-          <input v-model="calResetsIn" placeholder="e.g. 3h15m" />
-          <button type="submit">Calibrate Reset</button>
+          <input v-model="calResetsIn" placeholder="e.g. 3h15m" style="width: 96px" />
+          <button type="submit" style="white-space: nowrap">Calibrate Reset</button>
         </form>
       </section>
     </div>
@@ -173,7 +175,7 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
 }
 .pool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 .pool-card {
@@ -216,14 +218,33 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 6px 8px;
+  gap: 12px;
+  padding: 8px 10px;
   border-radius: 6px;
   background: var(--bg);
   border: 1px solid var(--border);
 }
+.row-main {
+  min-width: 0;
+  flex: 1;
+}
+.row-sub {
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
 .cal-form {
-  display: grid;
-  grid-template-columns: 1fr 70px 100px auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 6px;
 }
 </style>
