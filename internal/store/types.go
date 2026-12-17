@@ -42,6 +42,8 @@ const (
 	MergeStatusPending  = "pending"
 	MergeStatusApproved = "approved"
 	MergeStatusRejected = "rejected"
+
+	SettingLastActiveProjectID = "last_active_project_id"
 )
 
 type Project struct {

@@ -42,6 +42,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ root_path: rootPath, orchestrator }),
     }),
+  setActiveProject: (projectId: string) =>
+    req<{ active_project_id: string; project: Project }>('/api/v1/projects/active', {
+      method: 'PUT',
+      body: JSON.stringify({ project_id: projectId }),
+    }),
   listSessions: (projectId: string) =>
     req<{ sessions: Session[] }>(`/api/v1/sessions?project_id=${encodeURIComponent(projectId)}`).then(
       (r) => r.sessions || [],

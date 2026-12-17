@@ -596,3 +596,71 @@ func TestEndToEndOrchestrationHandoffAndMergeApproval(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorTracksLastActiveProject(t *testing.T) {
+	ctx := context.Background()
+	repoA := initRepo(t)
+	repoB := initRepo(t)
+
+	cfg := config.Default()
+	cfg.Daemon.WorktreeRoot = t.TempDir()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	qe := quota.NewEngine(st)
+	bus := events.NewBus(st)
+	gitMgr := gitwt.NewManager(st, cfg.Daemon.WorktreeRoot)
+	modelClient := models.NewClient(cfg, qe)
+	coord := New(cfg, st, gitMgr, bus, qe, modelClient, map[string]adapter.AgentAdapter{
+		"claude": adapter.NewMock("claude", "claude-sub", nil),
+		"codex":  adapter.NewMock("codex", "codex-sub", nil),
+	})
+
+	if id, err := coord.LastActiveProjectID(ctx); err != nil || id != "" {
+		t.Fatalf("expected empty initial last active project, got %q (err=%v)", id, err)
+	}
+
+	projA, _, err := coord.EnsureProject(ctx, repoA, "claude")
+	if err != nil {
+		t.Fatalf("EnsureProject A: %v", err)
+	}
+	if id, err := coord.LastActiveProjectID(ctx); err != nil || id != projA.ID {
+		t.Fatalf("expected last active %q after EnsureProject A, got %q (err=%v)", projA.ID, id, err)
+	}
+
+	projB, sessB, err := coord.CreateSession(ctx, repoB, "B session", "claude", "")
+	if err != nil {
+		t.Fatalf("CreateSession B: %v", err)
+	}
+	if id, err := coord.LastActiveProjectID(ctx); err != nil || id != projB.ID {
+		t.Fatalf("expected last active %q after CreateSession B, got %q (err=%v)", projB.ID, id, err)
+	}
+
+	// Explicit switch back to project A.
+	got, err := coord.SetActiveProject(ctx, projA.ID)
+	if err != nil {
+		t.Fatalf("SetActiveProject A: %v", err)
+	}
+	if got.ID != projA.ID {
+		t.Fatalf("expected project %q, got %q", projA.ID, got.ID)
+	}
+	if id, err := coord.LastActiveProjectID(ctx); err != nil || id != projA.ID {
+		t.Fatalf("expected last active %q after SetActiveProject A, got %q (err=%v)", projA.ID, id, err)
+	}
+
+	// Switching orchestrator on project B's session marks project B active.
+	if _, err := coord.SwitchOrchestrator(ctx, sessB.ID, "codex", ""); err != nil {
+		t.Fatalf("SwitchOrchestrator B: %v", err)
+	}
+	if id, err := coord.LastActiveProjectID(ctx); err != nil || id != projB.ID {
+		t.Fatalf("expected last active %q after SwitchOrchestrator B, got %q (err=%v)", projB.ID, id, err)
+	}
+
+	// Setting an unknown project ID returns store.ErrNotFound.
+	if _, err := coord.SetActiveProject(ctx, "proj_nonexistent"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for unknown project, got %v", err)
+	}
+}

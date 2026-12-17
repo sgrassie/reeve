@@ -252,7 +252,7 @@ async function selectSession(sess: Session) {
   await refreshSession()
 }
 
-async function selectProject(project: Project) {
+async function selectProject(project: Project, persist = true) {
   resetSession()
   const version = contextVersion
   activeProject.value = project
@@ -261,6 +261,13 @@ async function selectProject(project: Project) {
   merges.value = []
   memory.value = []
   loading.value = true
+  if (persist) {
+    try {
+      await api.setActiveProject(project.id)
+    } catch (err) {
+      notify((err as Error).message, 'error')
+    }
+  }
   await refreshProjectData()
   if (version !== contextVersion) return
   if (sessions.value.length) await selectSession(sessions.value[0])
@@ -273,7 +280,8 @@ async function selectProject(project: Project) {
 async function onProjectAdded(project: Project) {
   showProjectBrowser.value = false
   if (!projects.value.some(p => p.id === project.id)) projects.value.push(project)
-  await selectProject(project)
+  await selectProject(project, false)
+  notify(`Opened project "${project.name}"`)
 }
 
 function onProjectSelect(ev: Event) {
@@ -358,8 +366,12 @@ async function bootstrap() {
     defaultProjectDir.value = bs.default_project_dir
     defaultOrchestrator.value = bs.default_orchestrator
     projects.value = projs
-    if (projs.length) await selectProject(projs[0])
-    else if (defaultProjectDir.value) await createSession({ projectDir: defaultProjectDir.value })
+    if (projs.length) {
+      const restored = bs.last_active_project_id
+        ? projs.find((p) => p.id === bs.last_active_project_id)
+        : undefined
+      await selectProject(restored || projs[0], !restored)
+    } else if (defaultProjectDir.value) await createSession({ projectDir: defaultProjectDir.value })
   } catch (err) {
     report(err)
   } finally {

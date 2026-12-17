@@ -156,6 +156,7 @@ export interface BootstrapResponse {
   default_project_dir: string
   default_orchestrator: string
   require_merge_approval: boolean
+  last_active_project_id?: string
 }
 
 export interface BrowseEntry {
