@@ -21,11 +21,19 @@ const pillLabels: Record<string, string> = {
   'agy-sub': 'Antigravity',
   'claude-sub': 'Claude',
   'codex-sub': 'Codex',
+  'opencode-sub': 'OpenCode',
   'local-llama': 'local-llama',
 }
 
 function pillLabel(ps: PoolStatus): string {
   return pillLabels[ps.pool.id] || ps.pool.display_name || ps.pool.id
+}
+
+function formatTinyTokens(n: number): string {
+  if (!n) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`
+  return String(n)
 }
 
 function pillClass(ps: PoolStatus): string {
@@ -42,22 +50,38 @@ function pillSummary(ps: PoolStatus): string {
   const label = pillLabel(ps)
   if (ps.pool.plan_type === 'sub_shared') {
     const w = ps.windows['shared']
-    return `${label} ${formatTokens(w?.usage.total_tokens ?? 0)}`
+    return `${label} ${formatTinyTokens(w?.usage.total_tokens ?? 0)}`
   }
   if (ps.pool.plan_type === 'local') {
     const w = ps.windows['local']
-    const slots = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}% slots` : 'local'
-    return `${label} · ${slots}`
+    const meta = parseMeta(w?.raw_meta_json)
+    if (typeof meta.total_slots === 'number') {
+      return `${label} ${meta.active_slots ?? 0}/${meta.total_slots}`
+    }
+    const pct = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}%` : 'ok'
+    return `${label} ${pct}`
   }
   const w5 = ps.windows['5h']
   const w7 = ps.windows['7d']
-  const fmtWin = (w?: WindowStatus) => {
-    if (!w) return '—'
-    if (w.utilization_pct !== undefined) return `${w.utilization_pct.toFixed(0)}%`
-    return formatTokens(w.usage.total_tokens ?? 0)
+  if (w5?.utilization_pct !== undefined && w7?.utilization_pct !== undefined) {
+    return `${label} ${w5.utilization_pct.toFixed(0)}/${w7.utilization_pct.toFixed(0)}%`
   }
-  const reset = w5?.resets_in_sec ? ` ↻${formatResetCountdown(w5.resets_in_sec)}` : ''
-  return `${label} ${fmtWin(w5)} / ${fmtWin(w7)}${reset}`
+  const fmtWin = (w?: WindowStatus) => {
+    if (!w) return '0'
+    if (w.utilization_pct !== undefined) return `${w.utilization_pct.toFixed(0)}%`
+    return formatTinyTokens(w.usage.total_tokens ?? 0)
+  }
+  return `${label} ${fmtWin(w5)}/${fmtWin(w7)}`
+}
+
+function pillTooltip(ps: PoolStatus): string {
+  const label = pillLabel(ps)
+  if (ps.pool.plan_type === 'local') {
+    return `${label} — click for server details`
+  }
+  const w5 = ps.windows['5h']
+  const reset = w5?.resets_in_sec ? ` · 5h resets in ${formatResetCountdown(w5.resets_in_sec)}` : ''
+  return `${label} (5h / 7d)${reset} — click for details`
 }
 
 function orderedWindows(ps: PoolStatus): WindowStatus[] {
@@ -168,10 +192,10 @@ onBeforeUnmount(() => {
         class="quota-pill mono"
         :class="[pillClass(ps), { active: openPoolId === ps.pool.id }]"
         :aria-expanded="openPoolId === ps.pool.id"
+        :title="pillTooltip(ps)"
         @click.stop="togglePool(ps.pool.id)"
       >
         <span>{{ pillSummary(ps) }}</span>
-        <span class="caret">{{ openPoolId === ps.pool.id ? '▴' : '▾' }}</span>
       </button>
 
       <div v-if="openPoolId === ps.pool.id" class="popover" @click.stop>
@@ -258,7 +282,7 @@ onBeforeUnmount(() => {
 .quota-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 .pill-wrap {
   position: relative;
@@ -266,13 +290,14 @@ onBeforeUnmount(() => {
 .quota-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 10px;
+  gap: 4px;
+  padding: 2px 8px;
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   border: 1px solid var(--border);
   background: var(--bg-panel);
+  white-space: nowrap;
 }
 .quota-pill.green {
   color: var(--green);
