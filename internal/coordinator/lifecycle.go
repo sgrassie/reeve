@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/store"
 )
 
 // Shutdown cancels every live run and waits for them to finish, bounded by ctx.
@@ -91,7 +92,7 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 		stats.WorkspacesUnlocked++
 	}
 
-	if n, err := st.FailInterruptedRuns(ctx, "interrupted by daemon restart"); err != nil {
+	if n, err := st.FailInterruptedRuns(ctx, store.InterruptedByDaemonRestart); err != nil {
 		slog.Warn("recovery: fail interrupted runs", "err", err)
 	} else {
 		stats.RunsFailed = int(n)

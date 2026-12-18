@@ -66,13 +66,14 @@ type PoolConfig struct {
 }
 
 type AgentConfig struct {
-	Binary        string            `toml:"binary"`
-	Pool          string            `toml:"pool"`
-	DefaultModel  string            `toml:"default_model"`
-	ModelChoices  []string          `toml:"model_choices"`
-	DefaultSafety string            `toml:"default_safety"`
-	ExtraArgs     []string          `toml:"extra_args"`
-	Env           map[string]string `toml:"env"`
+	Binary         string              `toml:"binary"`
+	Pool           string              `toml:"pool"`
+	DefaultModel   string              `toml:"default_model"`
+	ModelChoices   []string            `toml:"model_choices"`
+	ModelStrengths map[string][]string `toml:"model_strengths"`
+	DefaultSafety  string              `toml:"default_safety"`
+	ExtraArgs      []string            `toml:"extra_args"`
+	Env            map[string]string   `toml:"env"`
 }
 
 type ModelConfig struct {
@@ -273,6 +274,12 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		}
 		if metadata.IsDefined("agents", k, "model_choices") {
 			existing.ModelChoices = append([]string(nil), v.ModelChoices...)
+		}
+		for model, strengths := range v.ModelStrengths {
+			if existing.ModelStrengths == nil {
+				existing.ModelStrengths = make(map[string][]string)
+			}
+			existing.ModelStrengths[model] = append([]string(nil), strengths...)
 		}
 		if v.DefaultSafety != "" {
 			existing.DefaultSafety = v.DefaultSafety

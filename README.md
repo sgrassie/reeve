@@ -66,6 +66,7 @@ reeve daemon
 
 # Inspect installed CLIs, models, and quota pools
 reeve status
+reeve recommend "Debug the failing integration tests"
 reeve quota probe
 reeve quota calibrate --window 5h --resets-in 3h15m claude-sub
 
@@ -90,6 +91,23 @@ In the Web UI, use the picker below the prompt to select an orchestrator and a C
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
+
+## Agent recommendations
+
+`reeve recommend "task description"` ranks agent and model candidates for the current project. Recommendations are advisory and never start a run. The session API accepts `POST /api/v1/sessions/{id}/recommend` with `{"prompt":"task description"}` and returns the task kind and ranked candidates with their reasons.
+
+Ranking considers configured model strengths, the most constrained known quota window and its provenance, and recent similar task outcomes. It uses up to 200 project outcomes from the past 30 days and ignores cancellations. Confirmed quota blocks rank below other options and are marked `blocked` in the CLI and API output. Estimates contribute to quota pressure. Project and model defaults break evidence ties.
+
+In the Web UI, enter a task and select **Recommend agent** to inspect the ranked candidates and their reasons. Select **Apply** to choose an agent and model without sending the prompt. Review the selection and send the prompt when ready. The history signal measures whether runs completed, which does not establish the quality of their results.
+
+Model strengths can be configured per agent in `.reeve/config.toml` or the global configuration.
+
+```toml
+[agents.codex.model_strengths]
+"gpt-6.3-astra" = ["debugging", "testing"]
+```
+
+Use the model ID from the agent's `default_model` or `model_choices`, or an empty string for its native default. Task kinds are `architecture`, `debugging`, `testing`, `review`, `refactoring`, `documentation`, `frontend`, `implementation` and `general`.
 
 ## Configuration
 

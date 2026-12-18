@@ -98,6 +98,8 @@ func run(args []string) error {
 		return cmdWeb(cfg, coord, cwd, subArgs, ownsDB)
 	case "status":
 		return cmdStatus(ctx, coord)
+	case "recommend":
+		return cmdRecommend(ctx, coord, gitMgr, cwd, subArgs)
 	case "quota":
 		return cmdQuota(ctx, coord, subArgs)
 	case "memory":
@@ -359,6 +361,27 @@ func cmdStatus(ctx context.Context, coord *coordinator.Coordinator) error {
 	return nil
 }
 
+func cmdRecommend(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gitwt.Manager, cwd string, args []string) error {
+	prompt := strings.TrimSpace(strings.Join(args, " "))
+	if prompt == "" {
+		return errors.New("usage: reeve recommend <task>")
+	}
+	proj, _, err := gitMgr.EnsureProject(ctx, cwd, coord.Config().Daemon.DefaultOrchestrator)
+	if err != nil {
+		return err
+	}
+	rec, err := coord.RecommendAgent(ctx, proj.ID, prompt)
+	if err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	fmt.Println(string(b))
+	return nil
+}
+
 func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string) error {
 	if len(args) > 0 && args[0] == "probe" {
 		results := coord.ProbeQuotas(ctx)
@@ -616,6 +639,7 @@ Usage:
   reeve web [--no-open]                     Serve and open the embedded Vue 3 Web UI
   reeve daemon                              Start reeved (Web UI, HTTP/SSE, and scoped MCP server)
   reeve status                              Show agent health, models, and quota pools
+  reeve recommend <task>                    Suggest agents and models for a task
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   reeve memory [list|search|put|promote]    Manage shared project memory
   reeve worktree [list|diff|checkpoint|checkpoints|compare|approve-merge]

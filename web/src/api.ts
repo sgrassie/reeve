@@ -8,6 +8,7 @@ import type {
   PendingMerge,
   PoolStatus,
   Project,
+  RouteRecommendation,
   Run,
   RunEvent,
   Session,
@@ -106,6 +107,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }).then((r) => r.run),
+  recommendAgent: (sessionId: string, prompt: string) =>
+    req<RouteRecommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    }),
   switchOrchestrator: (sessionId: string, agent: string, model = '') =>
     req<{ session: Session }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/orchestrator`, {
       method: 'POST',

@@ -34,6 +34,12 @@ func TestWorktreeCheckpointCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := cmdRecommend(ctx, coord, manager, repo, nil); err == nil {
+		t.Fatal("expected empty recommendation prompt error")
+	}
+	if err := cmdRecommend(ctx, coord, manager, repo, []string{"debug", "failing tests"}); err != nil {
+		t.Fatalf("recommend: %v", err)
+	}
 	run := func(args ...string) error { return cmdWorktree(ctx, coord, manager, repo, args) }
 	if err := run("checkpoint", "main", "first"); err != nil {
 		t.Fatal(err)

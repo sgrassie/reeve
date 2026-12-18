@@ -19,14 +19,15 @@ const (
 )
 
 type WindowStatus struct {
-	WindowKind     string           `json:"window_kind"`
-	Usage          store.UsageTotals `json:"usage"`
-	SoftLimit      int64            `json:"soft_limit,omitempty"`
-	UtilizationPct *float64         `json:"utilization_pct,omitempty"`
-	ResetsAt       *time.Time       `json:"resets_at,omitempty"`
-	ResetsInSec    *int64           `json:"resets_in_sec,omitempty"`
-	Source         string           `json:"source"`
-	RawMetaJSON    string           `json:"raw_meta_json,omitempty"`
+	WindowKind        string            `json:"window_kind"`
+	Usage             store.UsageTotals `json:"usage"`
+	SoftLimit         int64             `json:"soft_limit,omitempty"`
+	UtilizationSource string            `json:"-"`
+	UtilizationPct    *float64          `json:"utilization_pct,omitempty"`
+	ResetsAt          *time.Time        `json:"resets_at,omitempty"`
+	ResetsInSec       *int64            `json:"resets_in_sec,omitempty"`
+	Source            string            `json:"source"`
+	RawMetaJSON       string            `json:"raw_meta_json,omitempty"`
 }
 
 type PoolStatus struct {
@@ -118,6 +119,7 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 			}
 			if snap, ok := snaps["shared"]; ok {
 				ws.UtilizationPct = snap.UtilizationPct
+				ws.UtilizationSource = snap.Source
 				ws.Source = snap.Source
 				ws.RawMetaJSON = snap.RawMetaJSON
 			}
@@ -131,6 +133,7 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 			}
 			if snap, ok := snaps["local"]; ok {
 				ws.UtilizationPct = snap.UtilizationPct
+				ws.UtilizationSource = snap.Source
 				ws.Source = snap.Source
 				ws.RawMetaJSON = snap.RawMetaJSON
 			}
@@ -181,6 +184,7 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 		if !windowAlreadyReset && snap.UtilizationPct != nil && snap.ObservedAt.After(now.Add(-dur)) {
 			pct := *snap.UtilizationPct
 			ws.UtilizationPct = &pct
+			ws.UtilizationSource = snap.Source
 			if ws.Source == SourceEstimated {
 				ws.Source = snap.Source
 			}
@@ -207,6 +211,7 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 			pct = 100
 		}
 		ws.UtilizationPct = &pct
+		ws.UtilizationSource = SourceEstimated
 	}
 	return ws
 }

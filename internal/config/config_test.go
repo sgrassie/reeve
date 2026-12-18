@@ -23,6 +23,10 @@ soft_limit_5h = 500000
 [agents.claude]
 default_model = "custom-claude"
 model_choices = ["custom-claude", "another-claude"]
+
+[agents.claude.model_strengths]
+"custom-claude" = ["architecture", "review"]
+"another-claude" = ["testing"]
 `
 	projectTOML := `
 [daemon]
@@ -32,6 +36,10 @@ require_merge_approval = false
 [agents.claude]
 default_model = ""
 model_choices = []
+
+[agents.claude.model_strengths]
+"custom-claude" = []
+"project-claude" = ["debugging"]
 
 [agents.codex]
 default_model = "custom-codex"
@@ -73,6 +81,12 @@ kind = "openai"
 	}
 	if claude := cfg.Agents["claude"]; claude.DefaultModel != "" || len(claude.ModelChoices) != 0 {
 		t.Fatalf("project should clear inherited model settings: %+v", claude)
+	}
+	strengths := cfg.Agents["claude"].ModelStrengths
+	if cleared, exists := strengths["custom-claude"]; !exists || len(cleared) != 0 ||
+		!slices.Equal(strengths["another-claude"], []string{"testing"}) ||
+		!slices.Equal(strengths["project-claude"], []string{"debugging"}) {
+		t.Fatalf("model strengths should overlay by model: %+v", strengths)
 	}
 	if codex := cfg.Agents["codex"]; codex.DefaultModel != "custom-codex" || !slices.Equal(codex.ModelChoices, []string{"gpt-6.3-astra"}) {
 		t.Fatalf("custom default should preserve built-in model suggestions: %+v", codex)

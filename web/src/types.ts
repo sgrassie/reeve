@@ -60,6 +60,19 @@ export interface Project {
   created_at: string
 }
 
+export interface RouteCandidate {
+  agent_id: string
+  model: string
+  pool: string
+  reasons: string[]
+  blocked?: boolean
+}
+
+export interface RouteRecommendation {
+  task_kind: string
+  candidates: RouteCandidate[]
+}
+
 export interface Session {
   id: string
   project_id: string

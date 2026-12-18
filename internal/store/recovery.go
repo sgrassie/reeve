@@ -72,6 +72,8 @@ func (s *Store) ListLockedWorkspaces(ctx context.Context) ([]*Workspace, error) 
 	return out, rows.Err()
 }
 
+const InterruptedByDaemonRestart = "interrupted by daemon restart"
+
 // FailInterruptedRuns marks every running or queued run as failed with message
 // and returns how many changed.
 func (s *Store) FailInterruptedRuns(ctx context.Context, message string) (int64, error) {

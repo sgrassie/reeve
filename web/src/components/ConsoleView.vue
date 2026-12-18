@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
-import type { AgentHealth, ModelInfo, Project, Run, Session, SSEEnvelope } from '../types'
+import type { AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope } from '../types'
 import { askConfirm } from '../composables/useConfirm'
 import AppIcon from './AppIcon.vue'
 import ChatActivity from './ChatActivity.vue'
@@ -49,6 +49,43 @@ const prompt = computed({
   get: () => drafts.value[sessionID.value] || '',
   set: (value: string) => { drafts.value[sessionID.value] = value },
 })
+const recommendation = ref<RouteRecommendation>()
+const recommending = ref(false)
+const recommendationError = ref('')
+const topCandidate = computed(() => recommendation.value?.candidates?.find((candidate) => !candidate.blocked))
+let recommendationRequest = 0
+
+function clearRecommendation() {
+  recommendationRequest++
+  recommendation.value = undefined
+  recommendationError.value = ''
+  recommending.value = false
+}
+
+watch([sessionID, prompt], clearRecommendation, { flush: 'sync' })
+onBeforeUnmount(clearRecommendation)
+
+async function recommendAgent() {
+  if (!sessionID.value || !prompt.value.trim() || recommending.value) return
+  const request = ++recommendationRequest
+  recommendation.value = undefined
+  recommendationError.value = ''
+  recommending.value = true
+  try {
+    const result = await api.recommendAgent(sessionID.value, prompt.value.trim())
+    if (request === recommendationRequest) recommendation.value = result
+  } catch (err) {
+    if (request === recommendationRequest) recommendationError.value = (err as Error).message
+  } finally {
+    if (request === recommendationRequest) recommending.value = false
+  }
+}
+
+function isCurrentRoute(candidate: RouteCandidate) {
+  return props.session?.orchestrator_agent === candidate.agent_id &&
+    (props.session?.orchestrator_model || '') === candidate.model
+}
+
 const turns = computed(() => buildThread(props.runs, props.runEvents))
 const delegates = computed(() => props.runs.filter(run => run.role !== 'orchestrator').slice().reverse())
 const activeDelegates = computed(() => delegates.value.filter(run => isRunning(run.status)).length)
@@ -299,11 +336,68 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
           />
           <div class="compose-controls">
             <OrchestratorPicker :session="session" :agents="agents" :disabled="Boolean(submission) || loading" :switching="switching" @change="(agent, model) => emit('switchOrchestrator', agent, model)" />
+            <button
+              class="recommend-button"
+              type="button"
+              :disabled="!session || !prompt.trim() || recommending || Boolean(submission) || loading"
+              @click="recommendAgent"
+            >
+              Recommend agent
+            </button>
             <span class="shortcut" aria-hidden="true">{{ /Mac/.test(userPlatform) ? '⌘' : 'Ctrl' }} + ↵</span>
             <button class="primary send" type="button" :disabled="!canSend" aria-label="Send message" @click="submitPrompt">
               <span>Send</span><AppIcon name="arrowUp" :size="16" />
             </button>
           </div>
+          <div v-if="recommending" class="recommend-message" role="status">Finding an agent for this draft…</div>
+          <div v-else-if="recommendationError" class="recommend-message" role="alert">
+            Could not recommend an agent. {{ recommendationError }}
+          </div>
+          <section v-else-if="recommendation" class="agent-recommendation" aria-label="Agent recommendation">
+            <header class="recommend-heading">
+              <div role="status">
+                <strong>Agent recommendation</strong>
+                <span v-if="recommendation.task_kind" class="task-kind">{{ recommendation.task_kind.replace(/[_-]/g, ' ') }}</span>
+              </div>
+              <button type="button" class="icon-button" aria-label="Dismiss recommendation" @click="clearRecommendation">
+                <AppIcon name="x" :size="15" />
+              </button>
+            </header>
+            <p v-if="!recommendation.candidates?.length" class="muted">No agents are available for this draft.</p>
+            <p v-else-if="!topCandidate" class="blocked-status" role="status">
+              All candidate agents are blocked by quota limits.
+            </p>
+            <ol v-if="recommendation.candidates?.length" class="recommend-candidates">
+              <li
+                v-for="candidate in recommendation.candidates"
+                :key="JSON.stringify([candidate.agent_id, candidate.model, candidate.pool])"
+                :class="{ 'recommended-route': candidate === topCandidate }"
+              >
+                <div class="recommend-heading">
+                  <div>
+                    <div v-if="candidate === topCandidate" class="top-pick">Top pick</div>
+                    <strong>{{ agentName(candidate.agent_id) }}</strong>
+                    <span class="candidate-model">{{ candidate.model ? modelName(candidate.model) : 'CLI default' }}</span>
+                  </div>
+                  <span v-if="candidate.blocked" class="blocked-status">Quota blocked</span>
+                  <span v-else-if="isCurrentRoute(candidate)" class="muted">In use</span>
+                  <button
+                    v-else
+                    type="button"
+                    :disabled="switching || Boolean(submission) || loading"
+                    :aria-label="`Apply ${agentName(candidate.agent_id)} with ${candidate.model ? modelName(candidate.model) : 'CLI default'}`"
+                    @click="emit('switchOrchestrator', candidate.agent_id, candidate.model)"
+                  >
+                    Apply
+                  </button>
+                </div>
+                <div v-if="candidate.pool" class="muted candidate-pool">Quota pool <span class="mono">{{ candidate.pool }}</span></div>
+                <ul v-if="candidate.reasons?.length" class="candidate-reasons">
+                  <li v-for="reason in candidate.reasons" :key="reason">{{ reason }}</li>
+                </ul>
+              </li>
+            </ol>
+          </section>
         </div>
       </div>
     </section>
@@ -422,7 +516,22 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .composer { border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-elev); }
 .composer:focus-within { border-color: var(--primary); }
 .composer textarea { background: transparent; border: 0; display: block; width: 100%; resize: vertical; min-height: 58px; max-height: 32vh; padding: 12px 13px 3px; }
-.compose-controls { display: flex; align-items: center; gap: 9px; padding: 6px 9px 8px; }
+.compose-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding: 6px 9px 8px; }
+.recommend-button { font-size: 12px; white-space: nowrap; }
+.recommend-message, .agent-recommendation { border-top: 1px solid var(--border); padding: 9px 12px; font-size: 12px; }
+.recommend-message { color: var(--text-muted); }
+.agent-recommendation { max-height: 26vh; overflow: auto; overflow-wrap: anywhere; }
+.agent-recommendation p { margin: 4px 0; }
+.recommend-heading { display: flex; justify-content: space-between; align-items: center; gap: 10px; }
+.task-kind, .candidate-model { margin-left: 8px; color: var(--text-muted); }
+.task-kind { text-transform: capitalize; }
+.recommend-candidates { list-style: none; display: grid; gap: 4px; margin: 5px 0 0; padding: 0; }
+.recommend-candidates > li { border-inline-start: 2px solid transparent; padding: 6px 8px; }
+.recommend-candidates > li.recommended-route { border-color: var(--primary); background: var(--primary-bg); }
+.blocked-status { color: var(--amber); }
+.candidate-pool { margin-top: 3px; }
+.top-pick { color: var(--primary); margin-bottom: 2px; }
+.candidate-reasons { margin: 3px 0 0; padding-inline-start: 16px; color: var(--text-muted); }
 .shortcut { margin-left: auto; color: var(--text-muted); font-size: 11px; white-space: nowrap; }
 .send { display: flex; align-items: center; gap: 7px; border-radius: 7px; padding: 6px 9px; }
 .jump-latest { position: absolute; right: clamp(14px, 3.5vw, 40px); bottom: 100%; display: flex; align-items: center; gap: 5px; font-size: 12px; box-shadow: 0 3px 8px #0005; }

@@ -83,6 +83,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	s.mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
 	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
+	s.mux.HandleFunc("POST /api/v1/sessions/{id}/recommend", s.handleRecommend)
 	s.mux.HandleFunc("POST /api/v1/sessions/{id}/prompt", s.handleSendPrompt)
 	s.mux.HandleFunc("POST /api/v1/sessions/{id}/orchestrator", s.handleSwitchOrchestrator)
 
@@ -409,6 +410,31 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	runs, _ := s.coord.Store().ListRunsBySession(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "runs": runs})
+}
+
+func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.coord.Store().GetSession(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	var body struct {
+		Prompt string `json:"prompt"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	if strings.TrimSpace(body.Prompt) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
+		return
+	}
+	rec, err := s.coord.RecommendAgent(r.Context(), sess.ProjectID, body.Prompt)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
