@@ -336,30 +336,48 @@ func readContextFiles(workspacePath string, relPaths []string) (string, error) {
 	}
 	defer root.Close()
 	const runConfigPath = ".agents/mcp_config.json"
-	runConfig, _ := root.Stat(runConfigPath)
 
+	seen := make(map[string]struct{}, len(relPaths))
+	totalBytes := 0
+	count := 0
 	var b strings.Builder
 	for _, rel := range relPaths {
 		cleaned := filepath.Clean(rel)
 		if !filepath.IsLocal(cleaned) {
 			return "", fmt.Errorf("context file %q escapes workspace", rel)
 		}
-		if cleaned == runConfigPath {
+		if strings.EqualFold(filepath.ToSlash(cleaned), runConfigPath) {
 			return "", fmt.Errorf("context file %q contains MCP credentials", rel)
 		}
-		data, err := readContextFile(root, cleaned, runConfig)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		count++
+		if count > maxContextFiles {
+			return "", fmt.Errorf("too many context files (max %d)", maxContextFiles)
+		}
+		remaining := maxContextTotalBytes - totalBytes
+		if remaining <= 0 {
+			return "", fmt.Errorf("context files exceed total %d byte budget", maxContextTotalBytes)
+		}
+		data, err := readContextFile(root, cleaned, runConfigPath)
 		if err != nil {
 			return "", fmt.Errorf("read context file %q: %w", rel, err)
 		}
 		if len(data) > maxContextFileBytes {
 			data = append(data[:maxContextFileBytes], []byte("\n... [truncated]")...)
 		}
+		if len(data) > remaining {
+			data = append(data[:remaining], []byte("\n... [truncated]")...)
+		}
+		totalBytes += len(data)
 		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
 	}
 	return b.String(), nil
 }
 
-func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte, error) {
+func readContextFile(root *os.Root, path, runConfigPath string) ([]byte, error) {
 	// Opening a named pipe must not block a model request.
 	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -373,7 +391,7 @@ func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte,
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("expected a regular file")
 	}
-	if runConfig != nil && os.SameFile(info, runConfig) {
+	if runConfig, err := root.Stat(runConfigPath); err == nil && os.SameFile(info, runConfig) {
 		return nil, fmt.Errorf("file contains MCP credentials")
 	}
 	return io.ReadAll(io.LimitReader(file, maxContextFileBytes+1))
