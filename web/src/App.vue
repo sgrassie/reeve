@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
 import { agentName, isRunning, readPreference, savePreference } from './chat'
 import { connection } from './connection'
@@ -36,7 +36,11 @@ const sessions = ref<Session[]>([])
 const activeSession = ref<Session | null>(null)
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
-const runEvents = ref<Record<string, Map<number, SSEEnvelope>>>({})
+const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
+const eventSeqSeen = new Map<string, Set<number>>()
+const MAX_EVENTS_PER_RUN = 2000
+const NON_RENDERED_EVENTS = new Set(['run.thought', 'run.usage', 'run.rate_limit'])
+let eventFlushRAF: number | undefined
 const connected = ref(false)
 const loading = ref(true)
 const loadError = ref('')
@@ -112,10 +116,31 @@ async function refreshFleet() {
   }
 }
 
+function scheduleEventFlush() {
+  if (eventFlushRAF !== undefined) return
+  eventFlushRAF = window.requestAnimationFrame(() => {
+    eventFlushRAF = undefined
+    triggerRef(runEvents)
+  })
+}
+
 function addRunEvent(env: SSEEnvelope) {
   if (!env.run_id || env.seq === undefined) return
-  const events = runEvents.value[env.run_id] ||= new Map()
-  if (!events.has(env.seq)) events.set(env.seq, env)
+  let seen = eventSeqSeen.get(env.run_id)
+  if (!seen) {
+    seen = new Set()
+    eventSeqSeen.set(env.run_id, seen)
+  }
+  if (seen.has(env.seq)) return
+  seen.add(env.seq)
+  if (NON_RENDERED_EVENTS.has(env.type)) return
+  const map = runEvents.value[env.run_id] ||= new Map()
+  map.set(env.seq, env)
+  if (map.size > MAX_EVENTS_PER_RUN) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  scheduleEventFlush()
 }
 
 async function hydrateEvents(candidates: Run[], version: number, repairs = new Set<string>()) {
@@ -231,8 +256,8 @@ function attachSSE(sessionId: string) {
   stopSSE = subscribeEvents(sessionId, { onEvent: env => {
     if (version !== contextVersion) return
     if (env.run_id) {
-      const stored = runEvents.value[env.run_id]
-      const gap = env.seq && env.seq > 1 && !stored?.has(env.seq - 1)
+      const seen = eventSeqSeen.get(env.run_id)
+      const gap = env.seq && env.seq > 1 && !seen?.has(env.seq - 1)
       addRunEvent(env)
       if (env.type === 'run.handoff') {
         liveEvents.value = [...liveEvents.value.slice(-29), env]
@@ -276,7 +301,12 @@ function resetSession() {
   connected.value = false
   activeSession.value = null
   runs.value = []
+  if (eventFlushRAF !== undefined) {
+    window.cancelAnimationFrame(eventFlushRAF)
+    eventFlushRAF = undefined
+  }
   runEvents.value = {}
+  eventSeqSeen.clear()
   liveEvents.value = []
   hydrated.clear()
   hydrating.clear()
