@@ -32,6 +32,7 @@ type ControlPlane interface {
 	RecommendFleetAgent(ctx context.Context, projectID, prompt string) (any, error)
 	ListModels() []models.ModelInfo
 	CompleteModel(ctx context.Context, scope RunScope, req models.CompleteRequest) (*models.CompleteResponse, error)
+	MapModel(ctx context.Context, scope RunScope, in MapInput) (*MapResult, error)
 	Delegate(ctx context.Context, scope RunScope, req DelegateInput) (any, error)
 	Handoff(ctx context.Context, scope RunScope, req HandoffInput) (any, error)
 	TaskStatus(ctx context.Context, runID string) (any, error)
@@ -44,6 +45,35 @@ type ControlPlane interface {
 	CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error)
 	RollbackWorkspace(ctx context.Context, projectID, workspaceName, checkpointID string) error
 	MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error)
+}
+
+// MaxMapFiles caps one model_map call.
+const MaxMapFiles = 40
+
+// MapInput asks for one prompt to be run over each file in turn.
+type MapInput struct {
+	Model     string   `json:"model" jsonschema:"Configured model alias returned by model_list"`
+	Prompt    string   `json:"prompt" jsonschema:"Instruction applied to each file separately, with the expected output"`
+	Files     []string `json:"files" jsonschema:"Workspace-relative files, at most 40. Exclude credentials and secrets."`
+	System    string   `json:"system,omitempty" jsonschema:"Optional system prompt"`
+	MaxTokens int      `json:"max_tokens,omitempty" jsonschema:"Optional max tokens per file"`
+	JSONMode  bool     `json:"json_mode,omitempty" jsonschema:"Request JSON object output for each file"`
+}
+
+type MapFileResult struct {
+	File      string `json:"file"`
+	Content   string `json:"content"`
+	Error     string `json:"error,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// MapResult holds one entry per file processed, in input order.
+// RemainingFiles lists files not reached before the call's deadline.
+type MapResult struct {
+	Results        []MapFileResult `json:"results"`
+	RemainingFiles []string        `json:"remaining_files,omitempty"`
+	InputTokens    int64           `json:"input_tokens"`
+	OutputTokens   int64           `json:"output_tokens"`
 }
 
 type DelegateInput struct {
@@ -247,7 +277,7 @@ func (s *Server) registerModelTools(srv *mcp.Server, scope RunScope) {
 	type emptyArgs struct{}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "model_list",
-		Description: "List configured model aliases available to model_complete.",
+		Description: "List model aliases for model_complete and model_map, with each one's context_tokens, whether it is free (a local model that costs no subscription quota) and whether its server is reachable.",
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, any, error) {
 		return jsonResult(s.cp.ListModels())
 	})
@@ -262,7 +292,7 @@ func (s *Server) registerModelTools(srv *mcp.Server, scope RunScope) {
 	}
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "model_complete",
-		Description: "Send a bounded generation, summarisation, or review task to a configured local llama.cpp or OpenAI-compatible endpoint and return its output.",
+		Description: "Send one bounded task to a configured model and return its output. A model that model_list marks free costs no subscription quota: use it to summarise, search or triage large files, logs and diffs through context_files instead of reading them yourself, for first-pass review, and to draft boilerplate, tests and docs that you then check. Attached files share the model's context; truncated_files and omitted_files in the result say what did not fit. A local model may take a few minutes.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in modelCompleteArgs) (*mcp.CallToolResult, any, error) {
 		res, err := s.cp.CompleteModel(ctx, scope, models.CompleteRequest{
 			ModelAlias:   in.Model,
@@ -272,6 +302,17 @@ func (s *Server) registerModelTools(srv *mcp.Server, scope RunScope) {
 			MaxTokens:    in.MaxTokens,
 			JSONMode:     in.JSONMode,
 		})
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "model_map",
+		Description: "Run one prompt over each of up to 40 workspace files, one model call per file, and return a result per file. Use it with a free model to summarise, extract from or review many files in a single tool call. A file that fails has an error in its entry and does not stop the others. If the call runs out of time it returns the results so far and remaining_files: call again with those files.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MapInput) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.MapModel(ctx, scope, in)
 		if err != nil {
 			return nil, nil, err
 		}

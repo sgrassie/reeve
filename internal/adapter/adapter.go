@@ -14,6 +14,12 @@ import (
 	"time"
 )
 
+// MCPToolTimeoutSec is how long a CLI is told to wait for one reeve MCP tool
+// call. It must exceed the longest call reeve can make: fleet_wait blocks for
+// up to 1,800 s, and a local reasoning model may take minutes over one
+// model_complete. CLI defaults are far shorter (Codex 60 s, Antigravity 180 s).
+const MCPToolTimeoutSec = 1900
+
 type HealthStatus struct {
 	AgentID      string   `json:"agent_id"`
 	Pool         string   `json:"pool"`

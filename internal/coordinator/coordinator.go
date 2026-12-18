@@ -58,12 +58,16 @@ type Coordinator struct {
 	// queues them itself, and a local worker calling model_complete would
 	// otherwise wait on its own permit.
 	localSlots map[string]chan struct{}
+	// mapDeadline bounds one model_map call, so it returns before the
+	// calling CLI gives up on the tool call.
+	mapDeadline time.Duration
 }
 
 const (
 	defaultRetentionDays     = 30
 	minRetentionDays         = 8
 	defaultMaxConcurrentRuns = 4
+	defaultMapDeadline       = 240 * time.Second
 )
 
 func New(
@@ -94,6 +98,7 @@ func New(
 		maxRuns = defaultMaxConcurrentRuns
 	}
 	c.workerSlots = make(chan struct{}, maxRuns)
+	c.mapDeadline = defaultMapDeadline
 	c.localSlots = make(map[string]chan struct{})
 	for alias, mc := range cfg.Models {
 		if n := mc.Parallel(); mc.WorkerAgent != "" && n > 0 {
@@ -451,6 +456,55 @@ func (c *Coordinator) CompleteModel(ctx context.Context, scope mcpserver.RunScop
 		return nil, err
 	}
 	return res, nil
+}
+
+// MapModel runs one prompt over each file in turn, as separate model calls
+// under the caller's run. A file's failure is recorded in its entry. When the
+// deadline passes, the files not yet done are returned as RemainingFiles so
+// the caller can ask again; cancelling ctx stops the loop with an error.
+func (c *Coordinator) MapModel(ctx context.Context, scope mcpserver.RunScope, in mcpserver.MapInput) (*mcpserver.MapResult, error) {
+	if _, ok := c.cfg.Models[in.Model]; !ok {
+		return nil, fmt.Errorf("unknown model alias %q", in.Model)
+	}
+	if len(in.Files) == 0 {
+		return nil, fmt.Errorf("files is required")
+	}
+	if len(in.Files) > mcpserver.MaxMapFiles {
+		return nil, fmt.Errorf("model_map accepts at most %d files per call, got %d", mcpserver.MaxMapFiles, len(in.Files))
+	}
+	mapCtx, cancel := context.WithTimeout(ctx, c.mapDeadline)
+	defer cancel()
+
+	out := &mcpserver.MapResult{Results: make([]mcpserver.MapFileResult, 0, len(in.Files))}
+	for i, file := range in.Files {
+		if mapCtx.Err() == nil {
+			res, err := c.CompleteModel(mapCtx, scope, models.CompleteRequest{
+				ModelAlias:   in.Model,
+				System:       in.System,
+				Prompt:       in.Prompt,
+				ContextFiles: []string{file},
+				MaxTokens:    in.MaxTokens,
+				JSONMode:     in.JSONMode,
+			})
+			if err == nil {
+				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0})
+				out.InputTokens += res.InputTokens
+				out.OutputTokens += res.OutputTokens
+				continue
+			}
+			if mapCtx.Err() == nil {
+				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Error: err.Error()})
+				continue
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Out of time: this file and the rest are left for another call.
+		out.RemainingFiles = append(out.RemainingFiles, in.Files[i:]...)
+		break
+	}
+	return out, nil
 }
 
 func (c *Coordinator) checkFullSafety(agentID, tier string) error {

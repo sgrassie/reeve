@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -75,7 +76,7 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
 
-	env := mergeEnv(a.cfg.Env, req.Env)
+	env := claudeEnv(a.cfg.Env, req.Env, req.MCPURL != "")
 	result := &RunResult{}
 	var textBuf strings.Builder
 
@@ -175,6 +176,26 @@ func writeTempClaudeMCPConfig(mcpURL string) (string, error) {
 	return f.Name(), nil
 }
 
+const claudeMCPIdleTimeoutEnv = "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"
+
+// claudeEnv merges the configured and per-run environment. With an MCP server
+// attached it also raises Claude Code's idle limit on MCP tool calls (five
+// minutes for HTTP servers), which a silent fleet_wait or a slow local model
+// call would otherwise hit. A value the user configured is kept.
+func claudeEnv(base, override map[string]string, withMCP bool) map[string]string {
+	env := mergeEnv(base, override)
+	if !withMCP {
+		return env
+	}
+	if env == nil {
+		env = make(map[string]string, 1)
+	}
+	if _, set := env[claudeMCPIdleTimeoutEnv]; !set {
+		env[claudeMCPIdleTimeoutEnv] = strconv.Itoa(MCPToolTimeoutSec * 1000)
+	}
+	return env
+}
+
 func mergeEnv(base, override map[string]string) map[string]string {
 	if len(base) == 0 && len(override) == 0 {
 		return nil
@@ -211,7 +232,7 @@ func asInt64(v any) int64 {
 // internal/mcpserver enforces this.
 func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
 	names := []string{
-		"model_list", "model_complete",
+		"model_list", "model_complete", "model_map",
 		"memory_search", "memory_get", "memory_list", "memory_put",
 		"workspace_list", "workspace_diff",
 	}
