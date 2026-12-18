@@ -183,14 +183,26 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `
 
-const schemaV4 = `
-ALTER TABLE runs ADD COLUMN escalated_at TEXT;
-`
-
 const schemaV3 = `
-CREATE TABLE run_processes (
+CREATE TABLE IF NOT EXISTS run_processes (
     run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
     pid        INTEGER NOT NULL,
     started_at TEXT NOT NULL
 );
+`
+
+const schemaV4 = `
+CREATE INDEX IF NOT EXISTS idx_run_events_created ON run_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_usage_events_created ON usage_events(created_at);
+CREATE INDEX IF NOT EXISTS idx_quota_snapshots_observed ON quota_snapshots(observed_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_project_updated ON sessions(project_id, updated_at);
+CREATE INDEX IF NOT EXISTS idx_checkpoints_workspace_created ON checkpoints(workspace_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_pending_merges_project_status ON pending_merges(project_id, status, created_at);
+CREATE INDEX IF NOT EXISTS idx_pending_merges_workspace ON pending_merges(workspace_id);
+CREATE INDEX IF NOT EXISTS idx_runs_session_ended ON runs(session_id, ended_at);
+CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
+`
+
+const schemaV5 = `
+ALTER TABLE runs ADD COLUMN escalated_at TEXT;
 `

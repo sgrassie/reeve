@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api'
 import { useModalFocus } from '../composables/useModalFocus'
 import type { BrowseEntry, Project } from '../types'
@@ -48,11 +48,20 @@ const filteredEntries = computed(() => {
   return entries.value.filter((e) => e.name.toLowerCase().includes(q))
 })
 
+let loadRequest = 0
+let unmounted = false
+
+onBeforeUnmount(() => {
+  unmounted = true
+})
+
 async function loadDir(dir = '') {
+  const req = ++loadRequest
   loading.value = true
   errorMsg.value = ''
   try {
     const res = await api.browseFS(dir, showHidden.value)
+    if (unmounted || req !== loadRequest) return
     currentPath.value = res.path
     pathInput.value = res.path
     parentPath.value = res.parent
@@ -61,9 +70,10 @@ async function loadDir(dir = '') {
     entries.value = res.entries || []
     filterText.value = ''
   } catch (err) {
+    if (unmounted || req !== loadRequest) return
     errorMsg.value = (err as Error).message
   } finally {
-    loading.value = false
+    if (!unmounted && req === loadRequest) loading.value = false
   }
 }
 
@@ -72,12 +82,14 @@ async function addFolder(dirPath: string) {
   errorMsg.value = ''
   try {
     const { project } = await api.addProject(dirPath, props.defaultOrchestrator)
+    if (unmounted) return
     emit('added', project)
   } catch (err) {
+    if (unmounted) return
     errorMsg.value = (err as Error).message
     emit('notify', (err as Error).message, 'error')
   } finally {
-    adding.value = false
+    if (!unmounted) adding.value = false
   }
 }
 

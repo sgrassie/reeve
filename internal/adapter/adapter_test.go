@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ func TestCodexResumeArguments(t *testing.T) {
 		MCPURL:           "http://127.0.0.1/mcp/test",
 		Prompt:           "second turn",
 	})
-	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\n-c\nmcp_servers.reeve.tool_timeout_sec=1900\nsecond turn\n"
+	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\n-c\nmcp_servers.reeve.tool_timeout_sec=1900\n--\nsecond turn\n"
 	if args != want {
 		t.Fatalf("unexpected Codex resume arguments:\n%s", args)
 	}
@@ -215,5 +216,38 @@ func TestAntigravityMCPEntryRaisesToolTimeout(t *testing.T) {
 	}
 	if got := doc.MCPServers["reeve"]; got.ServerURL != "http://localhost/mcp/tok" || got.TimeoutSeconds != 1900 {
 		t.Fatalf("reeve entry = %+v", got)
+	}
+}
+
+func TestRunJSONLCommandDrainsLargeStderr(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stderrText, err := runJSONLCommand(ctx, "sh", []string{"-c", "head -c 524288 /dev/zero | tr '\\0' x >&2; echo done"}, t.TempDir(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("runJSONLCommand failed: %v", err)
+	}
+	if len(stderrText) != 256*1024 {
+		t.Fatalf("expected stderr capped at 256 KiB, got %d", len(stderrText))
+	}
+}
+
+func TestParseRateLimitHintEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	// Log prefix timestamp should not shadow a later future reset timestamp.
+	sig := ParseRateLimitHint("2026-12-18T19:59:00Z ERROR 429 rate limit exceeded, resets at 2026-12-18T21:30:00Z", now)
+	if sig == nil || sig.ResetsAt == nil || !sig.ResetsAt.Equal(time.Date(2026, 12, 18, 21, 30, 0, 0, time.UTC)) {
+		t.Fatalf("expected 21:30 reset hint, got %+v", sig)
+	}
+
+	// Leading "wait a moment" should not shadow "resets in 5m".
+	sig = ParseRateLimitHint("quota exceeded; wait a moment, resets in 5m", now)
+	if sig == nil || sig.ResetsAt == nil || !sig.ResetsAt.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("expected 5m reset hint, got %+v", sig)
+	}
+
+	// Overflowing durations should be ignored.
+	if sig := ParseRateLimitHint("rate limit exceeded, resets in 999999999999999999h", now); sig != nil {
+		t.Fatalf("expected nil for overflowing duration, got %+v", sig)
 	}
 }

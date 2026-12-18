@@ -6,11 +6,13 @@ import (
 	"context"
 	"encoding/json"
 	"io/fs"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/stuart/reeve/internal/config"
@@ -140,7 +142,7 @@ func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult 
 			break
 		}
 		scanJSONL(fpath, func(line []byte) {
-			if !strings.Contains(string(line), "rate_limits") {
+			if !bytes.Contains(line, []byte("rate_limits")) {
 				return
 			}
 			var row struct {
@@ -163,7 +165,7 @@ func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult 
 			}
 			ts, err := time.Parse(time.RFC3339Nano, row.Timestamp)
 			if err != nil {
-				ts = p.nowFunc()
+				return
 			}
 			if latestRL == nil || ts.After(latestTime) {
 				latestTime = ts
@@ -183,8 +185,13 @@ func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult 
 	}
 	rawMeta, _ := json.Marshal(metaMap)
 
+	existing, _ := p.engine.store.LatestQuotaSnapshots(ctx, poolID)
+	recorded := false
 	recordBucket := func(winKind string, b *codexRateBucket) {
 		if b == nil {
+			return
+		}
+		if prev, ok := existing[winKind]; ok && !latestTime.After(prev.ObservedAt) {
 			return
 		}
 		var resets *time.Time
@@ -192,7 +199,7 @@ func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult 
 			t := time.Unix(b.ResetsAt, 0).UTC()
 			resets = &t
 		}
-		_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+		if err := p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
 			PoolID:         poolID,
 			WindowKind:     winKind,
 			UtilizationPct: b.UsedPercent,
@@ -200,13 +207,19 @@ func (p *Prober) probeCodexPool(ctx context.Context, poolID string) ProbeResult 
 			Source:         SourceCLILive,
 			RawMetaJSON:    string(rawMeta),
 			ObservedAt:     latestTime,
-		})
+		}); err != nil {
+			res.Error = err.Error()
+			return
+		}
+		recorded = true
 	}
 
 	recordBucket("5h", latestRL.Primary)
 	recordBucket("7d", latestRL.Secondary)
 
-	res.Updated = true
+	if recorded {
+		res.Updated = true
+	}
 	res.Meta = metaMap
 	if latestRL.Primary != nil && latestRL.Primary.UsedPercent != nil {
 		res.Meta["primary_used_pct"] = *latestRL.Primary.UsedPercent
@@ -243,7 +256,7 @@ func (p *Prober) probeClaudePool(ctx context.Context, poolID string) ProbeResult
 			break
 		}
 		scanJSONL(fpath, func(line []byte) {
-			if !strings.Contains(string(line), `"usage"`) {
+			if !bytes.Contains(line, []byte(`"usage"`)) {
 				return
 			}
 			var row struct {
@@ -314,32 +327,52 @@ func (p *Prober) probeClaudePool(ctx context.Context, poolID string) ProbeResult
 	raw5h, _ := json.Marshal(meta5h)
 	raw7d, _ := json.Marshal(meta7d)
 
-	// Preserve existing snapped/manual reset timestamps if present in SQLite.
+	// Preserve existing snapped/manual reset timestamps and their provenance
+	// so live token totals do not relabel manual/snapped timers as cli_live.
 	existing, _ := p.engine.store.LatestQuotaSnapshots(ctx, poolID)
 	var reset5h, reset7d *time.Time
+	var src5h, src7d string
 	if s, ok := existing["5h"]; ok && s.ResetsAt != nil && s.ResetsAt.After(now) {
 		reset5h = s.ResetsAt
+		src5h = s.Source
+		meta5h["resets_source"] = s.Source
 	}
 	if s, ok := existing["7d"]; ok && s.ResetsAt != nil && s.ResetsAt.After(now) {
 		reset7d = s.ResetsAt
+		src7d = s.Source
+		meta7d["resets_source"] = s.Source
+	}
+	raw5h, _ = json.Marshal(meta5h)
+	raw7d, _ = json.Marshal(meta7d)
+	if src5h == "" {
+		src5h = SourceCLILive
+	}
+	if src7d == "" {
+		src7d = SourceCLILive
 	}
 
-	_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+	if err := p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
 		PoolID:      poolID,
 		WindowKind:  "5h",
 		ResetsAt:    reset5h,
-		Source:      SourceCLILive,
+		Source:      src5h,
 		RawMetaJSON: string(raw5h),
 		ObservedAt:  now,
-	})
-	_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+	}); err != nil {
+		res.Error = err.Error()
+		return res
+	}
+	if err := p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
 		PoolID:      poolID,
 		WindowKind:  "7d",
 		ResetsAt:    reset7d,
-		Source:      SourceCLILive,
+		Source:      src7d,
 		RawMetaJSON: string(raw7d),
 		ObservedAt:  now,
-	})
+	}); err != nil {
+		res.Error = err.Error()
+		return res
+	}
 
 	res.Updated = true
 	res.Meta = map[string]any{
@@ -375,6 +408,22 @@ type agyUsagePayload struct {
 	} `json:"command"`
 }
 
+type cappedStdoutBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (c *cappedStdoutBuffer) Write(p []byte) (int, error) {
+	if rem := c.limit - c.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			c.buf.Write(p[:rem])
+		} else {
+			c.buf.Write(p)
+		}
+	}
+	return len(p), nil
+}
+
 func runAgyUsageJSON(ctx context.Context, binary string) ([]byte, error) {
 	if _, err := exec.LookPath(binary); err != nil {
 		return nil, err
@@ -382,12 +431,20 @@ func runAgyUsageJSON(ctx context.Context, binary string) ([]byte, error) {
 	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, binary, "usage", "--json")
-	var stdout bytes.Buffer
-	cmd.Stdout = &stdout
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 1 {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+		}
+		return nil
+	}
+	cmd.WaitDelay = 2 * time.Second
+	stdout := &cappedStdoutBuffer{limit: 1 << 20}
+	cmd.Stdout = stdout
 	if err := cmd.Run(); err != nil {
 		return nil, err
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }
 
 // probeAgyPool runs `agy usage --json` and records authoritative 5h and weekly (7d)
@@ -464,7 +521,7 @@ func (p *Prober) probeAgyPool(ctx context.Context, poolID string) ProbeResult {
 			"group":     targetGroup.Name,
 			"bucket_id": b.ID,
 		})
-		_ = p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
+		if err := p.engine.RecordSnapshot(ctx, store.QuotaSnapshot{
 			PoolID:         poolID,
 			WindowKind:     winKind,
 			UtilizationPct: usedPct,
@@ -472,7 +529,9 @@ func (p *Prober) probeAgyPool(ctx context.Context, poolID string) ProbeResult {
 			Source:         SourceCLILive,
 			RawMetaJSON:    string(rawMeta),
 			ObservedAt:     now,
-		})
+		}); err != nil {
+			res.Error = err.Error()
+		}
 		updatedAny = true
 	}
 
@@ -536,5 +595,8 @@ func scanJSONL(path string, fn func(line []byte)) {
 		if len(line) > 0 {
 			fn(line)
 		}
+	}
+	if err := sc.Err(); err != nil {
+		slog.Warn("quota probe jsonl scan error", "path", path, "err", err)
 	}
 }

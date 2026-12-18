@@ -38,7 +38,18 @@ const emit = defineEmits<{
 }>()
 
 const probing = ref(false)
-const calPool = ref('claude-sub')
+const calibrating = ref(false)
+const calibratablePools = computed(() => props.quotas.filter((ps) => ps.pool.plan_type === 'sub_5h_7d'))
+const calPool = ref('')
+watch(
+  calibratablePools,
+  (list) => {
+    if (!list.some((ps) => ps.pool.id === calPool.value)) {
+      calPool.value = list[0]?.pool.id || ''
+    }
+  },
+  { immediate: true },
+)
 const calWindow = ref('5h')
 const calResetsIn = ref('3h15m')
 
@@ -56,22 +67,33 @@ async function runProbe() {
 }
 
 async function calibrate() {
+  const pool = calPool.value
+  const resetsIn = calResetsIn.value.trim()
+  if (!pool || !resetsIn || calibrating.value) return
+  calibrating.value = true
   try {
-    await api.calibrateQuota(calPool.value, calWindow.value, calResetsIn.value)
-    emit('notify', `Calibrated ${calPool.value} (${calWindow.value}) reset in ${calResetsIn.value}`)
+    await api.calibrateQuota(pool, calWindow.value, resetsIn)
+    emit('notify', `Calibrated ${pool} (${calWindow.value}) reset in ${resetsIn}`)
     emit('refresh')
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
+  } finally {
+    calibrating.value = false
   }
 }
 
 function parseMeta(raw?: string): Record<string, unknown> {
   if (!raw) return {}
   try {
-    return JSON.parse(raw)
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
   } catch {
     return {}
   }
+}
+
+function clampPct(pct: number): number {
+  return Math.max(0, Math.min(100, pct))
 }
 
 function orderedWindows(ps: PoolStatus): WindowStatus[] {
@@ -123,7 +145,7 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
           <div v-if="w.utilization_pct !== undefined" class="progress-track">
             <div
               class="progress-fill"
-              :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
+              :style="{ width: `${clampPct(w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
             />
           </div>
 
@@ -167,16 +189,18 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
           </div>
         </div>
 
-        <form class="cal-form" @submit.prevent="calibrate">
+        <form v-if="calibratablePools.length" class="cal-form" @submit.prevent="calibrate">
           <select v-model="calPool" aria-label="Quota pool">
-            <option v-for="ps in quotas" :key="ps.pool.id" :value="ps.pool.id">{{ ps.pool.id }}</option>
+            <option v-for="ps in calibratablePools" :key="ps.pool.id" :value="ps.pool.id">{{ ps.pool.id }}</option>
           </select>
           <select v-model="calWindow" aria-label="Window">
             <option value="5h">5h</option>
             <option value="7d">7d</option>
           </select>
-          <input v-model="calResetsIn" aria-label="Resets in" placeholder="e.g. 3h15m" style="width: 96px" />
-          <button type="submit" style="white-space: nowrap">Calibrate Reset</button>
+          <input v-model="calResetsIn" aria-label="Resets in" placeholder="e.g. 3h15m" required style="width: 96px" />
+          <button type="submit" :disabled="calibrating || !calPool || !calResetsIn.trim()" style="white-space: nowrap">
+            {{ calibrating ? 'Saving…' : 'Calibrate Reset' }}
+          </button>
         </form>
       </section>
     </div>

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { diffLineKind, splitChatText } from '../chatText'
+import { diffLinesWithKinds, splitChatText } from '../chatText'
 
 const props = defineProps<{ text: string }>()
 const blocks = computed(() => splitChatText(props.text).map(block => {
   if (block.kind !== 'code') return block
-  const lines = block.language.toLowerCase() === 'diff' ? block.text.match(/[^\n]*\n|[^\n]+$/g) || [] : undefined
+  const lines = block.language.toLowerCase() === 'diff' ? diffLinesWithKinds(block.text) : undefined
   return { ...block, lines }
 }))
 </script>
@@ -16,7 +16,7 @@ const blocks = computed(() => splitChatText(props.text).map(block => {
       <p v-if="block.kind === 'text'" class="prose">{{ block.text }}</p>
       <div v-else class="code-block">
         <div v-if="block.language" class="code-language">{{ block.language }}</div>
-        <pre tabindex="0" :aria-label="block.language ? block.language + ' code' : 'Code'"><code v-if="block.lines"><span v-for="(line, lineIndex) in block.lines" :key="lineIndex" :class="diffLineKind(line)">{{ line }}</span></code><code v-else>{{ block.text }}</code></pre>
+        <pre tabindex="0" :aria-label="block.language ? block.language + ' code' : 'Code'"><code v-if="block.lines"><span v-for="(item, lineIndex) in block.lines" :key="lineIndex" :class="item.kind">{{ item.line }}</span></code><code v-else>{{ block.text }}</code></pre>
       </div>
     </template>
   </div>

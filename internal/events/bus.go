@@ -72,10 +72,11 @@ func (b *Bus) PublishRunEvent(ctx context.Context, sessionID, runID, kind string
 		slog.Warn("marshal run event", "run_id", runID, "kind", kind, "err", err)
 		raw = []byte("null")
 	}
-	redacted, changed := RedactSecrets(string(raw))
+	redactedBytes, changed := RedactJSON(raw)
+	redacted := string(redactedBytes)
 	var out any = payload
 	if changed {
-		out = json.RawMessage(redacted)
+		out = json.RawMessage(redactedBytes)
 	}
 	if b.store != nil && runID != "" {
 		if _, err := b.store.AppendRunEvent(ctx, runID, seq, kind, redacted); err != nil {
@@ -95,6 +96,9 @@ func (b *Bus) PublishRunEvent(ctx context.Context, sessionID, runID, kind string
 // nextSeq returns the next event sequence number for a run. Runs not tracked in
 // memory (finished, or from before a restart) resume from the persisted maximum.
 func (b *Bus) nextSeq(ctx context.Context, runID string) int {
+	if runID == "" {
+		return 0
+	}
 	b.mu.Lock()
 	seq, ok := b.runSeq[runID]
 	b.mu.Unlock()
@@ -123,10 +127,16 @@ func (b *Bus) EndRun(runID string) {
 
 // Publish broadcasts a non-run system event (quota update, workspace change, merge request).
 func (b *Bus) Publish(eventType, sessionID string, payload any) {
+	out := payload
+	if raw, err := json.Marshal(payload); err == nil {
+		if redacted, changed := RedactJSON(raw); changed {
+			out = json.RawMessage(redacted)
+		}
+	}
 	b.broadcast(Envelope{
 		Type:      eventType,
 		SessionID: sessionID,
-		Payload:   payload,
+		Payload:   out,
 		Timestamp: time.Now().UTC(),
 	})
 }

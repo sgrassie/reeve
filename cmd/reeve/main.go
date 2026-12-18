@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -169,6 +170,9 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		if err != nil {
 			return fmt.Errorf("acquire daemon lock: %w", err)
 		}
+		if !ownsDB {
+			return fmt.Errorf("another Reeve daemon holds %s, but %s did not respond to health check: %w", cfg.Daemon.DBPath, *daemonURL, probeErr)
+		}
 		st, err := store.Open(cfg.Daemon.DBPath)
 		if err != nil {
 			releaseLock()
@@ -204,16 +208,34 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 			_ = httpSrv.Serve(ln)
 		}()
 		cl = client.New("http://" + addr).WithToken(token)
+		var stopOnce sync.Once
 		stopEmbedded = func() {
-			probeLoopCancel()
-			shutdownCoordinator(coord)
-			shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = httpSrv.Shutdown(shutCtx)
-			_ = st.Close()
-			releaseLock()
+			stopOnce.Do(func() {
+				probeLoopCancel()
+				shutdownCoordinator(coord)
+				shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				_ = httpSrv.Shutdown(shutCtx)
+				_ = st.Close()
+				releaseLock()
+			})
 		}
-		defer stopEmbedded()
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
+		sigDone := make(chan struct{})
+		go func() {
+			select {
+			case <-sigCh:
+				stopEmbedded()
+				os.Exit(1)
+			case <-sigDone:
+			}
+		}()
+		defer func() {
+			signal.Stop(sigCh)
+			close(sigDone)
+			stopEmbedded()
+		}()
 	}
 
 	proj, sess, err := cl.CreateSession(context.Background(), cwd, *title, *orch, *model)
@@ -349,7 +371,9 @@ func openBrowser(url string) {
 	default:
 		return
 	}
-	_ = cmd.Start()
+	if err := cmd.Start(); err == nil {
+		go func() { _ = cmd.Wait() }()
+	}
 }
 
 func cmdStatus(ctx context.Context, coord *coordinator.Coordinator) error {
@@ -401,9 +425,22 @@ func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string
 			return errors.New("usage: reeve quota calibrate --window 5h --resets-in 3h15m <pool-id>")
 		}
 		poolID := fs.Arg(0)
+		pool, ok := coord.Config().Pools[poolID]
+		if !ok {
+			return fmt.Errorf("unknown quota pool %q", poolID)
+		}
+		if *win != "5h" && *win != "7d" {
+			return fmt.Errorf("invalid window %q (must be 5h or 7d)", *win)
+		}
+		if pool.PlanType == config.PlanSubShared {
+			return fmt.Errorf("pool %q uses %s and does not support consumer 5h/7d reset timers", poolID, config.PlanSubShared)
+		}
 		d, err := time.ParseDuration(*resetsIn)
 		if err != nil {
 			return err
+		}
+		if d <= 0 {
+			return fmt.Errorf("--resets-in must be positive, got %s", d)
 		}
 		resetsAt := time.Now().UTC().Add(d)
 		if err := coord.Quota().CalibrateReset(ctx, poolID, *win, resetsAt, nil, quota.SourceManual); err != nil {

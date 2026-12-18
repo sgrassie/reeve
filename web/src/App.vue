@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
 import { agentName, isRunning, readPreference, savePreference } from './chat'
 import { connection } from './connection'
@@ -36,7 +36,10 @@ const sessions = ref<Session[]>([])
 const activeSession = ref<Session | null>(null)
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
-const runEvents = ref<Record<string, Map<number, SSEEnvelope>>>({})
+const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
+const eventSeqSeen = new Map<string, Set<number>>()
+const NON_RENDERED_EVENTS = new Set(['run.thought', 'run.usage', 'run.rate_limit'])
+let eventFlushRAF: number | undefined
 const connected = ref(false)
 const loading = ref(true)
 const loadError = ref('')
@@ -49,7 +52,6 @@ const quotas = ref<PoolStatus[]>([])
 const workspaces = ref<Workspace[]>([])
 const merges = ref<PendingMerge[]>([])
 const memory = ref<MemoryEntry[]>([])
-const branch = computed(() => activeProject.value?.default_branch || '')
 
 const toast = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
 let stopSSE: (() => void) | null = null
@@ -82,12 +84,16 @@ let replayNeeded = false
 let repairIds = new Set<string>()
 const hydrated = new Set<string>()
 const hydrating = new Set<string>()
+const pendingRepairs = new Set<string>()
+let toastTimer: number | undefined
+let creatingVersion = -1
 
 function notify(text: string, kind: 'info' | 'error' = 'info') {
   const message = { kind, text }
   toast.value = message
-  window.setTimeout(() => {
-    if (toast.value?.text === message.text) toast.value = null
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    if (toast.value === message) toast.value = null
   }, 4500)
 }
 
@@ -108,16 +114,40 @@ async function refreshFleet() {
   }
 }
 
-function addRunEvent(env: SSEEnvelope) {
-  if (!env.run_id || env.seq === undefined) return
-  const events = runEvents.value[env.run_id] ||= new Map()
-  if (!events.has(env.seq)) events.set(env.seq, env)
+function scheduleEventFlush() {
+  if (eventFlushRAF !== undefined) return
+  eventFlushRAF = window.requestAnimationFrame(() => {
+    eventFlushRAF = undefined
+    // ConsoleView receives the record as a prop and the Maps are not reactive,
+    // so hand it a new record: triggerRef on the same object would not reach it.
+    runEvents.value = { ...runEvents.value }
+  })
 }
 
-async function hydrateEvents(candidates: Run[], version: number) {
+function addRunEvent(env: SSEEnvelope) {
+  if (!env.run_id || env.seq === undefined) return
+  let seen = eventSeqSeen.get(env.run_id)
+  if (!seen) {
+    seen = new Set()
+    eventSeqSeen.set(env.run_id, seen)
+  }
+  if (seen.has(env.seq)) return
+  seen.add(env.seq)
+  if (NON_RENDERED_EVENTS.has(env.type)) return
+  const map = runEvents.value[env.run_id] ||= new Map()
+  // Every rendered event is kept: the thread is rebuilt from the full sequence,
+  // so dropping early ones would cut the start off a long run.
+  map.set(env.seq, env)
+  scheduleEventFlush()
+}
+
+async function hydrateEvents(candidates: Run[], version: number, repairs = new Set<string>()) {
   for (let offset = 0; offset < candidates.length && version === contextVersion; offset += 8) {
     await Promise.all(candidates.slice(offset, offset + 8).map(async run => {
-      if (hydrating.has(run.id)) return
+      if (hydrating.has(run.id)) {
+        if (repairs.has(run.id)) pendingRepairs.add(run.id)
+        return
+      }
       hydrating.add(run.id)
       try {
         const events = await api.runEvents(run.id)
@@ -141,7 +171,12 @@ async function hydrateEvents(candidates: Run[], version: number) {
         // Session details still provide prompts, output and status. Retry on refresh.
         hydrated.delete(run.id)
       } finally {
-        if (version === contextVersion) hydrating.delete(run.id)
+        if (version === contextVersion) {
+          hydrating.delete(run.id)
+          if (pendingRepairs.delete(run.id)) {
+            void hydrateEvents([run], version)
+          }
+        }
       }
     }))
   }
@@ -164,7 +199,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     const candidates = [...runs.value].reverse().filter(run =>
       !hydrated.has(run.id) || repairs.has(run.id) || previous.get(run.id) !== run.status || (replay && isRunning(run.status)),
     )
-    void hydrateEvents(candidates, version)
+    void hydrateEvents(candidates, version, repairs)
   } catch (err) {
     if (version !== contextVersion || request < appliedDetail) return
     if (loading.value) loadError.value = (err as Error).message
@@ -219,9 +254,12 @@ function attachSSE(sessionId: string) {
   stopSSE = subscribeEvents(sessionId, { onEvent: env => {
     if (version !== contextVersion) return
     if (env.run_id) {
-      const stored = runEvents.value[env.run_id]
-      const gap = env.seq && env.seq > 1 && !stored?.has(env.seq - 1)
+      const seen = eventSeqSeen.get(env.run_id)
+      const gap = env.seq && env.seq > 1 && !seen?.has(env.seq - 1)
       addRunEvent(env)
+      if (env.type === 'run.handoff') {
+        liveEvents.value = [...liveEvents.value.slice(-29), env]
+      }
       if (env.type === 'run.error' || env.type === 'run.status' || gap) {
         scheduleRefresh(false, gap ? env.run_id : undefined)
       }
@@ -261,10 +299,16 @@ function resetSession() {
   connected.value = false
   activeSession.value = null
   runs.value = []
+  if (eventFlushRAF !== undefined) {
+    window.cancelAnimationFrame(eventFlushRAF)
+    eventFlushRAF = undefined
+  }
   runEvents.value = {}
+  eventSeqSeen.clear()
   liveEvents.value = []
   hydrated.clear()
   hydrating.clear()
+  pendingRepairs.clear()
   loadError.value = ''
   loading.value = false
   switching.value = false
@@ -294,8 +338,9 @@ async function selectProject(project: Project, persist = true) {
     try {
       await api.setActiveProject(project.id)
     } catch (err) {
-      notify((err as Error).message, 'error')
+      report(err)
     }
+    if (version !== contextVersion) return
   }
   await refreshProjectData()
   if (version !== contextVersion) return
@@ -319,9 +364,10 @@ function onProjectSelect(ev: Event) {
 }
 
 async function createSession(opts: { projectDir: string; orchestrator?: string; model?: string }) {
-  if (creating.value) return
   const version = contextVersion
+  if (creating.value && creatingVersion === version) return
   creating.value = true
+  creatingVersion = version
   try {
     const { project, session } = await api.createSession({
       project_dir: opts.projectDir || defaultProjectDir.value,
@@ -335,9 +381,9 @@ async function createSession(opts: { projectDir: string; orchestrator?: string; 
     await selectSession(session)
     await refreshProjectData()
   } catch (err) {
-    report(err)
+    if (version === contextVersion) report(err)
   } finally {
-    creating.value = false
+    if (creatingVersion === version) creating.value = false
   }
 }
 
@@ -468,6 +514,7 @@ onBeforeUnmount(() => {
   resetSession()
   stopPolling()
   window.clearTimeout(projectTimer)
+  window.clearTimeout(toastTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
@@ -543,8 +590,8 @@ onBeforeUnmount(() => {
             <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
           </button>
         </div>
-        <div v-if="branch" class="sidebar-foot" :title="activeProject?.root_path">
-          <AppIcon name="folder" :size="14" /><span>{{ activeProject?.root_path }}</span>
+        <div v-if="activeProject?.root_path" class="sidebar-foot" :title="activeProject.root_path">
+          <AppIcon name="folder" :size="14" /><span>{{ activeProject.root_path }}</span>
         </div>
       </aside>
 
@@ -577,7 +624,7 @@ onBeforeUnmount(() => {
       :existing-paths="projects.map(p => p.root_path)" @close="showProjectBrowser = false" @added="onProjectAdded" @notify="notify"
     />
 
-    <ConfirmDialog v-if="confirmState.open && confirmState.options" />
+    <ConfirmDialog v-if="confirmState.open && confirmState.options" :key="confirmState.id" />
   </div>
 </template>
 

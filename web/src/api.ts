@@ -235,6 +235,7 @@ export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers
     'merge.pending',
     'workspace.merged',
     'merge.rejected',
+    'session.created',
     'session.orchestrator_switched',
   ]
   let es: EventSource | null = null

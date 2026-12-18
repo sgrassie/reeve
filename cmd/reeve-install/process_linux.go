@@ -65,6 +65,9 @@ func inspect(pid int) (*server, error) {
 func processID(pid int) (string, error) {
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
+		if errors.Is(err, syscall.ESRCH) {
+			return "", os.ErrNotExist
+		}
 		return "", err
 	}
 	// The parenthesised command can itself contain spaces and parentheses.

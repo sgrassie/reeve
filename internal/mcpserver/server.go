@@ -426,12 +426,24 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		if len(in.RunIDs) == 0 {
 			return nil, nil, fmt.Errorf("run_ids is required")
 		}
+		seen := make(map[string]struct{}, len(in.RunIDs))
+		deduped := make([]string, 0, len(in.RunIDs))
 		for _, id := range in.RunIDs {
+			if _, ok := seen[id]; ok {
+				continue
+			}
+			seen[id] = struct{}{}
+			deduped = append(deduped, id)
+		}
+		if len(deduped) > 32 {
+			return nil, nil, fmt.Errorf("too many run_ids (max 32)")
+		}
+		for _, id := range deduped {
 			if err := s.checkDelegatedRun(ctx, scope, id, false); err != nil {
 				return nil, nil, err
 			}
 		}
-		res, err := s.cp.WaitRuns(ctx, in.RunIDs, waitTimeout(in.TimeoutSec))
+		res, err := s.cp.WaitRuns(ctx, deduped, waitTimeout(in.TimeoutSec))
 		if err != nil {
 			return nil, nil, err
 		}
@@ -477,6 +489,9 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 		Name:        "memory_promote",
 		Description: "Promote a worker draft memory entry to canonical or archive it.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in promoteArgs) (*mcp.CallToolResult, any, error) {
+		if in.Status != store.MemoryStatusCanonical && in.Status != store.MemoryStatusArchived {
+			return nil, nil, fmt.Errorf("invalid status %q: must be canonical or archived", in.Status)
+		}
 		existing, err := s.store.GetMemory(ctx, in.ID)
 		if err != nil {
 			return nil, nil, fmt.Errorf("memory entry %q: %w", in.ID, err)

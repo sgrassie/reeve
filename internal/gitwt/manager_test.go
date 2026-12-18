@@ -127,3 +127,94 @@ func TestWorktreeCheckpointRollbackAndMerge(t *testing.T) {
 		t.Fatalf("unexpected merged file content: %q", string(mergedAuth))
 	}
 }
+
+func TestMergeIgnoresUntrackedFilesInMainRepo(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTestRepo(t)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr := NewManager(st, t.TempDir())
+	proj, _, err := mgr.EnsureProject(ctx, repoDir, "claude")
+	if err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	ws, err := mgr.CreateWorktree(ctx, proj, "wt/feature")
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ws.Path, "feature.go"), []byte("package feature\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.txt"), []byte("scratch\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Merge(ctx, proj, ws, "squash"); err != nil {
+		t.Fatalf("Merge with an untracked file in the main repo: %v", err)
+	}
+
+	// A modified tracked file still blocks the merge.
+	ws2, err := mgr.CreateWorktree(ctx, proj, "wt/second")
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(ws2.Path, "second.go"), []byte("package second\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("# edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.Merge(ctx, proj, ws2, "squash"); err == nil || !strings.Contains(err.Error(), "uncommitted changes") {
+		t.Fatalf("Merge with a modified tracked file: err = %v, want uncommitted changes", err)
+	}
+}
+
+func TestResetClaimedMergesReturnsThemToPending(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTestRepo(t)
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr := NewManager(st, t.TempDir())
+	proj, _, err := mgr.EnsureProject(ctx, repoDir, "claude")
+	if err != nil {
+		t.Fatalf("EnsureProject: %v", err)
+	}
+	ws, err := mgr.CreateWorktree(ctx, proj, "wt/feature")
+	if err != nil {
+		t.Fatalf("CreateWorktree: %v", err)
+	}
+	pm, err := st.CreatePendingMerge(ctx, proj.ID, ws.ID, "", "squash")
+	if err != nil {
+		t.Fatalf("CreatePendingMerge: %v", err)
+	}
+	if _, err := st.ClaimPendingMerge(ctx, pm.ID); err != nil {
+		t.Fatalf("ClaimPendingMerge: %v", err)
+	}
+	n, err := st.ResetClaimedMerges(ctx)
+	if err != nil || n != 1 {
+		t.Fatalf("ResetClaimedMerges = %d, %v; want 1", n, err)
+	}
+	if err := st.ResolvePendingMerge(ctx, pm.ID, store.MergeStatusRejected); err != nil {
+		t.Fatalf("reject after reset: %v", err)
+	}
+}
+
+func TestRunGitRejectsTruncatedOutput(t *testing.T) {
+	ctx := context.Background()
+	repoDir := initTestRepo(t)
+	big := strings.Repeat("0123456789abcdef\n", maxGitStdoutBytes/17+10)
+	if err := os.WriteFile(filepath.Join(repoDir, "big.txt"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repoDir, nil, "add", "big.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runGit(ctx, repoDir, nil, "diff", "--cached"); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("runGit on oversized output: err = %v, want a size error", err)
+	}
+}

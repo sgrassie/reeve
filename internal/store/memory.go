@@ -73,10 +73,23 @@ func (s *Store) GetMemoryByKey(ctx context.Context, projectID, topicKey string) 
 	return collectMemoryRows(rows)
 }
 
-func (s *Store) ListMemory(ctx context.Context, projectID, workspaceID, kind, status string, limit int) ([]*MemoryEntry, error) {
+const (
+	maxMemoryLimit  = 200
+	maxFTSTermCount = 32
+)
+
+func clampMemoryLimit(limit, def int) int {
 	if limit <= 0 {
-		limit = 50
+		return def
 	}
+	if limit > maxMemoryLimit {
+		return maxMemoryLimit
+	}
+	return limit
+}
+
+func (s *Store) ListMemory(ctx context.Context, projectID, workspaceID, kind, status string, limit int) ([]*MemoryEntry, error) {
+	limit = clampMemoryLimit(limit, 50)
 	query := `SELECT id, project_id, workspace_id, topic_key, kind, status, content, tags_json, author_agent, run_id, created_at, updated_at
 	          FROM memory_entries WHERE project_id = ?`
 	args := []any{projectID}
@@ -106,10 +119,8 @@ func (s *Store) ListMemory(ctx context.Context, projectID, workspaceID, kind, st
 }
 
 func (s *Store) SearchMemory(ctx context.Context, projectID, queryText, kind, status string, limit int) ([]*MemoryEntry, error) {
-	if limit <= 0 {
-		limit = 10
-	}
-	queryText = strings.TrimSpace(queryText)
+	limit = clampMemoryLimit(limit, 10)
+	queryText = strings.TrimSpace(strings.ReplaceAll(queryText, "\x00", ""))
 	if queryText == "" {
 		return s.ListMemory(ctx, projectID, "", kind, status, limit)
 	}
@@ -138,12 +149,15 @@ func (s *Store) SearchMemory(ctx context.Context, projectID, queryText, kind, st
 		defer rows.Close()
 		return collectMemoryRows(rows)
 	}
+	if !strings.Contains(strings.ToLower(err.Error()), "fts5") {
+		return nil, fmt.Errorf("search memory: %w", err)
+	}
 
-	// Fall back to LIKE if FTS5 rejects punctuation/syntax.
-	like := "%" + queryText + "%"
+	// Fall back to LIKE only when FTS5 rejects punctuation/syntax.
+	like := "%" + escapeLike(queryText) + "%"
 	fb := `SELECT id, project_id, workspace_id, topic_key, kind, status, content, tags_json, author_agent, run_id, created_at, updated_at
 	       FROM memory_entries
-	       WHERE project_id = ? AND (topic_key LIKE ? OR content LIKE ? OR tags_json LIKE ?)`
+	       WHERE project_id = ? AND (topic_key LIKE ? ESCAPE '\' OR content LIKE ? ESCAPE '\' OR tags_json LIKE ? ESCAPE '\')`
 	fbArgs := []any{projectID, like, like, like}
 	if kind != "" {
 		fb += ` AND kind = ?`
@@ -211,8 +225,16 @@ func (s *Store) ProjectBrief(ctx context.Context, projectID string, maxBytes int
 	return b.String(), nil
 }
 
+func escapeLike(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(s)
+}
+
 func sanitizeFTSQuery(raw string) string {
 	fields := strings.Fields(raw)
+	if len(fields) > maxFTSTermCount {
+		fields = fields[:maxFTSTermCount]
+	}
 	quoted := make([]string, 0, len(fields))
 	for _, f := range fields {
 		clean := strings.ReplaceAll(f, `"`, `""`)
