@@ -244,8 +244,11 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 
 	meta := map[string]any{"base_url": rootURL}
 	var utilPct *float64
+	var slotsErr, propsErr error
+	anyOK := false
 
 	if slotsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/slots"); err == nil {
+		anyOK = true
 		var slots []struct {
 			ID        int  `json:"id"`
 			IsProcess bool `json:"is_processing"`
@@ -268,9 +271,12 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 			meta["total_slots"] = len(slots)
 			meta["n_ctx"] = nCtx
 		}
+	} else {
+		slotsErr = err
 	}
 
 	if propsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/props"); err == nil {
+		anyOK = true
 		var props map[string]any
 		if json.Unmarshal(propsRaw, &props) == nil {
 			if modelPath, ok := props["model_path"]; ok {
@@ -280,11 +286,18 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 				meta["total_slots"] = totalSlots
 			}
 		}
+	} else {
+		propsErr = err
+	}
+
+	if !anyOK {
+		return nil, fmt.Errorf("probe llama-server %q: slots=%v; props=%v", modelAlias, slotsErr, propsErr)
 	}
 
 	rawMeta, _ := json.Marshal(meta)
 	if c.quota != nil && mc.Pool != "" {
-		_ = c.quota.RecordSnapshot(ctx, store.QuotaSnapshot{
+		qctx, qcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.quota.RecordSnapshot(qctx, store.QuotaSnapshot{
 			PoolID:         mc.Pool,
 			WindowKind:     "local",
 			UtilizationPct: utilPct,
@@ -292,6 +305,10 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 			RawMetaJSON:    string(rawMeta),
 			ObservedAt:     time.Now().UTC(),
 		})
+		qcancel()
+		if err != nil {
+			slog.Warn("record llama-server probe snapshot", "model", modelAlias, "pool", mc.Pool, "err", err)
+		}
 	}
 	return meta, nil
 }
