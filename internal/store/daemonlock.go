@@ -21,12 +21,21 @@ func AcquireDaemonLock(dbPath string) (release func(), acquired bool, err error)
 		return noop, true, nil
 	}
 	lockPath := dbPath + ".lock"
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
 		return noop, false, fmt.Errorf("create daemon lock directory: %w", err)
 	}
-	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE, 0o600)
+	f, err := os.OpenFile(lockPath, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return noop, false, fmt.Errorf("open daemon lock %s: %w", lockPath, err)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return noop, false, fmt.Errorf("stat daemon lock %s: %w", lockPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return noop, false, fmt.Errorf("daemon lock %s is not a regular file", lockPath)
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		_ = f.Close()
