@@ -15,7 +15,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const timeFormat = time.RFC3339Nano
+const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Store struct {
 	db *sql.DB
@@ -125,7 +125,7 @@ func formatTime(t time.Time) string {
 }
 
 func parseTime(s string) time.Time {
-	t, err := time.Parse(timeFormat, s)
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		t, _ = time.Parse(time.RFC3339, s)
 	}
@@ -133,7 +133,8 @@ func parseTime(s string) time.Time {
 }
 
 func newID(prefix string) string {
-	return prefix + "_" + uuid.NewString()[:12]
+	id := uuid.New()
+	return fmt.Sprintf("%s_%x", prefix, id[:6])
 }
 
 // --- Settings ---
@@ -634,18 +635,23 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, 
 	if ended {
 		endedAt = sql.NullString{String: formatTime(time.Now().UTC()), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE runs
 		 SET status = ?,
 		     external_id = CASE WHEN ? != '' THEN ? ELSE external_id END,
 		     final_output = CASE WHEN ? != '' THEN ? ELSE final_output END,
 		     error_text = CASE WHEN ? != '' THEN ? ELSE error_text END,
 		     ended_at = COALESCE(?, ended_at)
-		 WHERE id = ? AND (status != 'cancelled' OR ? = 'cancelled')`,
+		 WHERE id = ? AND (status NOT IN ('completed', 'failed', 'cancelled') OR status = ?)`,
 		status, externalID, externalID, finalOutput, finalOutput, errText, errText, endedAt, runID, status,
 	)
 	if err != nil {
 		return fmt.Errorf("update run status: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		if _, gerr := s.GetRun(ctx, runID); errors.Is(gerr, ErrNotFound) {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
