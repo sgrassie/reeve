@@ -184,6 +184,11 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		if err != nil {
 			return nil, err
 		}
+		if len(omitted) == len(req.ContextFiles) {
+			// Nothing could be attached: answering the bare prompt would
+			// spend model time on a reply about files the model never saw.
+			return nil, fmt.Errorf("no context file could be sent to model %q: not text: %s", req.ModelAlias, strings.Join(omitted, ", "))
+		}
 		if attached != "" {
 			userContent = attached + "\n\n" + req.Prompt
 		}

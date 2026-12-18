@@ -390,19 +390,21 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		if v.TimeoutSec > 0 {
 			existing.TimeoutSec = v.TimeoutSec
 		}
-		if v.ContextTokens != 0 {
+		// A key that is present applies even when empty or zero, so a project
+		// can switch off a worker declared in the global configuration.
+		if metadata.IsDefined("models", k, "context_tokens") {
 			existing.ContextTokens = v.ContextTokens
 		}
-		if v.MaxParallel != 0 {
+		if metadata.IsDefined("models", k, "max_parallel") {
 			existing.MaxParallel = v.MaxParallel
 		}
-		if v.WorkerAgent != "" {
-			existing.WorkerAgent = v.WorkerAgent
+		if metadata.IsDefined("models", k, "worker_agent") {
+			existing.WorkerAgent = strings.TrimSpace(v.WorkerAgent)
 		}
-		if v.WorkerModel != "" {
-			existing.WorkerModel = v.WorkerModel
+		if metadata.IsDefined("models", k, "worker_model") {
+			existing.WorkerModel = strings.TrimSpace(v.WorkerModel)
 		}
-		if len(v.WorkerStrengths) > 0 {
+		if metadata.IsDefined("models", k, "worker_strengths") {
 			existing.WorkerStrengths = append([]string(nil), v.WorkerStrengths...)
 		}
 		dst.Models[k] = existing

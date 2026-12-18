@@ -70,7 +70,7 @@ func TestOrchestratorBriefLocalModelWithoutWorker(t *testing.T) {
 
 func TestPaidWorkerBrief(t *testing.T) {
 	c, proj, _, _ := localRecommender(t, nil)
-	instructions := c.workerInstructions("codex", "gpt-paid")
+	instructions := c.workerInstructions(context.Background(), "codex", "gpt-paid")
 	for _, want := range []string{"`local-llama`", "free", "model_complete", "model_map", "sub-agents", "secrets"} {
 		if !strings.Contains(instructions, want) {
 			t.Errorf("paid worker instructions lack %q: %s", want, instructions)
@@ -99,7 +99,7 @@ func TestLocalWorkerBrief(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	instructions := c.workerInstructions("codex", localWorkerModel)
+	instructions := c.workerInstructions(context.Background(), "codex", localWorkerModel)
 	if strings.Contains(instructions, "model_complete") || strings.Contains(instructions, "model_map") {
 		t.Errorf("local worker told to offload to itself: %s", instructions)
 	}
@@ -123,7 +123,29 @@ func TestPaidWorkerBriefServerDown(t *testing.T) {
 	c, _, _, llama := localRecommender(t, nil)
 	llama.healthy.Store(false)
 	_, _ = c.models.ProbeLlamaServer(context.Background(), "local-llama")
-	if got := c.workerInstructions("codex", "gpt-paid"); got != "" {
+	if got := c.workerInstructions(context.Background(), "codex", "gpt-paid"); got != "" {
 		t.Fatalf("offload text sent while the local server is down: %s", got)
+	}
+}
+
+// The fixture registers no opencode adapter, so a worker declared on it is
+// never offered by fleet_recommend_agent; the brief must not promise one.
+func TestOrchestratorBriefWorkerAgentNotInstalled(t *testing.T) {
+	c, proj, sess, _ := localRecommender(t, func(cfg *config.Config) {
+		m := cfg.Models["local-llama"]
+		m.WorkerAgent, m.WorkerModel = "opencode", "llamacpp/qwen4"
+		cfg.Models["local-llama"] = m
+	})
+	for _, cand := range recommend(t, c, proj.ID, "Implement a retry helper").Candidates {
+		if cand.Free {
+			t.Fatalf("fixture offers a local worker: %+v", cand)
+		}
+	}
+	brief := orchestratorBrief(t, c, sess)
+	if !strings.Contains(brief, "model_map") || !strings.Contains(brief, "free") {
+		t.Fatalf("one-shot offload guidance missing:\n%s", brief)
+	}
+	if strings.Contains(brief, "local worker") || strings.Contains(brief, "local_guidance") {
+		t.Fatalf("brief describes a local worker whose CLI is not installed:\n%s", brief)
 	}
 }

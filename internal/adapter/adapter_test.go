@@ -186,6 +186,11 @@ func TestClaudeMCPIdleTimeoutRaised(t *testing.T) {
 	if env := claudeEnv(nil, nil, false); env != nil {
 		t.Fatalf("env set without an MCP server: %v", env)
 	}
+	// A value exported in the daemon's own environment is the user's too.
+	t.Setenv("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "7")
+	if env := claudeEnv(nil, nil, true); env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] != "" {
+		t.Fatalf("value from the daemon environment would be overwritten: %v", env)
+	}
 }
 
 func TestAntigravityMCPEntryRaisesToolTimeout(t *testing.T) {

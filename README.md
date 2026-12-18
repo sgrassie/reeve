@@ -123,7 +123,7 @@ Use the model ID from the agent's `default_model` or `model_choices`, or an empt
 
 A subscription is a limited token budget. A model on your own `llama-server` costs nothing per token. Reeve sends work to the local model wherever it can do the job, at three levels.
 
-- **As a worker.** Declare which CLI can drive the local model (see below). `fleet_recommend_agent` then ranks that worker first for implementation, testing, documentation, refactoring and review tasks, and marks it `free`. The orchestrator is told to plan in small tasks that name their files, delegate those locally, check each result, send one correction if needed, and only then hand the worktree to a paid agent. A handoff from the local worker to a paid agent counts against the local worker for that kind of task, so Reeve stops proposing it first where it keeps falling short.
+- **As a worker.** Declare which CLI can drive the local model (see below). `fleet_recommend_agent` then ranks that worker first for implementation, testing, documentation, refactoring and review tasks, and marks it `free`. The orchestrator is told to plan in small tasks that name their files, delegate those locally, check each result, send one correction if needed, and only then hand the worktree to a paid agent. A handoff from the local worker to a paid agent counts against the local worker for that kind of task, so Reeve stops proposing it first where it keeps falling short: after three such tasks of one kind with fewer than half succeeding, a paid agent ranks first for that kind.
 - **As a helper.** Paid workers, and any sub-agents they start, are told to send large files, logs and diffs to `model_complete` or `model_map` for summaries, triage and first-pass review instead of reading them with their own tokens. `model_map` runs one prompt over up to 40 files in a single tool call.
 - **In the open.** `reeve quota` and the Web UI's quota view show the share of generated tokens (output and thinking) that the local model handled over the last 24 hours and 7 days.
 
@@ -143,6 +143,8 @@ context_tokens = 50176           # optional: 0 takes n_ctx from the server
 max_parallel = 1                 # optional: 1 by default for llama_server
 worker_strengths = ["implementation", "testing", "documentation", "refactoring", "review", "general"]  # optional: this is the default
 ```
+
+A project's `.reeve/config.toml` can switch the worker off for that repository by setting `worker_agent = ""` and `worker_model = ""`.
 
 A local worker suits small, well-scoped tasks. In testing, a 35B model with a 50k context completed a four-file change with tests in about eight minutes and used two thirds of its context, so keep design work and wide changes for a paid agent.
 

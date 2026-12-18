@@ -132,7 +132,10 @@ func TestModelMapCancelStopsLoop(t *testing.T) {
 	llama.chatWait = 200 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
-		waitFor(t, func() bool { return llama.chats.Load() == 1 })
+		// No t.Fatal here: this goroutine may outlive the test.
+		for deadline := time.Now().Add(5 * time.Second); llama.chats.Load() == 0 && time.Now().Before(deadline); {
+			time.Sleep(5 * time.Millisecond)
+		}
 		cancel()
 	}()
 	if _, err := c.MapModel(ctx, scope, mcpserver.MapInput{Model: "local-llama", Prompt: "p", Files: files}); !errors.Is(err, context.Canceled) {
@@ -163,7 +166,7 @@ func TestModelMapFirstFileTimeoutIsAnError(t *testing.T) {
 }
 
 func TestModelMapReportsOmittedFile(t *testing.T) {
-	c, _, scope := mapFixture(t, "a.go")
+	c, llama, scope := mapFixture(t, "a.go")
 	ws, err := c.store.GetWorkspace(context.Background(), scope.WorkspaceID)
 	if err != nil {
 		t.Fatal(err)
@@ -177,5 +180,8 @@ func TestModelMapReportsOmittedFile(t *testing.T) {
 	}
 	if res.Results[0].Error == "" || res.Results[0].Content != "" || res.Results[1].Error != "" {
 		t.Fatalf("a binary file must be an error entry, not a model answer about nothing: %+v", res.Results)
+	}
+	if got := llama.chats.Load(); got != 1 {
+		t.Fatalf("model requests = %d, want 1: a file that cannot be sent must not cost a model call", got)
 	}
 }

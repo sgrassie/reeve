@@ -181,7 +181,9 @@ const claudeMCPIdleTimeoutEnv = "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"
 // claudeEnv merges the configured and per-run environment. With an MCP server
 // attached it also raises Claude Code's idle limit on MCP tool calls (five
 // minutes for HTTP servers), which a silent fleet_wait or a slow local model
-// call would otherwise hit. A value the user configured is kept.
+// call would otherwise hit. A value the user configured, in reeve's config or
+// in the daemon's own environment, is kept. The overall limit,
+// MCP_TOOL_TIMEOUT, defaults to about 28 hours and needs no change.
 func claudeEnv(base, override map[string]string, withMCP bool) map[string]string {
 	env := mergeEnv(base, override)
 	if !withMCP {
@@ -190,7 +192,8 @@ func claudeEnv(base, override map[string]string, withMCP bool) map[string]string
 	if env == nil {
 		env = make(map[string]string, 1)
 	}
-	if _, set := env[claudeMCPIdleTimeoutEnv]; !set {
+	_, configured := env[claudeMCPIdleTimeoutEnv]
+	if _, inherited := os.LookupEnv(claudeMCPIdleTimeoutEnv); !configured && !inherited {
 		env[claudeMCPIdleTimeoutEnv] = strconv.Itoa(MCPToolTimeoutSec * 1000)
 	}
 	return env

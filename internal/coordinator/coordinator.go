@@ -489,12 +489,7 @@ func (c *Coordinator) MapModel(ctx context.Context, scope mcpserver.RunScope, in
 			if err == nil {
 				out.InputTokens += res.InputTokens
 				out.OutputTokens += res.OutputTokens
-				entry := mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0}
-				if len(res.OmittedFiles) > 0 {
-					// The model answered without the file: that answer is noise.
-					entry = mcpserver.MapFileResult{File: file, Error: "file not sent: it is not text or does not fit the model's context"}
-				}
-				out.Results = append(out.Results, entry)
+				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0})
 				continue
 			}
 			if mapCtx.Err() == nil {
@@ -806,25 +801,31 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 
 // markLocalRunsEscalated records that the local worker's work in a worktree
 // was handed to a different kind of agent, which means it fell short; routing
-// learns from that. It marks the unbroken series of local worker runs that
-// precede the handoff run: the original task and any corrections sent to it,
-// since the original task's prompt is what says which kind of task failed.
+// learns from that. It marks the first run of the unbroken series of local
+// worker runs that precedes the handoff run: the delegated task, whose prompt
+// says which kind of task failed. Corrections sent to it afterwards are left
+// alone, so one failed task counts once and under its own kind.
 func (c *Coordinator) markLocalRunsEscalated(ctx context.Context, workspaceID, handoffRunID string) {
 	runs, err := c.store.ListRunsByWorkspace(ctx, workspaceID, 50)
 	if err != nil {
 		slog.Warn("record escalation", "workspace", workspaceID, "err", err)
 		return
 	}
+	var root *store.Run
 	for _, prev := range runs { // newest first
 		if prev.ID == handoffRunID || prev.Role != store.RoleWorker {
 			continue
 		}
 		if _, local := c.isLocalWorker(prev.AgentID, prev.Model); !local {
-			return
+			break
 		}
-		if err := c.store.MarkRunEscalated(ctx, prev.ID); err != nil {
-			slog.Warn("record escalation", "run", prev.ID, "err", err)
-		}
+		root = prev
+	}
+	if root == nil {
+		return
+	}
+	if err := c.store.MarkRunEscalated(ctx, root.ID); err != nil {
+		slog.Warn("record escalation", "run", root.ID, "err", err)
 	}
 }
 

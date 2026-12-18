@@ -14,13 +14,19 @@ const props = defineProps<{
 const offload = ref<OffloadWindows | undefined>()
 const offloadText = computed(() => offloadLine(offload.value, props.quotas))
 
+// Quotas can change again before a request returns; only the newest request
+// may set the readout, so a slow early response cannot overwrite a later one.
+let offloadRequest = 0
 async function loadOffload() {
+  const request = ++offloadRequest
+  let next: OffloadWindows | undefined
   try {
-    offload.value = await api.quotaOffload()
+    next = await api.quotaOffload()
   } catch {
     // The readout is supplementary: leave it hidden if it cannot be loaded.
-    offload.value = undefined
+    next = undefined
   }
+  if (request === offloadRequest) offload.value = next
 }
 onMounted(loadOffload)
 // The parent replaces quotas whenever usage changes, so refresh alongside it.

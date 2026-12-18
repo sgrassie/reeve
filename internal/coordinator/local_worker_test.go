@@ -356,8 +356,9 @@ func escalatedPrompts(t *testing.T, coord *Coordinator, projectID string) []stri
 }
 
 // The brief tells the orchestrator to send one correction before handing off.
-// The correction is a new run, so the original task's run must be marked too:
-// it is the one whose prompt says what kind of task the local worker failed.
+// The correction is a new run, but one failed task must count once, under the
+// kind of the task that was delegated: only the first run of the series is
+// marked.
 func TestHandoffAfterCorrectionMarksOriginalLocalRun(t *testing.T) {
 	ctx := context.Background()
 	coord, proj, sess := newTestCoordinatorWith(t, 2, adapter.NewMock("codex", "codex-sub", nil), withLocalWorker(""))
@@ -375,7 +376,7 @@ func TestHandoffAfterCorrectionMarksOriginalLocalRun(t *testing.T) {
 	if _, err := coord.Handoff(ctx, scope, mcpserver.HandoffInput{WorkspaceName: "w", ToAgent: "codex", Model: "gpt-paid", Instruction: "finish it"}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := escalatedPrompts(t, coord, proj.ID), []string{"Implement the parser", "The test still fails"}; !slices.Equal(got, want) {
-		t.Fatalf("escalated runs = %v, want %v (and not the earlier paid run)", got, want)
+	if got, want := escalatedPrompts(t, coord, proj.ID), []string{"Implement the parser"}; !slices.Equal(got, want) {
+		t.Fatalf("escalated runs = %v, want %v (not the correction, not the earlier paid run)", got, want)
 	}
 }

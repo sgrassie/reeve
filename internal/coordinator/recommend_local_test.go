@@ -125,7 +125,8 @@ func TestRecommendLocalKeepsRankWhileBusy(t *testing.T) {
 
 func TestRecommendLocalDemotedAfterEscalations(t *testing.T) {
 	ctx := context.Background()
-	c, proj, sess, _ := localRecommender(t, paidStrength("implementation"))
+	// Default configuration: no paid agent declares a strength.
+	c, proj, sess, _ := localRecommender(t, nil)
 	ws, err := c.store.GetWorkspaceByName(ctx, proj.ID, "main")
 	if err != nil {
 		t.Fatal(err)
@@ -150,14 +151,20 @@ func TestRecommendLocalDemotedAfterEscalations(t *testing.T) {
 	if at, _ := localCandidate(t, recommend(t, c, proj.ID, "Implement a retry helper")); at != 0 {
 		t.Fatalf("two escalations should not yet demote the local worker (at %d)", at)
 	}
-	seed(6)
+	seed(1)
 	r := recommend(t, c, proj.ID, "Implement a retry helper")
 	at, cand := localCandidate(t, r)
-	if at == 0 || r.Candidates[0].AgentID != "claude" {
-		t.Fatalf("eight escalations should rank the paid specialist first: %+v", r.Candidates)
+	if at == 0 || r.Candidates[0].Free {
+		t.Fatalf("three escalations should rank a paid agent first: %+v", r.Candidates)
 	}
-	if !slices.Contains(cand.Reasons, "Project history: 0 of 8 similar runs completed") {
+	if !slices.Contains(cand.Reasons, "Project history: 0 of 3 similar runs completed") ||
+		!slices.Contains(cand.Reasons, "Local preference withheld: most similar runs fell short") ||
+		slices.Contains(cand.Reasons, "Free local model") {
 		t.Fatalf("reasons = %v", cand.Reasons)
+	}
+	// Another kind of task is unaffected.
+	if at, _ := localCandidate(t, recommend(t, c, proj.ID, "Write documentation for the README")); at != 0 {
+		t.Fatalf("escalations for implementation demoted the local worker for documentation (at %d)", at)
 	}
 	if !strings.Contains(r.LocalGuidance, "paid agent") {
 		t.Fatalf("guidance = %q", r.LocalGuidance)

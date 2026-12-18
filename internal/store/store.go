@@ -570,7 +570,7 @@ func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, lim
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
-		 FROM runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?`, workspaceID, limit)
+		 FROM runs WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`, workspaceID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list runs by workspace: %w", err)
 	}
@@ -584,13 +584,6 @@ func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, lim
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-// LatestWorkerRun returns the most recently started worker run in a workspace.
-func (s *Store) LatestWorkerRun(ctx context.Context, workspaceID string) (*Run, error) {
-	return scanRun(s.db.QueryRowContext(ctx,
-		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
-		 FROM runs WHERE workspace_id = ? AND role = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`, workspaceID, RoleWorker))
 }
 
 // MarkRunEscalated records that a run's work was handed to a different kind

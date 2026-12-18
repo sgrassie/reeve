@@ -180,9 +180,12 @@ Scoring for that candidate:
   still reports the slot state, for example "Local server busy: runs queue".
 - Project history counts an *escalated* run as a failure (see "Escalation
   signal" below), and its weight for a free candidate is doubled (±40 rather
-  than ±20). A local worker that keeps being escalated for a kind of task
-  falls from 55 to about 15, below a paid candidate with a neutral record
-  and a strength, so it stops being proposed first for that kind.
+  than ±20). History alone cannot demote the worker: the adjustment
+  is bounded at -40 against a 55-point preference. So the +30 and +25 are
+  withheld once at least three similar runs are on record and fewer than half
+  completed without escalation. The worker then scores below a paid candidate
+  with a neutral record, with or without a configured strength, and stops
+  being proposed first for that kind. *(Revised after PR review.)*
 - Blocked, with the reason "Local server unreachable", when a `GET /health`
   on the server fails within one second. For non-`llama_server` kinds the
   check is skipped.
@@ -195,8 +198,9 @@ the declared-worker candidate replaces it.
 **Escalation signal.** A local run that exits cleanly but whose work is
 rejected is stored as `completed` today, so history would reward it. `runs`
 gains a nullable `escalated_at` column (migration). `Handoff` sets it on the
-most recent local worker run in the worktree when the incoming agent/model is
-not a local worker. `RecentRoutingOutcomes` returns it, and `RecommendAgent`
+first run of the unbroken series of local worker runs in the worktree (the
+delegated task, not later corrections) when the incoming agent/model is
+not a local worker. *(Revised after PR review.)* `RecentRoutingOutcomes` returns it, and `RecommendAgent`
 treats an escalated run as not completed. A correction sent with
 `fleet_message_worker` is not counted. *(My call.)*
 

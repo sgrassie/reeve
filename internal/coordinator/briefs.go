@@ -26,7 +26,7 @@ type localEconomy struct {
 // can actually be used: telling agents to call a server that is down costs
 // paid tokens for nothing. A llama-server model counts once its most recent
 // probe succeeded; other kinds cannot be probed and are taken on trust.
-func (c *Coordinator) localEconomy() (localEconomy, bool) {
+func (c *Coordinator) localEconomy(ctx context.Context) (localEconomy, bool) {
 	alias, mc, ok := c.cfg.LocalModel()
 	if !ok || c.models == nil {
 		return localEconomy{}, false
@@ -40,15 +40,26 @@ func (c *Coordinator) localEconomy() (localEconomy, bool) {
 		alias:         alias,
 		contextTokens: c.models.ContextTokens(alias),
 		parallel:      mc.Parallel(),
-		hasWorker:     mc.WorkerAgent != "",
+		hasWorker:     c.workerAgentInstalled(ctx, mc.WorkerAgent),
 	}, true
+}
+
+// workerAgentInstalled reports whether a declared worker's CLI can be run.
+// fleet_recommend_agent offers a local worker only then, and the briefs must
+// agree with it.
+func (c *Coordinator) workerAgentInstalled(ctx context.Context, agentID string) bool {
+	if _, configured := c.cfg.Agents[agentID]; agentID == "" || !configured {
+		return false
+	}
+	ad, err := c.getAdapter(agentID)
+	return err == nil && ad.Health(ctx).Installed
 }
 
 func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *store.Session) string {
 	var b strings.Builder
 	b.WriteString("You are the primary orchestrator running inside Reeve.\n")
 	b.WriteString("You decide what work is needed and who should do it. Respect the user's constraints and requested assignments. Handle simple questions directly. For substantial work, break the request into bounded tasks, choose suitable workers or model endpoints, and call the delegation tools in this turn. Stop at a plan only when the user requests planning or execution is blocked. Run independent tasks in parallel when useful and respect dependencies.\n")
-	if local, ok := c.localEconomy(); ok {
+	if local, ok := c.localEconomy(ctx); ok {
 		writeOrchestratorEconomy(&b, local)
 	} else {
 		b.WriteString("Use fleet_recommend_agent with each substantial CLI subtask's prompt for ranked recommendations. Check fleet_list_agents for current installed CLI workers, configured model aliases and quota availability. Consider capabilities, task fit and user constraints before selecting a candidate. If a recommended option is unavailable or blocked, choose a suitable available alternative. If none is available, explain the limitation.\n")
@@ -114,12 +125,12 @@ func writeOrchestratorEconomy(b *strings.Builder, local localEconomy) {
 
 // workerInstructions returns the standing instructions for a worker run,
 // without the project brief.
-func (c *Coordinator) workerInstructions(agentID, model string) string {
+func (c *Coordinator) workerInstructions(ctx context.Context, agentID, model string) string {
 	if _, ok := c.isLocalWorker(agentID, model); ok {
 		// A local worker is the free model: offloading to itself gains nothing.
 		return "Stay within the files the task names. Run the commands the task states before you finish. Report what you changed and the command output."
 	}
-	if local, ok := c.localEconomy(); ok {
+	if local, ok := c.localEconomy(ctx); ok {
 		return fmt.Sprintf("The model `%s` is free; your own tokens are not. Before you read a large file, log or diff only to summarise, search or triage it, send it to model_complete (one input) or model_map (many files) with context_files and use the answer. Use it for first-pass review and for drafting boilerplate, tests and docs that you then check. Keep judgement, design and final edits yourself. If you start sub-agents, give them this same instruction; they have the same tools. Never send credentials or secrets.", local.alias)
 	}
 	for _, mc := range c.cfg.Models {
@@ -135,5 +146,5 @@ func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID, age
 		budget = min(budget, localWorkerBriefBudget)
 	}
 	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
-	return strings.TrimSpace(c.workerInstructions(agentID, model) + "\n\n" + brief)
+	return strings.TrimSpace(c.workerInstructions(ctx, agentID, model) + "\n\n" + brief)
 }

@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -27,9 +26,6 @@ func TestMarkRunEscalated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.LatestWorkerRun(ctx, ws.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("empty workspace: %v", err)
-	}
 	mk := func(role string) *Run {
 		t.Helper()
 		run, err := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "opencode", Model: "local", Role: role, Prompt: "implement it"})
@@ -46,10 +42,7 @@ func TestMarkRunEscalated(t *testing.T) {
 	second := mk(RoleWorker)
 	time.Sleep(5 * time.Millisecond)
 	mk(RoleModelCall)
-	latest, err := st.LatestWorkerRun(ctx, ws.ID)
-	if err != nil || latest.ID != second.ID {
-		t.Fatalf("latest worker run = %+v, %v; want %s", latest, err, second.ID)
-	}
+	_ = second
 	if err := st.MarkRunEscalated(ctx, first.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -74,5 +67,41 @@ func TestMarkRunEscalated(t *testing.T) {
 	}
 	if len(outcomes) != 2 || escalated != 1 {
 		t.Fatalf("outcomes = %+v, want two with one escalated", outcomes)
+	}
+}
+
+// Runs created within the same clock tick must still list newest first.
+func TestListRunsByWorkspaceBreaksTimestampTies(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	proj, _ := st.UpsertProject(ctx, "p", t.TempDir(), "main", "claude")
+	ws, err := st.CreateWorkspace(ctx, &Workspace{ProjectID: proj.ID, Name: "feat", Path: t.TempDir(), Branch: "feat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, _ := st.CreateSession(ctx, proj.ID, "t", "claude", "")
+	var ids []string
+	for range 6 {
+		run, err := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "a", Role: RoleWorker, Prompt: "p"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, run.ID)
+	}
+	if _, err := st.db.ExecContext(ctx, `UPDATE runs SET started_at = '2026-01-01T00:00:00Z'`); err != nil {
+		t.Fatal(err)
+	}
+	runs, err := st.ListRunsByWorkspace(ctx, ws.ID, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, run := range runs {
+		if want := ids[len(ids)-1-i]; run.ID != want {
+			t.Fatalf("position %d = %s, want %s (newest first)", i, run.ID, want)
+		}
 	}
 }

@@ -148,6 +148,22 @@ func (c *Coordinator) RecommendAgent(ctx context.Context, projectID, prompt stri
 	for i := range options {
 		option := &options[i]
 		record := history[routingKey{option.candidate.AgentID, option.candidate.Model}]
+		if option.localAlias != "" && option.inStrength {
+			// The preference for a declared worker is a bet that it can do
+			// this kind of task. Once most of at least three similar runs
+			// have failed or been escalated, the bet is lost: no weighting
+			// of history alone can outweigh a 55-point head start.
+			if record.total >= 3 && record.completed*2 < record.total {
+				option.candidate.Reasons = append(option.candidate.Reasons, "Local preference withheld: most similar runs fell short")
+			} else {
+				option.score += 30
+				option.candidate.Reasons = append(option.candidate.Reasons, "Configured strength for "+result.TaskKind)
+				if option.candidate.Free {
+					option.score += 25
+					option.candidate.Reasons = append(option.candidate.Reasons, "Free local model")
+				}
+			}
+		}
 		if record.total > 0 {
 			// Start with a neutral prior worth two completions and two failures.
 			// A free candidate is tried first by default, so its record
@@ -216,14 +232,7 @@ func (c *Coordinator) addDeclaredWorkers(ctx context.Context, adapters []adapter
 			option.candidate.ContextTokens = c.models.ContextTokens(alias)
 			option.unreachable = !c.models.Healthy(ctx, alias)
 		}
-		if option.inStrength {
-			option.score += 30
-			option.candidate.Reasons = append(option.candidate.Reasons, "Configured strength for "+taskKind)
-			if option.candidate.Free {
-				option.score += 25
-				option.candidate.Reasons = append(option.candidate.Reasons, "Free local model")
-			}
-		} else {
+		if !option.inStrength {
 			option.candidate.Reasons = append(option.candidate.Reasons, fmt.Sprintf("Outside local model strengths (%s)", taskKind))
 		}
 		if mc.Parallel() == 1 {

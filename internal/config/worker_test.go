@@ -163,3 +163,33 @@ func TestParallel(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectCanSwitchOffGlobalWorker(t *testing.T) {
+	global := writeTOML(t, "global.toml", `
+[models.local-llama]
+context_tokens = 16384
+max_parallel = 2
+worker_agent = "opencode"
+worker_model = "llamacpp/qwen4"
+worker_strengths = ["testing"]
+`)
+	project := writeTOML(t, "project.toml", `
+[models.local-llama]
+context_tokens = 0
+max_parallel = 0
+worker_agent = ""
+worker_model = ""
+worker_strengths = []
+`)
+	cfg, err := LoadFiles(global, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cfg.Models["local-llama"]
+	if m.WorkerAgent != "" || m.WorkerModel != "" || m.ContextTokens != 0 || m.MaxParallel != 0 || len(m.WorkerStrengths) != 0 {
+		t.Fatalf("project could not reset the global worker fields: %+v", m)
+	}
+	if _, _, ok := cfg.WorkerModel("opencode", "llamacpp/qwen4"); ok {
+		t.Fatal("worker still declared for this project")
+	}
+}
