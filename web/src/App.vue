@@ -1,17 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
-import { agentName, isRunning, readPreference, savePreference } from './chat'
+import { isRunning, readPreference, savePreference } from './chat'
 import { connection } from './connection'
 import { confirmState } from './composables/useConfirm'
+import { NAVIGATION_TOGGLE_ID } from './composables/useModalFocus'
 import ConfirmDialog from './components/ConfirmDialog.vue'
 import AppIcon from './components/AppIcon.vue'
 import ConsoleView from './components/ConsoleView.vue'
+import NewConversationDialog from './components/NewConversationDialog.vue'
+import SidebarNav from './components/SidebarNav.vue'
 import MemoryView from './components/MemoryView.vue'
 import ProjectBrowserModal from './components/ProjectBrowserModal.vue'
 import QuotaPillBar from './components/QuotaPillBar.vue'
 import QuotasView from './components/QuotasView.vue'
 import WorktreesView from './components/WorktreesView.vue'
+import {
+  forEachLimited, liveProtected, mergeSessionList, mostRecentlyUpdated, upsertConversation, withoutListed,
+} from './sidebarTree'
 import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
 } from './types'
@@ -32,7 +38,9 @@ const defaultProjectDir = ref('')
 const defaultOrchestrator = ref('claude')
 const projects = ref<Project[]>([])
 const activeProject = ref<Project | null>(null)
-const sessions = ref<Session[]>([])
+// Conversations (API "sessions") per project id, latest created first.
+const sessionsByProject = ref<Record<string, Session[]>>({})
+const showNewConversation = ref(false)
 const activeSession = ref<Session | null>(null)
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
@@ -208,22 +216,106 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
   }
 }
 
-async function refreshProjectData() {
-  const pid = activeProject.value?.id
-  if (!pid) return
-  const request = ++projectRequest
+// Every write to sessionsByProject from the server goes through applySessionList.
+const SESSION_LIST_CONCURRENCY = 4
+const PROTECT_MS = 30_000
+// Conversations created here (id to creation time). A list fetched before the
+// server knew about one must not drop it; protection ends once a list contains
+// it, or after PROTECT_MS.
+let protectedAt = new Map<string, number>()
+// Bumped per project when its conversations change locally (create, orchestrator
+// switch). A list requested before the change is discarded instead of undoing it.
+const localMutations = new Map<string, number>()
+const appliedListRequest = new Map<string, number>()
+let listRequest = 0
+const listErrors = ref<Record<string, boolean>>({})
+
+function noteLocalMutation(projectId: string) {
+  localMutations.set(projectId, (localMutations.get(projectId) ?? 0) + 1)
+}
+
+function setListError(projectId: string, failed: boolean) {
+  if (!!listErrors.value[projectId] === failed) return
+  const next = { ...listErrors.value }
+  if (failed) next[projectId] = true
+  else delete next[projectId]
+  listErrors.value = next
+}
+
+function applySessionList(
+  projectId: string, server: Session[], started: { request: number; mutations: number },
+) {
+  if (started.request < (appliedListRequest.get(projectId) ?? 0)) return
+  if (started.mutations !== (localMutations.get(projectId) ?? 0)) return
+  appliedListRequest.set(projectId, started.request)
+  const live = liveProtected(protectedAt, Date.now(), PROTECT_MS)
+  sessionsByProject.value = {
+    ...sessionsByProject.value,
+    [projectId]: mergeSessionList(sessionsByProject.value[projectId] || [], server, new Set(live.keys())),
+  }
+  protectedAt = withoutListed(live, server)
+}
+
+/** Fetches one project's conversations. A failure keeps the previous list and is flagged for the sidebar. */
+async function loadSessionList(projectId: string, onError?: (err: unknown) => void): Promise<boolean> {
+  const started = { request: ++listRequest, mutations: localMutations.get(projectId) ?? 0 }
   try {
-    const [wsList, mrgList, memList, sessList] = await Promise.all([
-      api.listWorkspaces(pid), api.listMerges(pid, 'pending'), api.listMemory(pid), api.listSessions(pid),
+    applySessionList(projectId, await api.listSessions(projectId), started)
+    setListError(projectId, false)
+    return true
+  } catch (err) {
+    setListError(projectId, true)
+    onError?.(err)
+    return false
+  }
+}
+
+// Resolves to whether the conversation list loaded.
+async function refreshProjectData(): Promise<boolean> {
+  const pid = activeProject.value?.id
+  if (!pid) return false
+  const request = ++projectRequest
+  const listing = loadSessionList(pid, err => {
+    if (activeProject.value?.id === pid) report(err)
+  })
+  try {
+    const [wsList, mrgList, memList] = await Promise.all([
+      api.listWorkspaces(pid), api.listMerges(pid, 'pending'), api.listMemory(pid),
     ])
-    if (activeProject.value?.id !== pid || request < appliedProject) return
-    appliedProject = request
-    workspaces.value = wsList
-    merges.value = mrgList
-    memory.value = memList
-    sessions.value = sessList
+    if (activeProject.value?.id === pid && request >= appliedProject) {
+      appliedProject = request
+      workspaces.value = wsList
+      merges.value = mrgList
+      memory.value = memList
+    }
   } catch (err) {
     if (activeProject.value?.id === pid && request >= appliedProject) report(err)
+  }
+  return listing
+}
+
+// Keeps the sidebar tree current. SSE is attached only to the active session, so
+// other projects' lists can lag by up to one poll interval. The active project is
+// skipped when refreshProjectData already covers it.
+async function refreshAllSessions(skipProjectId?: string) {
+  const targets = projects.value.filter(project => project.id !== skipProjectId)
+  await forEachLimited(targets, SESSION_LIST_CONCURRENCY, async project => {
+    await loadSessionList(project.id)
+  })
+}
+
+function retryConversations(project: Project) {
+  void loadSessionList(project.id)
+}
+
+/** Records a conversation created here, whatever happens to the selection afterwards. */
+function addCreated(project: Project, session: Session) {
+  if (!projects.value.some(p => p.id === project.id)) projects.value.push(project)
+  noteLocalMutation(project.id)
+  protectedAt.set(session.id, Date.now())
+  sessionsByProject.value = {
+    ...sessionsByProject.value,
+    [project.id]: upsertConversation(sessionsByProject.value[project.id] || [], session),
   }
 }
 
@@ -325,11 +417,11 @@ async function selectSession(sess: Session) {
   await refreshSession()
 }
 
-async function selectProject(project: Project, persist = true) {
+// target: open exactly this conversation instead of the first one (or a new one).
+async function selectProject(project: Project, persist = true, target?: Session) {
   resetSession()
   const version = contextVersion
   activeProject.value = project
-  sessions.value = []
   workspaces.value = []
   merges.value = []
   memory.value = []
@@ -342,12 +434,24 @@ async function selectProject(project: Project, persist = true) {
     }
     if (version !== contextVersion) return
   }
-  await refreshProjectData()
+  const loaded = await refreshProjectData()
   if (version !== contextVersion) return
-  if (sessions.value.length) await selectSession(sessions.value[0])
-  else {
+  if (target) {
+    await selectSession(target)
+    return
+  }
+  // Resume the last-active conversation. The sidebar lists newest created first, so
+  // display order and resume order differ and the latter is by updated_at.
+  const recent = mostRecentlyUpdated(sessionsByProject.value[project.id] || [])
+  if (recent) {
+    await selectSession(recent)
+  } else if (loaded) {
     await createSession({ projectDir: project.root_path, orchestrator: project.default_orchestrator })
     if (version === contextVersion) loading.value = false
+  } else {
+    // Never create a stray conversation just because the list could not be read.
+    loadError.value = 'Could not load this project’s conversations.'
+    loading.value = false
   }
 }
 
@@ -358,9 +462,17 @@ async function onProjectAdded(project: Project) {
   notify(`Opened project "${project.name}"`)
 }
 
-function onProjectSelect(ev: Event) {
-  const p = projects.value.find(x => x.id === (ev.target as HTMLSelectElement).value)
-  if (p) void selectProject(p)
+function openConversation(session: Session) {
+  if (activeSession.value?.id === session.id) {
+    selectTab('console')
+    return
+  }
+  if (session.project_id === activeProject.value?.id) {
+    void selectSession(session)
+    return
+  }
+  const project = projects.value.find(p => p.id === session.project_id)
+  if (project) void selectProject(project, true, session)
 }
 
 async function createSession(opts: { projectDir: string; orchestrator?: string; model?: string }) {
@@ -374,10 +486,16 @@ async function createSession(opts: { projectDir: string; orchestrator?: string; 
       orchestrator: opts.orchestrator || defaultOrchestrator.value,
       model: opts.model,
     })
+    // The conversation exists on the server, so it is listed even when the user has
+    // moved on; only selecting it is skipped.
+    addCreated(project, session)
     if (version !== contextVersion) return
+    if (activeProject.value && activeProject.value.id !== project.id) {
+      // Switch project context properly (clears workspaces, merges, memory) and open exactly this conversation.
+      await selectProject(project, true, session)
+      return
+    }
     activeProject.value = project
-    if (!projects.value.some(p => p.id === project.id)) projects.value.push(project)
-    sessions.value = [session, ...sessions.value.filter(s => s.id !== session.id)]
     await selectSession(session)
     await refreshProjectData()
   } catch (err) {
@@ -387,13 +505,28 @@ async function createSession(opts: { projectDir: string; orchestrator?: string; 
   }
 }
 
-function newConversation() {
-  const session = activeSession.value
-  void createSession({
-    projectDir: activeProject.value?.root_path || defaultProjectDir.value,
-    orchestrator: session?.orchestrator_agent || activeProject.value?.default_orchestrator,
-    model: session?.orchestrator_model,
-  })
+function openNewConversation() {
+  if (projects.value.length) showNewConversation.value = true
+  else if (defaultProjectDir.value) void createSession({ projectDir: defaultProjectDir.value })
+  else showProjectBrowser.value = true
+}
+
+function createFromDialog(project: Project, orchestrator: string, model?: string) {
+  showNewConversation.value = false
+  void createSession({ projectDir: project.root_path, orchestrator: orchestrator || project.default_orchestrator, model })
+}
+
+function addProjectFromDialog() {
+  showNewConversation.value = false
+  showProjectBrowser.value = true
+}
+
+// In the active project a new conversation starts like the open one; elsewhere the project default applies.
+function createInProject(project: Project) {
+  const open = project.id === activeProject.value?.id ? activeSession.value : null
+  void createSession(open
+    ? { projectDir: project.root_path, orchestrator: open.orchestrator_agent, model: open.orchestrator_model || undefined }
+    : { projectDir: project.root_path, orchestrator: project.default_orchestrator })
 }
 
 async function switchOrchestrator(agent: string, model: string) {
@@ -404,11 +537,16 @@ async function switchOrchestrator(agent: string, model: string) {
   switching.value = true
   try {
     const updated = await api.switchOrchestrator(session.id, agent, model)
+    // Lists requested before this point must not restore the old label, even if the user has moved on.
+    noteLocalMutation(updated.project_id)
+    sessionsByProject.value = {
+      ...sessionsByProject.value,
+      [updated.project_id]: (sessionsByProject.value[updated.project_id] || []).map(s => s.id === updated.id ? updated : s),
+    }
     if (version !== contextVersion) return
     // Requests launched before the mutation must not restore the old selection.
     appliedDetail = ++detailRequest
     activeSession.value = updated
-    sessions.value = sessions.value.map(s => s.id === updated.id ? updated : s)
     await refreshProjectData()
   } catch (err) {
     if (version === contextVersion) report(err)
@@ -426,6 +564,11 @@ function acceptRun(run: Run) {
 }
 
 function refreshConversation() {
+  // Retry after the project's conversations failed to load: try opening the project again.
+  if (!activeSession.value && loadError.value && activeProject.value) {
+    void selectProject(activeProject.value, false)
+    return
+  }
   void refreshSession(true)
   void refreshProjectData()
 }
@@ -445,7 +588,9 @@ async function bootstrap() {
       const restored = bs.last_active_project_id
         ? projs.find((p) => p.id === bs.last_active_project_id)
         : undefined
-      await selectProject(restored || projs[0], !restored)
+      const target = restored || projs[0]
+      void refreshAllSessions(target.id) // selectProject loads the target's own list
+      await selectProject(target, !restored)
     } else if (defaultProjectDir.value) await createSession({ projectDir: defaultProjectDir.value })
     bootstrapped.value = true
     bootstrapError.value = ''
@@ -460,6 +605,7 @@ async function bootstrap() {
 function pollOnce() {
   void refreshFleet()
   void refreshProjectData()
+  void refreshAllSessions(activeProject.value?.id)
   void refreshSession(!connected.value || runs.value.some(run => isRunning(run.status)))
 }
 
@@ -526,7 +672,7 @@ onBeforeUnmount(() => {
         <button
           class="icon-button" type="button" :title="navOpen ? 'Hide navigation' : 'Open navigation'"
           :aria-label="navOpen ? 'Hide navigation' : 'Open navigation'" :aria-expanded="navOpen"
-          aria-controls="workspace-nav" @click="navOpen = !navOpen"
+          :id="NAVIGATION_TOGGLE_ID" aria-controls="workspace-nav" @click="navOpen = !navOpen"
         ><AppIcon name="sidebar" :size="18" /></button>
         <span class="brand-name"><AppIcon name="logo" :size="19" /> Reeve</span>
         <template v-if="activeProject">
@@ -551,49 +697,14 @@ onBeforeUnmount(() => {
 
     <div class="layout" :class="{ 'nav-open': navOpen }">
       <button v-if="navOpen" type="button" class="navigation-backdrop" aria-label="Close navigation" @click="navOpen = false" />
-      <aside v-if="navOpen" id="workspace-nav" class="sidebar" aria-label="Workspace navigation">
-        <div class="project-control">
-          <div class="section-row">
-            <label for="project-select">Project</label>
-            <button class="icon-button" type="button" title="Add project" aria-label="Add project" @click="showProjectBrowser = true"><AppIcon name="plus" :size="17" /></button>
-          </div>
-          <select id="project-select" :value="activeProject?.id || ''" @change="onProjectSelect">
-            <option v-if="!projects.length" value="">No projects</option>
-            <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
-          </select>
-        </div>
-
-        <nav class="navigation" aria-label="Views">
-          <button
-            v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }"
-            :aria-current="activeTab === tab.id ? 'page' : undefined" @click="selectTab(tab.id)"
-          >
-            <AppIcon :name="tab.icon" :size="17" /><span>{{ tab.name }}</span>
-            <span v-if="tab.id === 'worktrees' && merges.length" class="nav-count">{{ merges.length }}</span>
-          </button>
-        </nav>
-
-        <div class="sessions">
-          <div class="section-row">
-            <h2>Sessions</h2>
-            <button class="icon-button" type="button" title="New conversation" aria-label="New conversation" :disabled="(!activeProject && !defaultProjectDir) || creating" @click="newConversation">
-              <AppIcon name="plus" :size="17" />
-            </button>
-          </div>
-          <p v-if="!sessions.length" class="no-sessions">{{ activeProject ? 'No sessions yet.' : 'Open a project to create a session.' }}</p>
-          <button
-            v-for="s in sessions" :key="s.id" type="button" class="session-btn"
-            :class="{ active: activeSession?.id === s.id }" :aria-current="activeSession?.id === s.id ? 'true' : undefined"
-            :title="s.title" @click="activeSession?.id === s.id ? selectTab('console') : selectSession(s)"
-          >
-            <span class="session-title">{{ s.title }}</span>
-            <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
-          </button>
-        </div>
-        <div v-if="activeProject?.root_path" class="sidebar-foot" :title="activeProject.root_path">
-          <AppIcon name="folder" :size="14" /><span>{{ activeProject.root_path }}</span>
-        </div>
-      </aside>
+      <SidebarNav
+        v-if="navOpen" :tabs="tabs" :active-tab="activeTab" :pending-merges="merges.length"
+        :projects="projects" :conversations="sessionsByProject" :load-errors="listErrors" :active-project-id="activeProject?.id"
+        :active-session-id="activeSession?.id" :creating="creating" :can-create="!!(projects.length || defaultProjectDir)"
+        @select-tab="selectTab($event as Tab)" @new-conversation="openNewConversation"
+        @new-project="showProjectBrowser = true" @create-in-project="createInProject"
+        @select-conversation="openConversation" @retry-conversations="retryConversations"
+      />
 
       <main class="content">
         <div class="toast-region" aria-live="polite" aria-atomic="true">
@@ -624,6 +735,12 @@ onBeforeUnmount(() => {
       :existing-paths="projects.map(p => p.root_path)" @close="showProjectBrowser = false" @added="onProjectAdded" @notify="notify"
     />
 
+    <NewConversationDialog
+      v-if="showNewConversation" :projects="projects" :agents="agents" :active-project-id="activeProject?.id"
+      :active-orchestrator="activeSession?.orchestrator_agent" :active-model="activeSession?.orchestrator_model"
+      :creating="creating" @close="showNewConversation = false" @add-project="addProjectFromDialog" @create="createFromDialog"
+    />
+
     <ConfirmDialog v-if="confirmState.open && confirmState.options" :key="confirmState.id" />
   </div>
 </template>
@@ -650,24 +767,6 @@ onBeforeUnmount(() => {
 .project-name { color: var(--text-muted); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; position: relative; }
 .layout.nav-open { grid-template-columns: 223px minmax(0, 1fr); }
-.sidebar { display: flex; flex-direction: column; gap: 13px; padding: 10px; background: var(--bg-elev); border-right: 1px solid var(--border); overflow-y: auto; }
-.project-control, .sessions { min-width: 0; }
-.project-control select { width: 100%; }
-.section-row { min-height: 32px; padding: 0 1px 0 3px; display: flex; align-items: center; justify-content: space-between; color: var(--text-muted); font-size: 12px; }
-.section-row h2 { font-size: inherit; margin: 0; font-weight: 550; }
-.navigation, .sessions { display: grid; gap: 2px; }
-.navigation button, .session-btn { width: 100%; background: transparent; border-color: transparent; text-align: left; }
-.navigation button { display: flex; align-items: center; gap: 8px; color: var(--text-muted); padding: 7px 8px; font-size: 13px; }
-.navigation button.active, .session-btn.active { color: var(--text); background: var(--primary-bg); border-color: transparent; }
-.navigation button.active svg { color: var(--primary); }
-.nav-count { margin-left: auto; color: var(--amber); font-size: 11px; }
-.sessions { align-content: start; border-top: 1px solid var(--border); padding-top: 7px; }
-.session-btn { min-width: 0; display: grid; gap: 0; color: var(--text-muted); padding: 6px 8px; }
-.session-title, .sidebar-foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-title { font-size: 13px; }
-.session-agent { color: var(--text-muted); font-size: 11px; }
-.no-sessions { margin: 0 3px; color: var(--text-muted); font-size: 12px; }
-.sidebar-foot { display: flex; align-items: center; gap: 6px; color: var(--text-muted); margin-top: auto; padding: 7px 3px 2px; font-size: 11px; min-width: 0; }
 .content { position: relative; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
 .view { flex: 1; overflow-y: auto; padding: 16px; }
 .toast { position: fixed; bottom: 16px; right: 16px; z-index: 50; max-width: min(430px, calc(100% - 32px)); padding: 10px 14px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg-panel); box-shadow: 0 8px 24px #0007; overflow-wrap: anywhere; }
@@ -680,7 +779,6 @@ onBeforeUnmount(() => {
 .navigation-backdrop { display: none; }
 @media (max-width: 760px) {
   .layout.nav-open { grid-template-columns: minmax(0, 1fr); }
-  .sidebar { position: absolute; inset: 0 auto 0 0; z-index: 16; width: min(255px, 88vw); box-shadow: 8px 0 24px #0003; }
   .navigation-backdrop { display: block; position: absolute; z-index: 15; inset: 0; border: 0; border-radius: 0; background: #080c1299; }
   .navigation-backdrop:hover:not(:disabled) { background: #080c1299; }
 }

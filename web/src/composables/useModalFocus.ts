@@ -3,6 +3,10 @@ import { nextTick, onBeforeUnmount, onMounted, type Ref } from 'vue'
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+/** The top-bar navigation toggle: always mounted, so a safe place to land when the sidebar is gone. */
+export const NAVIGATION_TOGGLE_ID = 'navigation-toggle'
+export const focusNavigationToggle = () => document.getElementById(NAVIGATION_TOGGLE_ID)
+
 /**
  * Gives a modal dialog initial focus, closes it on Escape, keeps Tab focus
  * inside it, and returns focus to the previously focused element on unmount.
@@ -11,6 +15,8 @@ export function useModalFocus(
   root: Ref<HTMLElement | null>,
   onClose: () => void,
   initial?: { readonly value: HTMLElement | null },
+  /** Where focus goes on close when the opening element is gone (or was only the page body). */
+  fallback?: () => HTMLElement | null,
 ) {
   let previous: HTMLElement | null = null
 
@@ -58,6 +64,7 @@ export function useModalFocus(
 
   onBeforeUnmount(() => {
     document.removeEventListener('keydown', onKeydown, true)
-    if (previous && document.contains(previous)) previous.focus()
+    if (previous && previous !== document.body && document.contains(previous)) previous.focus()
+    else fallback?.()?.focus()
   })
 }

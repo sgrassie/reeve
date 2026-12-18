@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { api } from '../api'
-import { useModalFocus } from '../composables/useModalFocus'
+import { focusNavigationToggle, useModalFocus } from '../composables/useModalFocus'
 import type { BrowseEntry, Project } from '../types'
 
 const props = defineProps<{
@@ -96,7 +96,7 @@ async function addFolder(dirPath: string) {
 const dialogEl = ref<HTMLElement | null>(null)
 const pathInputEl = ref<HTMLInputElement | null>(null)
 // Initial focus on the path field; Escape closes; Tab stays inside the dialog.
-useModalFocus(dialogEl, () => emit('close'), pathInputEl)
+useModalFocus(dialogEl, () => emit('close'), pathInputEl, focusNavigationToggle)
 
 onMounted(() => {
   void loadDir(props.initialPath || '')
