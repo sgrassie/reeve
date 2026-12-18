@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,17 +139,27 @@ func (m *Manager) EnsurePrivateExclude(ctx context.Context, worktreePath, relPat
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return fmt.Errorf("mkdir info/exclude: %w", err)
 	}
-	existing, _ := os.ReadFile(p)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return fmt.Errorf("open info/exclude: %w", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock info/exclude: %w", err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	existing, err := os.ReadFile(p)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read info/exclude: %w", err)
+	}
 	for _, line := range strings.Split(string(existing), "\n") {
 		if strings.TrimSpace(line) == relPath {
 			return nil
 		}
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("open info/exclude: %w", err)
+	if _, err := f.Seek(0, 2); err != nil {
+		return fmt.Errorf("seek info/exclude: %w", err)
 	}
-	defer f.Close()
 	prefix := ""
 	if len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")) {
 		prefix = "\n"
@@ -446,19 +457,48 @@ func gitAuthorEnv() []string {
 	}
 }
 
+const (
+	maxGitStdoutBytes = 1024 * 1024
+	maxGitStderrBytes = 64 * 1024
+)
+
+// cappedBuffer stores up to limit bytes and discards the rest so subprocesses
+// never block or allocate unbounded memory.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	rem := c.limit - c.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			c.buf.Write(p[:rem])
+			c.truncated = true
+		} else {
+			c.buf.Write(p)
+		}
+	} else {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
 func runGit(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedBuffer{limit: maxGitStdoutBytes}
+	stderr := &cappedBuffer{limit: maxGitStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.buf.String()))
 	}
-	return stdout.String(), nil
+	return stdout.buf.String(), nil
 }
 
 func sanitizeSlug(name string) string {
