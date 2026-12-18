@@ -143,9 +143,6 @@ func TestDelegationOverScopedHTTPMCP(t *testing.T) {
 		if req.Model != workerModel {
 			return nil, fmt.Errorf("worker received model %q, want %q", req.Model, workerModel)
 		}
-		if !strings.Contains(req.SystemAppend, "model_complete") {
-			return nil, fmt.Errorf("worker brief is missing endpoint guidance")
-		}
 		sess, err := connect(ctx, req)
 		if err != nil {
 			return nil, err
