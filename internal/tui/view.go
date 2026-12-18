@@ -43,7 +43,7 @@ func (m Model) View() string {
 	if m.spinning() {
 		promptPrefix = m.spinner.View() + " "
 	}
-	promptBar := promptBox.Width(m.width - 2).Render(promptPrefix + m.promptInput.View())
+	promptBar := promptBox.Width(max(1, m.width-2)).Render(promptPrefix + m.promptInput.View())
 
 	footer := m.renderFooter()
 
@@ -56,12 +56,12 @@ func (m Model) View() string {
 
 func (m Model) renderTopBar() string {
 	title := badgeStyle.Render("REEVE")
-	projName := m.project.Name
+	projName := sanitizeText(m.project.Name, false)
 	model := m.session.OrchestratorModel
 	if model == "" {
 		model = m.orchestratorDefaultModel(m.session.OrchestratorAgent)
 	}
-	orchBadge := orchStyle.Render("orch:" + m.session.OrchestratorAgent + "/" + model)
+	orchBadge := orchStyle.Render("orch:" + sanitizeText(m.session.OrchestratorAgent, false) + "/" + sanitizeText(model, false))
 	pendingBadge := ""
 	if len(m.merges) > 0 {
 		pendingBadge = quotaWarnStyle.Render(fmt.Sprintf("[%d pending merge]", len(m.merges)))
@@ -78,7 +78,11 @@ func (m Model) renderTopBar() string {
 		quotaStrip = mutedStyle.Render("no quota pools")
 	}
 
-	line1 := headerBarStyle.Width(m.width).Render(left + "\n" + quotaStrip)
+	maxW := max(1, m.width-2)
+	clip := lipgloss.NewStyle().MaxWidth(maxW)
+	left = clip.Render(left)
+	quotaStrip = clip.Render(quotaStrip)
+	line1 := headerBarStyle.Width(max(1, m.width)).Render(left + "\n" + quotaStrip)
 	return line1
 }
 
@@ -128,31 +132,32 @@ func (m *Model) rebuildViewport() {
 	wrapW := max(24, m.viewport.Width-2)
 
 	for _, item := range m.transcript {
+		text := sanitizeText(item.Text, true)
 		switch item.Role {
 		case "user":
 			b.WriteString(userStyle.Render("You") + "\n")
-			b.WriteString(wrapText(item.Text, wrapW) + "\n\n")
+			b.WriteString(wrapText(text, wrapW) + "\n\n")
 		case "assistant":
 			identity := m.runLabels[item.RunID]
 			label := "Agent output"
 			switch identity.Role {
 			case store.RoleOrchestrator:
-				label = "Orchestrator (" + identity.Agent + ")"
+				label = "Orchestrator (" + sanitizeText(identity.Agent, false) + ")"
 			case store.RoleWorker:
-				label = "Worker (" + identity.Agent + ")"
+				label = "Worker (" + sanitizeText(identity.Agent, false) + ")"
 			case store.RoleModelCall:
-				label = "Model call (" + identity.Agent + ")"
+				label = "Model call (" + sanitizeText(identity.Agent, false) + ")"
 			}
 			b.WriteString(orchStyle.Render(label) + "\n")
-			b.WriteString(wrapText(item.Text, wrapW) + "\n\n")
+			b.WriteString(wrapText(text, wrapW) + "\n\n")
 		case "tool":
-			b.WriteString(toolStyle.Render("  [tool] "+truncateLine(item.Text, wrapW-10)) + "\n")
+			b.WriteString(toolStyle.Render("  [tool] "+truncateLine(text, wrapW-10)) + "\n")
 		case "handoff":
-			b.WriteString(okStyle.Render(wrapText("  [handoff] "+item.Text, wrapW)) + "\n\n")
+			b.WriteString(okStyle.Render(wrapText("  [handoff] "+text, wrapW)) + "\n\n")
 		case "error":
-			b.WriteString(errStyle.Render("Error: "+item.Text) + "\n\n")
+			b.WriteString(errStyle.Render("Error: "+wrapText(text, max(10, wrapW-7))) + "\n\n")
 		default:
-			b.WriteString(mutedStyle.Render(wrapText(item.Text, wrapW)) + "\n\n")
+			b.WriteString(mutedStyle.Render(wrapText(text, wrapW)) + "\n\n")
 		}
 	}
 	m.viewport.SetContent(strings.TrimRight(b.String(), "\n"))
@@ -344,11 +349,19 @@ func (m Model) quotaItems(width int) []drawerItem {
 			if !ok {
 				continue
 			}
-			resetStr := "-"
-			if ws.ResetsInSec != nil && *ws.ResetsInSec > 0 {
-				resetStr = formatShortDuration(time.Duration(*ws.ResetsInSec) * time.Second)
+			if ps.Pool.PlanType == config.PlanSubShared && (wk == "5h" || wk == "7d") {
+				continue
 			}
-			line := fmt.Sprintf("    %s: %s tok  ↻%s (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), resetStr, ws.Source)
+			var line string
+			if ps.Pool.PlanType == config.PlanSubShared {
+				line = fmt.Sprintf("    %s: %s tok (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), ws.Source)
+			} else {
+				resetStr := "-"
+				if ws.ResetsInSec != nil && *ws.ResetsInSec > 0 {
+					resetStr = formatShortDuration(time.Duration(*ws.ResetsInSec) * time.Second)
+				}
+				line = fmt.Sprintf("    %s: %s tok  ↻%s (%s)", wk, formatCompactTokens(ws.Usage.TotalTokens), resetStr, ws.Source)
+			}
 			it = append(it, mutedStyle.Render(truncateLine(line, width)))
 		}
 		items = append(items, it)
@@ -388,7 +401,7 @@ func (m Model) renderModalOverlay(_ string) string {
 		if m.handoffWS != nil {
 			wsName = m.handoffWS.Name
 		}
-		content.WriteString(orchStyle.Render("Hand Off Worktree: "+wsName) + "\n\n")
+		content.WriteString(orchStyle.Render("Hand Off Worktree: "+sanitizeText(wsName, false)) + "\n\n")
 		if m.handoffSelecting {
 			content.WriteString("Select incoming agent:\n")
 			for i, c := range m.modalChoices {
@@ -426,11 +439,11 @@ func (m Model) renderFooter() string {
 	case m.quitArmed:
 		status = quotaWarnStyle.Render(truncateLine(m.statusMsg, w))
 	case m.pendingOps > 0:
-		label := m.pendingLabel
+		label := sanitizeText(m.pendingLabel, false)
 		if m.pendingOps > 1 {
 			label = fmt.Sprintf("%s (+%d more)", label, m.pendingOps-1)
 		}
-		status = footerStyle.Render(truncateLine(m.spinner.View()+" Working: "+label, w))
+		status = footerStyle.Render(m.spinner.View() + " " + truncateLine("Working: "+label, max(4, w-2)))
 	case m.lastErr != "":
 		status = errStyle.Padding(0, 1).Render(truncateLine("Err: "+m.lastErr, w))
 	case m.statusMsg != "":
@@ -470,9 +483,97 @@ func formatShortDuration(d time.Duration) string {
 	return fmt.Sprintf("%dm", max(1, int(d/time.Minute)))
 }
 
-// truncateLine flattens newlines and truncates s to at most maxWidth display
-// cells, appending "…" when shortened. It is rune and wide-character safe.
+// sanitizeText strips ANSI/OSC/CSI/C1 escape sequences and unsafe control
+// characters so untrusted agent, repo, or memory output cannot spoof or
+// manipulate the user's terminal.
+func sanitizeText(s string, keepNewlines bool) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == 0x1b { // ESC
+			if i+1 >= len(s) {
+				i++
+				continue
+			}
+			next := s[i+1]
+			switch next {
+			case '[': // CSI: ESC [ params intermediates final(0x40..0x7E)
+				i += 2
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+			case ']', 'P', 'X', '^', '_': // OSC/DCS/SOS/PM/APC: terminated by BEL or ST (ESC \)
+				i += 2
+				for i < len(s) {
+					if s[i] == 0x07 {
+						i++
+						break
+					}
+					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			default:
+				i += 2
+			}
+			continue
+		}
+		// 8-bit C1 controls (UTF-8 encoded as 0xC2 0x80..0x9F).
+		if c == 0xc2 && i+1 < len(s) && s[i+1] >= 0x80 && s[i+1] <= 0x9f {
+			ctrl := s[i+1]
+			i += 2
+			if ctrl == 0x9b { // 8-bit CSI
+				for i < len(s) && (s[i] < 0x40 || s[i] > 0x7e) {
+					i++
+				}
+				if i < len(s) {
+					i++
+				}
+			} else if ctrl == 0x9d || ctrl == 0x90 || ctrl == 0x98 || ctrl == 0x9e || ctrl == 0x9f {
+				for i < len(s) {
+					if s[i] == 0x07 || s[i] == 0x9c {
+						i++
+						break
+					}
+					if c2 := s[i]; c2 == 0xc2 && i+1 < len(s) && s[i+1] == 0x9c {
+						i += 2
+						break
+					}
+					if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
+						i += 2
+						break
+					}
+					i++
+				}
+			}
+			continue
+		}
+		if c < 0x20 || c == 0x7f {
+			if c == '\t' || (keepNewlines && c == '\n') {
+				b.WriteByte(c)
+			}
+			i++
+			continue
+		}
+		b.WriteByte(c)
+		i++
+	}
+	return b.String()
+}
+
+// truncateLine sanitises control sequences, flattens newlines, and truncates s
+// to at most maxWidth display cells, appending "…" when shortened.
 func truncateLine(s string, maxWidth int) string {
+	s = sanitizeText(s, false)
 	s = strings.ReplaceAll(s, "\n", " ")
 	if maxWidth <= 3 || lipgloss.Width(s) <= maxWidth {
 		return s
@@ -487,7 +588,10 @@ func truncateLine(s string, maxWidth int) string {
 func splitAtWidth(s string, width int) (string, string) {
 	used := 0
 	for i, r := range s {
-		rw := lipgloss.Width(string(r))
+		rw := 1
+		if r < 0x20 || r >= 0x7f {
+			rw = lipgloss.Width(string(r))
+		}
 		if used+rw > width && i > 0 {
 			return s[:i], s[i:]
 		}
@@ -496,8 +600,8 @@ func splitAtWidth(s string, width int) (string, string) {
 	return s, ""
 }
 
-// wrapText word-wraps s to width display cells, hard-breaking words that are
-// longer than a full line.
+// wrapText wraps s to width display cells while preserving leading indentation
+// and internal whitespace in code blocks and diffs.
 func wrapText(s string, width int) string {
 	if width <= 10 {
 		return s
@@ -508,31 +612,25 @@ func wrapText(s string, width int) string {
 			out = append(out, para)
 			continue
 		}
-		words := strings.Fields(para)
-		if len(words) == 0 {
-			out = append(out, "")
-			continue
-		}
-		line, lineW := "", 0
-		for _, w := range words {
-			ww := lipgloss.Width(w)
-			if lineW > 0 && lineW+1+ww <= width {
-				line += " " + w
-				lineW += 1 + ww
+		rest := para
+		for lipgloss.Width(rest) > width {
+			head, tail := splitAtWidth(rest, width)
+			if tail == "" {
+				break
+			}
+			// Prefer breaking at the last space after any leading indentation.
+			trimmed := strings.TrimLeft(head, " \t")
+			indentLen := len(head) - len(trimmed)
+			if sp := strings.LastIndexAny(head[indentLen:], " \t"); sp > 0 {
+				breakAt := indentLen + sp
+				out = append(out, strings.TrimRight(head[:breakAt], " \t"))
+				rest = head[breakAt+1:] + tail
 				continue
 			}
-			if lineW > 0 {
-				out = append(out, line)
-			}
-			for ww > width {
-				var head string
-				head, w = splitAtWidth(w, width)
-				out = append(out, head)
-				ww = lipgloss.Width(w)
-			}
-			line, lineW = w, ww
+			out = append(out, head)
+			rest = tail
 		}
-		out = append(out, line)
+		out = append(out, rest)
 	}
 	return strings.Join(out, "\n")
 }
