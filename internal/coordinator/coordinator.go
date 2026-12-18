@@ -587,31 +587,12 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err != nil {
 		return nil, err
 	}
-	if ws.IsMain && scope.RunID != "" {
+	if ws.IsMain {
 		return nil, fmt.Errorf("a worker handoff requires a separate worktree")
 	}
 	if ws.LockRunID != "" {
 		return nil, fmt.Errorf("cannot hand off %q: %w (held by %s)", ws.Name, store.ErrWorkspaceLock, ws.LockRunID)
 	}
-
-	createCP := true
-	if req.CreateCheckpoint != nil {
-		createCP = *req.CreateCheckpoint
-	}
-	var cp *store.Checkpoint
-	if createCP && !ws.IsMain {
-		cp, err = c.git.Checkpoint(ctx, ws, scope.RunID, fmt.Sprintf("pre-handoff to %s", ad.ID()))
-		if err != nil {
-			return nil, fmt.Errorf("pre-handoff checkpoint: %w", err)
-		}
-	}
-
-	packet, err := c.git.HandoffPacket(ctx, ws, req.Instruction)
-	if err != nil {
-		return nil, err
-	}
-	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
-	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   scope.SessionID,
@@ -630,6 +611,31 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
 		return nil, c.finishRun(run, ws, "", "", err)
 	}
+	releaseLockOnErr := true
+	defer func() {
+		if releaseLockOnErr {
+			_ = c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID)
+		}
+	}()
+
+	createCP := true
+	if req.CreateCheckpoint != nil {
+		createCP = *req.CreateCheckpoint
+	}
+	var cp *store.Checkpoint
+	if createCP {
+		cp, err = c.git.Checkpoint(ctx, ws, scope.RunID, fmt.Sprintf("pre-handoff to %s", ad.ID()))
+		if err != nil {
+			return nil, c.finishRun(run, ws, "", "", fmt.Errorf("pre-handoff checkpoint: %w", err))
+		}
+	}
+
+	packet, err := c.git.HandoffPacket(ctx, ws, req.Instruction)
+	if err != nil {
+		return nil, c.finishRun(run, ws, "", "", err)
+	}
+	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
+	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	c.bus.PublishRunEvent(ctx, scope.SessionID, run.ID, "handoff", map[string]any{
 		"workspace":     ws.Name,
@@ -637,6 +643,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		"checkpoint_id": checkpointID(cp),
 	})
 
+	releaseLockOnErr = false
 	out, err := c.runWorker(ctx, ad, run, ws, "", systemAppend, req.Async)
 	if err != nil {
 		return nil, err
@@ -765,13 +772,17 @@ func (c *Coordinator) runWorker(ctx context.Context, ad adapter.AgentAdapter, ru
 	runCtx, cleanup := c.runContext(ctx, run.ID)
 	execute := func() error {
 		defer cleanup()
-		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
 		if run.SafetyTier != config.SafetyReadOnly {
-			if !ws.IsMain {
-				_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
-				err = errors.Join(err, checkpointErr)
-			}
-			err = errors.Join(err, c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID))
+			defer func() {
+				if rerr := c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID); rerr != nil {
+					slog.Error("release worker workspace lock", "workspace", ws.ID, "run", run.ID, "err", rerr)
+				}
+			}()
+		}
+		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
+		if run.SafetyTier != config.SafetyReadOnly && !ws.IsMain {
+			_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
+			err = errors.Join(err, checkpointErr)
 		}
 		extID, out := adapterOutput(result)
 		return c.finishRun(run, ws, extID, out, err)
