@@ -88,6 +88,12 @@ export interface Run {
   ended_at?: string
 }
 
+export interface Checkpoint {
+  id: string
+  summary: string
+  created_at: string
+}
+
 export interface Workspace {
   id: string
   project_id: string

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/events"
@@ -821,6 +822,25 @@ func (c *Coordinator) DiffWorkspace(ctx context.Context, projectID, workspaceNam
 		return "", "", err
 	}
 	return c.git.Diff(ctx, ws, against)
+}
+
+// CompareCheckpoints compares two checkpoints, or a checkpoint and the live workspace.
+func (c *Coordinator) CompareCheckpoints(ctx context.Context, ws *store.Workspace, from, to string) (string, string, error) {
+	return c.git.CompareCheckpoints(ctx, ws, from, to)
+}
+
+// CreateManualCheckpoint takes the workspace writer lock while saving a snapshot.
+func (c *Coordinator) CreateManualCheckpoint(ctx context.Context, ws *store.Workspace, summary string) (*store.Checkpoint, error) {
+	lockID := "manual_" + uuid.NewString()
+	if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, lockID); err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, lockID); err != nil {
+			slog.Error("release manual checkpoint lock", "workspace", ws.ID, "err", err)
+		}
+	}()
+	return c.git.Checkpoint(ctx, ws, "", summary)
 }
 
 func (c *Coordinator) CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error) {

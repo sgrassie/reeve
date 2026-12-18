@@ -2,6 +2,7 @@ import { connection } from './connection'
 import type {
   BootstrapResponse,
   BrowseResponse,
+  Checkpoint,
   HealthResponse,
   MemoryEntry,
   PendingMerge,
@@ -131,9 +132,23 @@ export const api = {
     }),
 
   listCheckpoints: (workspaceId: string) =>
-    req<{ checkpoints: { id: string; summary: string; created_at: string }[] }>(
+    req<{ checkpoints: Checkpoint[] }>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`,
     ),
+
+  saveCheckpoint: (workspaceId: string, summary: string) =>
+    req<{ checkpoint: Checkpoint }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`, {
+      method: 'POST',
+      body: JSON.stringify({ summary }),
+    }).then((res) => res.checkpoint),
+
+  compareCheckpoints: (workspaceId: string, from: string, to?: string) => {
+    const params = new URLSearchParams({ from })
+    if (to) params.set('to', to)
+    return req<{ stat: string; patch: string }>(
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints/diff?${params}`,
+    )
+  },
 
   rollbackWorkspace: (workspaceId: string, checkpointId: string) =>
     req<{ rolled_back: boolean }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/rollback`, {

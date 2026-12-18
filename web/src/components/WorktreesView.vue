@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import { askConfirm } from '../composables/useConfirm'
-import type { AgentHealth, PendingMerge, Project, Session, SSEEnvelope, Workspace } from '../types'
+import type { AgentHealth, Checkpoint, PendingMerge, Project, Session, SSEEnvelope, Workspace } from '../types'
 
 const props = defineProps<{
   project: Project | null
@@ -18,7 +18,21 @@ const emit = defineEmits<{
   notify: [text: string, kind?: 'info' | 'error']
 }>()
 
-const selectedWS = ref<Workspace | null>(null)
+const selectedID = ref('')
+const selectedWS = computed(() => props.workspaces.find((ws) => ws.id === selectedID.value))
+const checkpoints = ref<Checkpoint[]>([])
+const savingCheckpoint = ref(false)
+const loadingCheckpoints = ref(false)
+const checkpointError = ref('')
+const diffError = ref('')
+const diffFrom = ref('base')
+const diffTo = ref('live')
+let historyRequest = 0
+let diffRequest = 0
+
+const currentHandoff = computed(() => props.liveEvents.slice().reverse().find((event) =>
+  event.type === 'run.handoff' && event.payload?.workspace === selectedWS.value?.name,
+))
 const diffStat = ref('')
 const diffPatch = ref('')
 const loadingDiff = ref(false)
@@ -31,10 +45,24 @@ const handingOff = ref(false)
 // first DIFF_RENDER_LIMIT lines and let the user opt in to the rest.
 const DIFF_RENDER_LIMIT = 2000
 const showAllDiff = ref(false)
+const diffFile = ref('all')
+const diffFiles = computed(() => diffPatch.value.split(/(?=^diff --git )/m).filter(Boolean))
 
-const diffLines = computed(() =>
-  diffPatch.value ? diffPatch.value.split('\n') : [],
-)
+const diffLines = computed(() => {
+  const patch = diffFile.value === 'all' ? diffPatch.value : diffFiles.value[Number(diffFile.value)]
+  if (!patch) return []
+  let inHunk = false
+  return patch.replace(/\n$/, '').split('\n').map((line) => {
+    if (line.startsWith('diff --git ')) inHunk = false
+    if (line.startsWith('@@')) {
+      inHunk = true
+      return { line, style: 'diff-line-hunk' }
+    }
+    if (inHunk && line.startsWith('+')) return { line, style: 'diff-line-add' }
+    if (inHunk && line.startsWith('-')) return { line, style: 'diff-line-del' }
+    return { line, style: '' }
+  })
+})
 const visibleDiffLines = computed(() =>
   showAllDiff.value ? diffLines.value : diffLines.value.slice(0, DIFF_RENDER_LIMIT),
 )
@@ -64,27 +92,116 @@ const checkpointSuggestions = computed(() => {
   return out
 })
 
-function lineClass(line: string): string {
-  if (line.startsWith('+') && !line.startsWith('+++')) return 'diff-line-add'
-  if (line.startsWith('-') && !line.startsWith('---')) return 'diff-line-del'
-  if (line.startsWith('@@')) return 'diff-line-hunk'
-  return ''
+const checkpointDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+
+function formatCheckpointDate(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? value : checkpointDate.format(date)
 }
 
-async function inspectWorkspace(ws: Workspace) {
-  selectedWS.value = ws
-  showAllDiff.value = false
-  loadingDiff.value = true
+function inspectWorkspace(ws: Workspace) {
+  if (selectedID.value === ws.id) {
+    void refreshInspection()
+  } else {
+    selectedID.value = ws.id
+  }
+}
+
+async function loadCheckpoints() {
+  const request = ++historyRequest
+  const ws = selectedWS.value
+  checkpointError.value = ''
+  loadingCheckpoints.value = !!ws
+  if (!ws) return
   try {
-    const res = await api.workspaceDiff(ws.id, 'base')
+    const response = await api.listCheckpoints(ws.id)
+    if (request !== historyRequest) return
+    checkpoints.value = response.checkpoints || []
+  } catch (err) {
+    if (request === historyRequest) checkpointError.value = (err as Error).message
+  } finally {
+    if (request === historyRequest) loadingCheckpoints.value = false
+  }
+}
+
+async function loadDiff() {
+  const request = ++diffRequest
+  const ws = selectedWS.value
+  showAllDiff.value = false
+  diffFile.value = 'all'
+  diffStat.value = ''
+  diffPatch.value = ''
+  diffError.value = ''
+  loadingDiff.value = !!ws
+  if (!ws) return
+  try {
+    const res = diffFrom.value === 'base'
+      ? await api.workspaceDiff(ws.id)
+      : await api.compareCheckpoints(ws.id, diffFrom.value, diffTo.value === 'live' ? undefined : diffTo.value)
+    if (request !== diffRequest) return
     diffStat.value = res.stat
     diffPatch.value = res.patch
   } catch (err) {
-    emit('notify', (err as Error).message, 'error')
+    if (request === diffRequest) diffError.value = (err as Error).message
   } finally {
-    loadingDiff.value = false
+    if (request === diffRequest) loadingDiff.value = false
   }
 }
+
+async function refreshInspection() {
+  await Promise.all([loadCheckpoints(), loadDiff()])
+}
+
+function selectCheckpoint(id: string) {
+  diffFrom.value = id
+  diffTo.value = 'live'
+}
+
+async function saveCheckpoint() {
+  const ws = selectedWS.value
+  if (!ws || ws.lock_run_id || savingCheckpoint.value) return
+
+  const { confirmed, value } = await askConfirm({
+    title: `Save checkpoint for ${ws.name}?`,
+    message: 'The checkpoint captures the current worktree, including untracked files that Git does not ignore.',
+    confirmLabel: 'Save checkpoint',
+    input: { label: 'Summary', required: true },
+  })
+  if (!confirmed || !value.trim() || selectedWS.value?.id !== ws.id || selectedWS.value.lock_run_id) return
+
+  savingCheckpoint.value = true
+  try {
+    const checkpoint = await api.saveCheckpoint(ws.id, value.trim())
+    if (selectedWS.value?.id === ws.id) {
+      checkpoints.value = [checkpoint, ...checkpoints.value.filter((cp) => cp.id !== checkpoint.id)]
+      selectCheckpoint(checkpoint.id)
+      void loadCheckpoints()
+    }
+    emit('notify', `Saved checkpoint for ${ws.name}`)
+  } catch (err) {
+    emit('notify', `Could not save checkpoint. ${(err as Error).message}`, 'error')
+  } finally {
+    savingCheckpoint.value = false
+  }
+}
+
+watch(() => props.project?.id, () => { selectedID.value = '' })
+watch(() => selectedWS.value?.id, () => {
+  checkpoints.value = []
+  diffFrom.value = 'base'
+  diffTo.value = 'live'
+  void loadCheckpoints()
+}, { flush: 'sync' })
+watch([() => selectedWS.value?.id, diffFrom, diffTo], () => {
+  if (diffTo.value !== 'live' && (diffFrom.value === 'base' || diffFrom.value === diffTo.value)) {
+    diffTo.value = 'live'
+    return
+  }
+  void loadDiff()
+})
+watch(currentHandoff, (event) => {
+  if (event) void loadCheckpoints()
+})
 
 async function triggerHandoff() {
   if (!selectedWS.value || !props.session) return
@@ -109,6 +226,7 @@ async function triggerHandoff() {
     if (typeof res.checkpoint_id === 'string' && res.checkpoint_id) {
       const list = localCheckpoints.value[ws.name] || []
       localCheckpoints.value = { ...localCheckpoints.value, [ws.name]: [...list, res.checkpoint_id] }
+      if (selectedID.value === ws.id) void loadCheckpoints()
     }
     emit('notify', `Started handoff of ${ws.name} → ${toAgent} (run ${res.run_id})`)
     emit('refresh')
@@ -150,13 +268,15 @@ async function rejectMerge(m: PendingMerge) {
 async function rollbackWorkspace() {
   const ws = selectedWS.value
   if (!ws) return
-  let listed: string[] = []
+  const preferred = diffFrom.value !== 'base' && diffTo.value === 'live' ? diffFrom.value : ''
+  let listed = checkpoints.value.map((cp) => cp.id)
   try {
     listed = (await api.listCheckpoints(ws.id)).checkpoints.map((cp) => cp.id)
   } catch {
     // Fall back to checkpoints seen in this browser session.
   }
-  const suggestions = [...new Set([...listed, ...checkpointSuggestions.value])]
+  if (selectedID.value !== ws.id) return
+  const suggestions = [...new Set([preferred, ...listed, ...checkpointSuggestions.value].filter(Boolean))]
   const { confirmed, value } = await askConfirm({
     title: `Roll back ${ws.name}?`,
     message:
@@ -171,13 +291,13 @@ async function rollbackWorkspace() {
       suggestions,
     },
   })
-  if (!confirmed || !value) return
+  if (!confirmed || !value || selectedWS.value?.id !== ws.id || selectedWS.value.lock_run_id) return
   rollingBack.value = true
   try {
     await api.rollbackWorkspace(ws.id, value)
     emit('notify', `Rolled back ${ws.name} to ${value}`)
     emit('refresh')
-    await inspectWorkspace(ws)
+    if (selectedID.value === ws.id) await refreshInspection()
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
   } finally {
@@ -209,7 +329,7 @@ async function rollbackWorkspace() {
       <section class="card">
         <div class="section-head">
           <strong>Git Worktrees ({{ workspaces.length }})</strong>
-          <button @click="emit('refresh')">Refresh</button>
+          <button @click="emit('refresh'); refreshInspection()">Refresh</button>
         </div>
         <div v-if="workspaces.length === 0" class="muted">No worktrees registered yet.</div>
         <div class="ws-list">
@@ -218,6 +338,7 @@ async function rollbackWorkspace() {
             :key="ws.id"
             class="ws-card"
             :class="{ selected: selectedWS?.id === ws.id }"
+            :aria-pressed="selectedWS?.id === ws.id"
             @click="inspectWorkspace(ws)"
           >
             <div class="ws-row">
@@ -247,7 +368,7 @@ async function rollbackWorkspace() {
         </div>
 
         <div v-if="!selectedWS" class="muted">
-          Click any worktree on the left to inspect its diff or hand it off to another agent.
+          Select a worktree to view its checkpoints, inspect changes or hand it off.
         </div>
 
         <template v-else>
@@ -272,29 +393,95 @@ async function rollbackWorkspace() {
             </div>
           </div>
 
-          <div v-if="loadingDiff" class="muted">Loading diff…</div>
-          <template v-else>
-            <pre v-if="diffStat" class="muted mono" style="font-size: 12px">{{ diffStat }}</pre>
-            <div v-if="diffLines.length === 0" class="muted">No changes against base commit.</div>
-            <template v-else>
-              <div class="diff-view">
-                <div v-for="(line, i) in visibleDiffLines" :key="i" :class="lineClass(line)">{{ line || ' ' }}</div>
-              </div>
-              <div v-if="hiddenDiffLineCount > 0 || showAllDiff" class="diff-more">
-                <template v-if="hiddenDiffLineCount > 0">
-                  <span class="muted">
-                    Showing the first {{ DIFF_RENDER_LIMIT.toLocaleString() }} of {{ diffLines.length.toLocaleString() }} lines.
+          <section class="checkpoint-history" aria-label="Checkpoint history" :aria-busy="loadingCheckpoints">
+            <div class="section-head">
+              <h3>Checkpoint history</h3>
+              <button
+                type="button"
+                :disabled="savingCheckpoint || !!selectedWS.lock_run_id"
+                :title="selectedWS.lock_run_id ? 'Worktree is locked by a running agent' : undefined"
+                @click="saveCheckpoint"
+              >
+                {{ savingCheckpoint ? 'Saving…' : 'Save checkpoint' }}
+              </button>
+            </div>
+            <p v-if="checkpointError" class="muted" role="alert">Could not load checkpoints. {{ checkpointError }}</p>
+            <p v-else-if="loadingCheckpoints && !checkpoints.length" class="muted" role="status">Loading checkpoints…</p>
+            <p v-else-if="!checkpoints.length" class="muted">No checkpoints recorded for this worktree.</p>
+            <ol v-if="checkpoints.length" class="checkpoint-list">
+              <li v-for="cp in checkpoints" :key="cp.id">
+                <button type="button" :aria-pressed="diffFrom === cp.id" @click="selectCheckpoint(cp.id)">
+                  <span class="checkpoint-summary">{{ cp.summary || cp.id }}</span>
+                  <span class="checkpoint-meta muted">
+                    <span v-if="cp.summary" class="mono">{{ cp.id }}</span>
+                    <time :datetime="cp.created_at">{{ formatCheckpointDate(cp.created_at) }}</time>
                   </span>
-                  <button type="button" @click="showAllDiff = true">
-                    Show all {{ diffLines.length.toLocaleString() }} lines
-                  </button>
-                </template>
-                <button v-else-if="diffLines.length > DIFF_RENDER_LIMIT" type="button" @click="showAllDiff = false">
-                  Show fewer lines
                 </button>
-              </div>
+              </li>
+            </ol>
+            <button v-if="checkpointError" type="button" @click="loadCheckpoints">Retry loading checkpoints</button>
+          </section>
+
+          <section aria-label="Compare changes">
+            <h3>Compare changes</h3>
+            <div class="compare-controls">
+              <label>
+                From
+                <select v-model="diffFrom">
+                  <option value="base">Base commit</option>
+                  <option v-for="cp in checkpoints" :key="cp.id" :value="cp.id">
+                    {{ cp.summary ? `${cp.summary} (${cp.id})` : cp.id }}
+                  </option>
+                </select>
+              </label>
+              <label>
+                To
+                <select v-model="diffTo" :disabled="diffFrom === 'base'">
+                  <option value="live">Live worktree</option>
+                  <option v-for="cp in checkpoints" :key="cp.id" :value="cp.id" :disabled="cp.id === diffFrom">
+                    {{ cp.summary ? `${cp.summary} (${cp.id})` : cp.id }}
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <div v-if="loadingDiff" class="muted" role="status">Loading comparison…</div>
+            <div v-else-if="diffError" role="alert">
+              <p>Could not load comparison. {{ diffError }}</p>
+              <button type="button" @click="loadDiff">Retry comparison</button>
+            </div>
+            <template v-else>
+              <pre v-if="diffStat" class="muted mono diff-stat" aria-label="Change statistics">{{ diffStat }}</pre>
+              <p v-if="diffLines.length === 0" class="muted" role="status">No changes between the selected versions.</p>
+              <template v-else>
+                <label v-if="diffFiles.length > 1" class="file-filter">
+                  Show file
+                  <select v-model="diffFile" @change="showAllDiff = false">
+                    <option value="all">All files ({{ diffFiles.length }})</option>
+                    <option v-for="(file, index) in diffFiles" :key="index" :value="String(index)">
+                      {{ file.split('\n', 1)[0]?.replace(/^diff --git /, '') }}
+                    </option>
+                  </select>
+                </label>
+                <div class="diff-view" tabindex="0" role="region" aria-label="Unified diff">
+                  <div v-for="({ line, style }, i) in visibleDiffLines" :key="i" :class="style">{{ line || ' ' }}</div>
+                </div>
+                <div v-if="hiddenDiffLineCount > 0 || showAllDiff" class="diff-more">
+                  <template v-if="hiddenDiffLineCount > 0">
+                    <span class="muted">
+                      Showing the first {{ DIFF_RENDER_LIMIT.toLocaleString() }} of {{ diffLines.length.toLocaleString() }} lines.
+                    </span>
+                    <button type="button" @click="showAllDiff = true">
+                      Show all {{ diffLines.length.toLocaleString() }} lines
+                    </button>
+                  </template>
+                  <button v-else-if="diffLines.length > DIFF_RENDER_LIMIT" type="button" @click="showAllDiff = false">
+                    Show fewer lines
+                  </button>
+                </div>
+              </template>
             </template>
-          </template>
+          </section>
         </template>
       </section>
     </div>
@@ -332,6 +519,75 @@ async function rollbackWorkspace() {
 .wt-grid > section {
   min-width: 0;
 }
+.checkpoint-history {
+  border-block: 1px solid var(--border);
+  padding-block: 12px;
+  margin-bottom: 14px;
+}
+h3 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+.checkpoint-history .section-head h3 {
+  margin: 0;
+}
+.checkpoint-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0 0 10px;
+  border-left: 2px solid var(--border-strong);
+  max-height: 17rem;
+  overflow: auto;
+}
+.checkpoint-list button {
+  width: 100%;
+  background: transparent;
+  border-color: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.checkpoint-list button[aria-pressed="true"] {
+  background: var(--primary-bg);
+  border-color: var(--primary);
+}
+.checkpoint-list button:hover {
+  border-color: var(--primary);
+}
+.checkpoint-summary {
+  display: block;
+}
+.checkpoint-meta {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  font-size: 12px;
+}
+.compare-controls {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.compare-controls label,
+.file-filter {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.file-filter {
+  margin-bottom: 8px;
+}
+.compare-controls select,
+.file-filter select {
+  width: 100%;
+}
+.diff-stat {
+  overflow: auto;
+  font-size: 12px;
+}
+.diff-view > div {
+  min-width: max-content;
+}
 .diff-more {
   display: flex;
   flex-wrap: wrap;
@@ -344,6 +600,7 @@ async function rollbackWorkspace() {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   margin-bottom: 10px;
 }
 .ws-list {

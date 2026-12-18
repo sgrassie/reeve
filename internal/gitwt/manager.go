@@ -238,22 +238,7 @@ func (m *Manager) Diff(ctx context.Context, ws *store.Workspace, against string)
 			baseRef = cp.CommitSHA
 		}
 	}
-	treeSHA, err := writeSnapshotTree(ctx, ws.Path)
-	if err != nil {
-		return "", "", fmt.Errorf("snapshot worktree for diff: %w", err)
-	}
-	statOut, err := runGit(ctx, ws.Path, nil, "diff", "--stat", baseRef, treeSHA)
-	if err != nil {
-		return "", "", fmt.Errorf("git diff --stat: %w", err)
-	}
-	patchOut, err := runGit(ctx, ws.Path, nil, "diff", baseRef, treeSHA)
-	if err != nil {
-		return "", "", fmt.Errorf("git diff: %w", err)
-	}
-	if len(patchOut) > maxDiffBytes {
-		patchOut = patchOut[:maxDiffBytes] + "\n... [diff truncated at 64KB]"
-	}
-	return strings.TrimSpace(statOut), patchOut, nil
+	return compareLive(ctx, ws.Path, baseRef)
 }
 
 // Merge commits any pending edits on the worktree branch and merges it into the project's
@@ -367,16 +352,17 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 // writeSnapshotTree writes the full current worktree contents (including untracked non-ignored files)
 // into a git tree object using a temporary index file.
 func writeSnapshotTree(ctx context.Context, worktreePath string) (string, error) {
-	tmpFile, err := os.CreateTemp("", "reeve-idx-*")
+	return writeSnapshotTreeWithEnv(ctx, worktreePath, nil)
+}
+
+func writeSnapshotTreeWithEnv(ctx context.Context, worktreePath string, extraEnv []string) (string, error) {
+	tmpDir, err := os.MkdirTemp("", "reeve-idx-*")
 	if err != nil {
 		return "", err
 	}
-	tmpPath := tmpFile.Name()
-	tmpFile.Close()
-	os.Remove(tmpPath) // git expects non-existent or valid index file
-	defer os.Remove(tmpPath)
+	defer os.RemoveAll(tmpDir)
 
-	env := []string{"GIT_INDEX_FILE=" + tmpPath}
+	env := append(extraEnv, "GIT_INDEX_FILE="+filepath.Join(tmpDir, "index"))
 	if _, err := runGit(ctx, worktreePath, env, "read-tree", "HEAD"); err != nil {
 		return "", err
 	}

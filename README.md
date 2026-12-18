@@ -74,6 +74,10 @@ reeve memory put arch/sqlite decision "Use WAL mode and SetMaxOpenConns(1)"
 reeve memory search sqlite
 reeve worktree list
 reeve worktree diff wt/auth-refactor
+reeve worktree checkpoint wt/auth-refactor "Before review"
+reeve worktree checkpoints wt/auth-refactor
+reeve worktree compare wt/auth-refactor chk_from chk_to
+reeve worktree compare wt/auth-refactor chk_from  # Compare with the live worktree
 reeve worktree approve-merge mrg_123456789abc
 ```
 
@@ -82,6 +86,8 @@ Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+B` toggles the s
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 
 In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
+
+Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
 

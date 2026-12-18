@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -95,6 +96,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/diff", s.handleWorkspaceDiff)
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/handoff", s.handleWorkspaceHandoff)
 	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints", s.handleListCheckpoints)
+	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/checkpoints", s.handleCreateCheckpoint)
+	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints/diff", s.handleCheckpointDiff)
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/rollback", s.handleWorkspaceRollback)
 	s.mux.HandleFunc("GET /api/v1/merges", s.handleListMerges)
 	s.mux.HandleFunc("POST /api/v1/merges/{id}/approve", s.handleApproveMerge)
@@ -562,6 +565,51 @@ func (s *Server) handleListCheckpoints(w http.ResponseWriter, r *http.Request) {
 		cps = []*store.Checkpoint{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": cps})
+}
+
+func (s *Server) handleCreateCheckpoint(w http.ResponseWriter, r *http.Request) {
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	var body struct {
+		Summary string `json:"summary"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	cp, err := s.coord.CreateManualCheckpoint(r.Context(), ws, body.Summary)
+	if err != nil {
+		if errors.Is(err, store.ErrWorkspaceLock) {
+			writeErr(w, http.StatusConflict, err)
+		} else {
+			writeStoreErr(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"checkpoint": cp})
+}
+
+// handleCheckpointDiff compares a checkpoint to another checkpoint or, when to is omitted, the live workspace.
+func (s *Server) handleCheckpointDiff(w http.ResponseWriter, r *http.Request) {
+	from := r.URL.Query().Get("from")
+	if from == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("from checkpoint ID is required"))
+		return
+	}
+	ws, err := s.coord.Store().GetWorkspace(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	stat, patch, err := s.coord.CompareCheckpoints(r.Context(), ws, from, r.URL.Query().Get("to"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"stat": stat, "patch": patch})
 }
 
 func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request) {

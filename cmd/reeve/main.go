@@ -522,6 +522,77 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 		}
 		fmt.Print(patch)
 		return nil
+	case "checkpoint", "checkpoints", "compare":
+		if sub == "checkpoint" {
+			if len(args) < 2 {
+				return errors.New("usage: reeve worktree checkpoint <workspace_name> [summary...]")
+			}
+			ws, err := coord.Store().GetWorkspaceByName(ctx, proj.ID, args[1])
+			if err != nil {
+				return err
+			}
+			summary := strings.Join(args[2:], " ")
+			release, standalone, err := store.AcquireDaemonLock(coord.Config().Daemon.DBPath)
+			if err != nil {
+				return err
+			}
+			defer release()
+			var cp *store.Checkpoint
+			if standalone {
+				cp, err = coord.CreateManualCheckpoint(ctx, ws, summary)
+			} else {
+				token, tokenErr := coord.Config().Daemon.ReadAPIToken()
+				if tokenErr != nil {
+					return tokenErr
+				}
+				cl := client.New("http://" + coord.Config().Daemon.Listen).WithToken(token)
+				cp, err = cl.CreateCheckpoint(ctx, ws.ID, summary)
+			}
+			if err != nil {
+				return err
+			}
+			if cp == nil {
+				return errors.New("daemon returned no checkpoint")
+			}
+			fmt.Printf("Created checkpoint %s (%s)\n", cp.ID, cp.Summary)
+			return nil
+		}
+		if (sub == "checkpoints" && len(args) != 2) || (sub == "compare" && (len(args) < 3 || len(args) > 4)) {
+			if sub == "checkpoints" {
+				return errors.New("usage: reeve worktree checkpoints <workspace_name>")
+			}
+			return errors.New("usage: reeve worktree compare <workspace_name> <from_id> [to_id]")
+		}
+		ws, err := coord.Store().GetWorkspaceByName(ctx, proj.ID, args[1])
+		if err != nil {
+			return err
+		}
+		if sub == "checkpoints" {
+			checkpoints, err := coord.Store().ListCheckpoints(ctx, ws.ID)
+			if err != nil {
+				return err
+			}
+			tw := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+			fmt.Fprintln(tw, "ID\tCREATED\tRUN\tSUMMARY")
+			for _, cp := range checkpoints {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", cp.ID, cp.CreatedAt.Format(time.RFC3339), cp.RunID, cp.Summary)
+			}
+			return tw.Flush()
+		}
+		to := ""
+		if len(args) == 4 {
+			to = args[3]
+		}
+		stat, patch, err := coord.CompareCheckpoints(ctx, ws, args[2], to)
+		if err != nil {
+			return err
+		}
+		if stat != "" {
+			fmt.Println(stat)
+			fmt.Println()
+		}
+		fmt.Print(patch)
+		return nil
 	case "approve-merge":
 		if len(args) < 2 {
 			return errors.New("usage: reeve worktree approve-merge <merge_id>")
@@ -547,7 +618,11 @@ Usage:
   reeve status                              Show agent health, models, and quota pools
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   reeve memory [list|search|put|promote]    Manage shared project memory
-  reeve worktree [list|diff|approve-merge]  Inspect and merge agent git worktrees`)
+  reeve worktree [list|diff|checkpoint|checkpoints|compare|approve-merge]
+                                             Inspect and merge agent git worktrees
+  reeve worktree checkpoint <workspace_name> [summary...]
+  reeve worktree checkpoints <workspace_name>
+  reeve worktree compare <workspace_name> <from_id> [to_id]`)
 }
 
 // statusRecorder captures the response status for request logging.

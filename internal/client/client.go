@@ -162,6 +162,14 @@ func (c *Client) ListWorkspaces(ctx context.Context, projectID string) ([]*store
 	return out.Workspaces, nil
 }
 
+func (c *Client) CreateCheckpoint(ctx context.Context, workspaceID, summary string) (*store.Checkpoint, error) {
+	var out struct {
+		Checkpoint *store.Checkpoint `json:"checkpoint"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/checkpoints", map[string]string{"summary": summary}, &out)
+	return out.Checkpoint, err
+}
+
 func (c *Client) WorkspaceDiff(ctx context.Context, workspaceID, against string) (stat, patch string, err error) {
 	var out struct {
 		Stat  string `json:"stat"`
