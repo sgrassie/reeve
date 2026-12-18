@@ -371,41 +371,6 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 	return c.store.GetRun(ctx, run.ID)
 }
 
-func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *store.Session) string {
-	var b strings.Builder
-	b.WriteString("You are the primary orchestrator running inside Reeve.\n")
-	b.WriteString("You decide what work is needed and who should do it. Respect the user's constraints and requested assignments. Handle simple questions directly. For substantial work, break the request into bounded tasks, choose suitable workers or model endpoints, and call the delegation tools in this turn. Stop at a plan only when the user requests planning or execution is blocked. Run independent tasks in parallel when useful and respect dependencies.\n")
-	b.WriteString("Use fleet_recommend_agent with each substantial CLI subtask's prompt for ranked recommendations. Check fleet_list_agents for current installed CLI workers, configured model aliases and quota availability. Consider capabilities, task fit and user constraints before selecting a candidate. If a recommended option is unavailable or blocked, choose a suitable available alternative. If none is available, explain the limitation.\n")
-	b.WriteString("Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Pass the chosen agent and model when specified with a prompt containing the scope, inputs, constraints, acceptance criteria and evidence to return. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree.\n")
-	b.WriteString("Use model_list to discover configured endpoints and model_complete for bounded tasks such as summarisation, analysis, or a second opinion. Give the chosen model explicit instructions and expected output. Endpoints receive the prompt and any attached files. Send only relevant context and exclude credentials and secrets.\n")
-	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_wait to block on several runs, or fleet_task_status to poll one. Inspect changes with workspace_diff and verify results against the acceptance criteria. Request follow-up work when needed and report any remaining limitations. Use memory tools for durable project decisions.\n")
-	if c.cfg.Daemon.MergeApprovalRequired() {
-		b.WriteString("Use workspace_merge when the user requests integration; it queues the merge for the user's approval and does not merge by itself.\n")
-	} else {
-		b.WriteString("Use workspace_merge when the user requests integration; it merges into the base branch immediately. If the tool is not available to you, tell the user so they can merge the worktree themselves.\n")
-	}
-	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
-		b.WriteString("\n")
-		b.WriteString(brief)
-	}
-	if wsList, err := c.store.ListWorkspaces(ctx, sess.ProjectID); err == nil && len(wsList) > 1 {
-		b.WriteString("\n## Active Worktrees\n")
-		for _, ws := range wsList {
-			if ws.IsMain {
-				continue
-			}
-			fmt.Fprintf(&b, "- `%s` (branch `%s`, status=%s, locked=%v)\n", ws.Name, ws.Branch, ws.Status, ws.LockRunID != "")
-		}
-	}
-	return b.String()
-}
-
-func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID string, budget int) string {
-	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
-	instructions := "Use model_list and model_complete when a configured endpoint can help with a bounded subtask. Send only relevant context and exclude credentials and secrets. Review the output before using it."
-	return strings.TrimSpace(instructions + "\n\n" + brief)
-}
-
 // --- mcpserver.ControlPlane implementation ---
 
 func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
@@ -583,7 +548,7 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 		}
 	}
 
-	brief := c.buildWorkerSystemBrief(ctx, proj.ID, 3072)
+	brief := c.buildWorkerSystemBrief(ctx, proj.ID, run.AgentID, run.Model, 3072)
 	return c.runWorker(ctx, ad, run, ws, "", brief, req.Async)
 }
 
@@ -632,7 +597,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 			}
 		}
 	}
-	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
+	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, ad.ID(), toModel, 2048)
 	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
@@ -775,7 +740,7 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 			return nil, c.finishRun(run, ws, "", "", err)
 		}
 	}
-	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, 2048)
+	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, run.AgentID, run.Model, 2048)
 	return c.runWorker(ctx, ad, run, ws, prev.ExternalID, brief, false)
 }
 
