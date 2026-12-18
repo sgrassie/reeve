@@ -325,8 +325,11 @@ func (s *Store) AcquireWorkspaceLock(ctx context.Context, workspaceID, runID str
 	}
 	if n == 0 {
 		// Check whether workspace exists vs locked.
-		if _, err := s.GetWorkspace(ctx, workspaceID); errors.Is(err, ErrNotFound) {
-			return ErrNotFound
+		if _, err := s.GetWorkspace(ctx, workspaceID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("check workspace %q: %w", workspaceID, err)
 		}
 		return ErrWorkspaceLock
 	}
@@ -334,12 +337,28 @@ func (s *Store) AcquireWorkspaceLock(ctx context.Context, workspaceID, runID str
 }
 
 func (s *Store) ReleaseWorkspaceLock(ctx context.Context, workspaceID, runID string) error {
+	if runID == "" {
+		return fmt.Errorf("release workspace lock: empty runID (use ForceReleaseWorkspaceLock for recovery)")
+	}
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ? AND (lock_run_id = ? OR ? = '')`,
-		workspaceID, runID, runID,
+		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ? AND lock_run_id = ?`,
+		workspaceID, runID,
 	)
 	if err != nil {
 		return fmt.Errorf("release workspace lock: %w", err)
+	}
+	return nil
+}
+
+// ForceReleaseWorkspaceLock unconditionally clears a workspace lock during
+// crash recovery. Normal run paths must use ReleaseWorkspaceLock.
+func (s *Store) ForceReleaseWorkspaceLock(ctx context.Context, workspaceID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ?`,
+		workspaceID,
+	)
+	if err != nil {
+		return fmt.Errorf("force release workspace lock: %w", err)
 	}
 	return nil
 }

@@ -85,7 +85,7 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 				}
 			}
 		}
-		if err := st.ReleaseWorkspaceLock(ctx, ws.ID, ""); err != nil {
+		if err := st.ForceReleaseWorkspaceLock(ctx, ws.ID); err != nil {
 			slog.Warn("recovery: release workspace lock", "workspace", ws.ID, "err", err)
 			continue
 		}
