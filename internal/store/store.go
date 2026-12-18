@@ -749,12 +749,77 @@ func (s *Store) ListPendingMerges(ctx context.Context, projectID, status string)
 }
 
 func (s *Store) ResolvePendingMerge(ctx context.Context, id, status string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ?`,
-		status, formatTime(time.Now().UTC()), id,
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ? AND status = ?`,
+		status, formatTime(time.Now().UTC()), id, MergeStatusPending,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve pending merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("resolve pending merge rows: %w", err)
+	}
+	if n == 0 {
+		pm, err := s.GetPendingMerge(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("check pending merge %q: %w", id, err)
+		}
+		return fmt.Errorf("merge %s is already %s: %w", id, pm.Status, ErrConflict)
+	}
+	return nil
+}
+
+// ClaimPendingMerge atomically transitions a pending merge to "merging" so
+// concurrent approve/reject calls cannot race on git operations.
+func (s *Store) ClaimPendingMerge(ctx context.Context, id string) (*PendingMerge, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = 'merging' WHERE id = ? AND status = ?`,
+		id, MergeStatusPending,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("claim pending merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("claim pending merge rows: %w", err)
+	}
+	if n == 0 {
+		pm, err := s.GetPendingMerge(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check pending merge %q: %w", id, err)
+		}
+		return nil, fmt.Errorf("merge %s is already %s: %w", id, pm.Status, ErrConflict)
+	}
+	return s.GetPendingMerge(ctx, id)
+}
+
+// FinishClaimedMerge transitions a claimed ("merging") merge to approved,
+// rejected, or back to pending on failure.
+func (s *Store) FinishClaimedMerge(ctx context.Context, id, status string) error {
+	var resolved sql.NullString
+	if status != MergeStatusPending {
+		resolved = sql.NullString{String: formatTime(time.Now().UTC()), Valid: true}
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ? AND status = 'merging'`,
+		status, resolved, id,
+	)
+	if err != nil {
+		return fmt.Errorf("finish claimed merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("finish claimed merge rows: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("merge %s is not claimed for merging: %w", id, ErrConflict)
 	}
 	return nil
 }
