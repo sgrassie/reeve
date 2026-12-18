@@ -596,7 +596,7 @@ onBeforeUnmount(() => {
       :existing-paths="projects.map(p => p.root_path)" @close="showProjectBrowser = false" @added="onProjectAdded" @notify="notify"
     />
 
-    <ConfirmDialog v-if="confirmState.open && confirmState.options" />
+    <ConfirmDialog v-if="confirmState.open && confirmState.options" :key="confirmState.id" />
   </div>
 </template>
 
