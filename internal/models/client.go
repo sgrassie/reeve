@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,12 @@ import (
 	"github.com/stuart/reeve/internal/store"
 )
 
-const maxContextFileBytes = 32 * 1024
+const (
+	maxContextFileBytes  = 32 * 1024
+	maxContextTotalBytes = 128 * 1024
+	maxContextFiles      = 16
+	maxModelErrorBytes   = 2048
+)
 
 type Client struct {
 	cfg   *config.Config
@@ -31,7 +37,12 @@ func NewClient(cfg *config.Config, qe *quota.Engine) *Client {
 	return &Client{
 		cfg:   cfg,
 		quota: qe,
-		http:  &http.Client{Timeout: 180 * time.Second},
+		http: &http.Client{
+			// Rely on per-request context deadlines so timeout_sec > 180 is honoured.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -161,7 +172,11 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		return nil, fmt.Errorf("read model response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.ModelAlias, resp.StatusCode, strings.TrimSpace(string(raw)))
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > maxModelErrorBytes {
+			msg = msg[:maxModelErrorBytes] + "... [truncated]"
+		}
+		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.ModelAlias, resp.StatusCode, msg)
 	}
 
 	var parsed struct {
@@ -189,7 +204,8 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		modelName = mc.Model
 	}
 	if c.quota != nil && mc.Pool != "" {
-		_ = c.quota.RecordUsage(ctx, store.UsageEvent{
+		qctx, qcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.quota.RecordUsage(qctx, store.UsageEvent{
 			PoolID:       mc.Pool,
 			AgentID:      "model:" + req.ModelAlias,
 			Model:        modelName,
@@ -199,6 +215,10 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 			OutputTokens: parsed.Usage.CompletionTokens,
 			DurationMS:   durMS,
 		})
+		qcancel()
+		if err != nil {
+			slog.Warn("record model usage", "model", req.ModelAlias, "pool", mc.Pool, "err", err)
+		}
 	}
 
 	return &CompleteResponse{
