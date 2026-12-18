@@ -487,9 +487,14 @@ func (c *Coordinator) MapModel(ctx context.Context, scope mcpserver.RunScope, in
 				JSONMode:     in.JSONMode,
 			})
 			if err == nil {
-				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0})
 				out.InputTokens += res.InputTokens
 				out.OutputTokens += res.OutputTokens
+				entry := mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0}
+				if len(res.OmittedFiles) > 0 {
+					// The model answered without the file: that answer is noise.
+					entry = mcpserver.MapFileResult{File: file, Error: "file not sent: it is not text or does not fit the model's context"}
+				}
+				out.Results = append(out.Results, entry)
 				continue
 			}
 			if mapCtx.Err() == nil {
@@ -500,8 +505,15 @@ func (c *Coordinator) MapModel(ctx context.Context, scope mcpserver.RunScope, in
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Out of time: this file and the rest are left for another call.
-		out.RemainingFiles = append(out.RemainingFiles, in.Files[i:]...)
+		// Out of time. A file that had the whole call to itself and still did
+		// not finish is an error: offering it again would never succeed.
+		rest := in.Files[i:]
+		if i == 0 {
+			out.Results = append(out.Results, mcpserver.MapFileResult{File: file,
+				Error: fmt.Sprintf("timed out after %s: the file is too large or the model too slow for one call", c.mapDeadline)})
+			rest = in.Files[1:]
+		}
+		out.RemainingFiles = append(out.RemainingFiles, rest...)
 		break
 	}
 	return out, nil
@@ -641,16 +653,6 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		return nil, err
 	}
 	toModel := cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel)
-	// Handing a local worker's worktree to a paid agent means the local
-	// result fell short; routing learns from that.
-	if prev, err := c.store.LatestWorkerRun(ctx, ws.ID); err == nil {
-		_, fromLocal := c.isLocalWorker(prev.AgentID, prev.Model)
-		if _, toLocal := c.isLocalWorker(ad.ID(), toModel); fromLocal && !toLocal {
-			if err := c.store.MarkRunEscalated(ctx, prev.ID); err != nil {
-				slog.Warn("record escalation", "run", prev.ID, "err", err)
-			}
-		}
-	}
 	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, ad.ID(), toModel, 2048)
 	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
@@ -670,6 +672,10 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	}
 	if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
 		return nil, c.finishRun(run, ws, "", "", err)
+	}
+
+	if _, toLocal := c.isLocalWorker(ad.ID(), toModel); !toLocal {
+		c.markLocalRunsEscalated(ctx, ws.ID, run.ID)
 	}
 
 	c.bus.PublishRunEvent(ctx, scope.SessionID, run.ID, "handoff", map[string]any{
@@ -796,6 +802,30 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 	}
 	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, run.AgentID, run.Model, 2048)
 	return c.runWorker(ctx, ad, run, ws, prev.ExternalID, brief, false)
+}
+
+// markLocalRunsEscalated records that the local worker's work in a worktree
+// was handed to a different kind of agent, which means it fell short; routing
+// learns from that. It marks the unbroken series of local worker runs that
+// precede the handoff run: the original task and any corrections sent to it,
+// since the original task's prompt is what says which kind of task failed.
+func (c *Coordinator) markLocalRunsEscalated(ctx context.Context, workspaceID, handoffRunID string) {
+	runs, err := c.store.ListRunsByWorkspace(ctx, workspaceID, 50)
+	if err != nil {
+		slog.Warn("record escalation", "workspace", workspaceID, "err", err)
+		return
+	}
+	for _, prev := range runs { // newest first
+		if prev.ID == handoffRunID || prev.Role != store.RoleWorker {
+			continue
+		}
+		if _, local := c.isLocalWorker(prev.AgentID, prev.Model); !local {
+			return
+		}
+		if err := c.store.MarkRunEscalated(ctx, prev.ID); err != nil {
+			slog.Warn("record escalation", "run", prev.ID, "err", err)
+		}
+	}
 }
 
 // runWorker owns the worker context and any write lock through checkpoint and teardown.

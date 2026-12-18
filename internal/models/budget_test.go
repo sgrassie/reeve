@@ -167,7 +167,7 @@ func TestFileBudget(t *testing.T) {
 func TestFileBudgetSingleHugeAndBinary(t *testing.T) {
 	ms := newModelServer(t, 0, false)
 	c := NewClient(localConfig(ms.URL, func(m *config.ModelConfig) { m.ContextTokens = 10000 }), nil) // 18,000 bytes
-	bin := make([]byte, 4096)
+	bin := make([]byte, 200*1024)
 	_, _ = rand.Read(bin)
 	ws := writeFiles(t, map[string][]byte{"huge.log": fill(1<<20, 'h'), "blob.bin": bin})
 	res, err := c.Complete(context.Background(), CompleteRequest{
@@ -179,8 +179,26 @@ func TestFileBudgetSingleHugeAndBinary(t *testing.T) {
 	if !slices.Contains(res.TruncatedFiles, "huge.log") {
 		t.Fatalf("huge file not reported truncated: %+v", res)
 	}
-	if len(ms.lastUser) > 2*18000 { // invalid UTF-8 may expand when JSON-encoded
-		t.Fatalf("request carried %d bytes, over the budget", len(ms.lastUser))
+	// Binary content is not text a model can use, and each invalid byte
+	// triples in size once JSON-encoded, so it is left out.
+	if !slices.Equal(res.OmittedFiles, []string{"blob.bin"}) {
+		t.Fatalf("omitted = %v, want the binary file", res.OmittedFiles)
+	}
+	if len(ms.lastUser) > 18000+512 {
+		t.Fatalf("request carried %d bytes, over the 18,000-byte budget", len(ms.lastUser))
+	}
+}
+
+func TestFileBudgetCutInsideMultibyteRune(t *testing.T) {
+	ms := newModelServer(t, 0, false)
+	c := NewClient(localConfig(ms.URL, func(m *config.ModelConfig) { m.ContextTokens = 1000 }), nil) // 1,800 bytes
+	ws := writeFiles(t, map[string][]byte{"utf8.txt": []byte(strings.Repeat("é", 2000))})            // 4,000 bytes
+	res, err := c.Complete(context.Background(), CompleteRequest{ModelAlias: "local-llama", Prompt: "p", WorkspacePath: ws, ContextFiles: []string{"utf8.txt"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.OmittedFiles) != 0 || !slices.Equal(res.TruncatedFiles, []string{"utf8.txt"}) || !strings.Contains(ms.lastUser, "éééé") {
+		t.Fatalf("a text file cut mid-character was treated as binary: %+v", res)
 	}
 }
 

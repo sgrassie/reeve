@@ -143,3 +143,39 @@ func TestModelMapCancelStopsLoop(t *testing.T) {
 		t.Fatalf("model requests after cancel = %d, want 1", got)
 	}
 }
+
+// A file that cannot finish inside a whole call must become an error, or the
+// caller would be told to retry it for ever.
+func TestModelMapFirstFileTimeoutIsAnError(t *testing.T) {
+	c, llama, scope := mapFixture(t, "slow.go", "b.go")
+	llama.chatWait = 300 * time.Millisecond
+	c.mapDeadline = 50 * time.Millisecond
+	res, err := c.MapModel(context.Background(), scope, mcpserver.MapInput{Model: "local-llama", Prompt: "p", Files: []string{"slow.go", "b.go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Results) != 1 || res.Results[0].File != "slow.go" || !strings.Contains(res.Results[0].Error, "timed out") {
+		t.Fatalf("results = %+v, want slow.go reported as timed out", res.Results)
+	}
+	if !slices.Equal(res.RemainingFiles, []string{"b.go"}) {
+		t.Fatalf("remaining = %v, want only the file not yet tried", res.RemainingFiles)
+	}
+}
+
+func TestModelMapReportsOmittedFile(t *testing.T) {
+	c, _, scope := mapFixture(t, "a.go")
+	ws, err := c.store.GetWorkspace(context.Background(), scope.WorkspaceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ws.Path, "blob.bin"), []byte{0xff, 0x00, 0xfe, 0x00}, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.MapModel(context.Background(), scope, mcpserver.MapInput{Model: "local-llama", Prompt: "p", Files: []string{"blob.bin", "a.go"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Results[0].Error == "" || res.Results[0].Content != "" || res.Results[1].Error != "" {
+		t.Fatalf("a binary file must be an error entry, not a model answer about nothing: %+v", res.Results)
+	}
+}

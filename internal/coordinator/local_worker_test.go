@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -335,5 +336,46 @@ func TestHandoffFromLocalToPaidMarksEscalated(t *testing.T) {
 	handoff("esc", "gpt-paid")
 	if !escalated("") {
 		t.Fatal("local-to-paid handoff was not recorded as an escalation")
+	}
+}
+
+func escalatedPrompts(t *testing.T, coord *Coordinator, projectID string) []string {
+	t.Helper()
+	outcomes, err := coord.Store().RecentRoutingOutcomes(context.Background(), projectID, time.Now().Add(-time.Hour), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prompts []string
+	for _, o := range outcomes {
+		if o.Escalated {
+			prompts = append(prompts, o.Prompt)
+		}
+	}
+	slices.Sort(prompts)
+	return prompts
+}
+
+// The brief tells the orchestrator to send one correction before handing off.
+// The correction is a new run, so the original task's run must be marked too:
+// it is the one whose prompt says what kind of task the local worker failed.
+func TestHandoffAfterCorrectionMarksOriginalLocalRun(t *testing.T) {
+	ctx := context.Background()
+	coord, proj, sess := newTestCoordinatorWith(t, 2, adapter.NewMock("codex", "codex-sub", nil), withLocalWorker(""))
+	scope := orchScope(proj, sess)
+	if _, err := coord.Delegate(ctx, scope, mcpserver.DelegateInput{Agent: "codex", Model: "gpt-paid", Prompt: "Earlier paid work", WorkspaceName: "w"}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := coord.Delegate(ctx, scope, mcpserver.DelegateInput{Agent: "codex", Model: localWorkerModel, Prompt: "Implement the parser", WorkspaceMode: "reuse_worktree", WorkspaceName: "w"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.MessageWorker(ctx, scope, res.(map[string]any)["run_id"].(string), "The test still fails"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coord.Handoff(ctx, scope, mcpserver.HandoffInput{WorkspaceName: "w", ToAgent: "codex", Model: "gpt-paid", Instruction: "finish it"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := escalatedPrompts(t, coord, proj.ID), []string{"Implement the parser", "The test still fails"}; !slices.Equal(got, want) {
+		t.Fatalf("escalated runs = %v, want %v (and not the earlier paid run)", got, want)
 	}
 }

@@ -256,10 +256,12 @@ func localGuidance(sorted []recommendationOption) string {
 		switch {
 		case option.candidate.Blocked:
 			return "Local worker unavailable: use a paid agent."
-		case i == 0:
-			return "Local worker ranked first: delegate to it with the agent and model shown, then verify the result before accepting it."
+		case !option.inStrength && i == 0:
+			return "Task kind is outside local strengths and no paid agent is available: the local worker is the only option, so check its result closely or wait for paid quota."
 		case !option.inStrength:
 			return "Task kind is outside local strengths: use a paid agent, and have it offload reading to model_complete."
+		case i == 0:
+			return "Local worker ranked first: delegate to it with the agent and model shown, then verify the result before accepting it."
 		default:
 			return "Local worker ranked lower on its past results for this kind of task: use a paid agent, and have it offload reading to model_complete."
 		}
@@ -267,10 +269,22 @@ func localGuidance(sorted []recommendationOption) string {
 	return ""
 }
 
+// fallbackOnly marks a declared worker asked to do a kind of task outside its
+// strengths. Being free must not win it that task: it ranks below every
+// available candidate and is offered only when nothing else is.
+func (o recommendationOption) fallbackOnly() bool {
+	return o.localAlias != "" && !o.inStrength
+}
+
 func compareRoutingOptions(a, b recommendationOption) int {
 	switch {
 	case a.candidate.Blocked != b.candidate.Blocked:
 		if a.candidate.Blocked {
+			return 1
+		}
+		return -1
+	case a.fallbackOnly() != b.fallbackOnly():
+		if a.fallbackOnly() {
 			return 1
 		}
 		return -1

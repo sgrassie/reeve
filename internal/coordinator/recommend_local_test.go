@@ -5,9 +5,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/config"
+	"github.com/stuart/reeve/internal/quota"
 	"github.com/stuart/reeve/internal/store"
 )
 
@@ -171,5 +173,47 @@ func TestRecommendNoDuplicateForWorkerModel(t *testing.T) {
 	_, cand := localCandidate(t, recommend(t, c, proj.ID, "Implement a retry helper"))
 	if !cand.Free || cand.Pool != "local-llama" {
 		t.Fatalf("the declared-worker candidate must win: %+v", cand)
+	}
+}
+
+// With no strengths configured for paid agents (the default) and some quota
+// pressure on them, an out-of-strength local worker must still not be
+// proposed first.
+func TestRecommendOutOfStrengthLocalStaysBelowPaid(t *testing.T) {
+	ctx := context.Background()
+	c, proj, _, _ := localRecommender(t, nil)
+	for pool, pct := range map[string]float64{"claude-sub": 70, "codex-sub": 65} {
+		if err := c.quota.RecordSnapshot(ctx, store.QuotaSnapshot{PoolID: pool, WindowKind: "5h", Source: quota.SourceCLILive, UtilizationPct: &pct, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := recommend(t, c, proj.ID, "Design the system architecture")
+	at, cand := localCandidate(t, r)
+	if at == 0 || r.Candidates[0].Free || r.Candidates[0].Blocked {
+		t.Fatalf("out-of-strength local worker ranked first: %+v", r.Candidates)
+	}
+	if cand.Blocked {
+		t.Fatalf("local candidate should stay available as a fallback: %+v", cand)
+	}
+	if !strings.Contains(r.LocalGuidance, "outside local strengths") {
+		t.Fatalf("guidance = %q", r.LocalGuidance)
+	}
+}
+
+func TestRecommendOutOfStrengthLocalGuidanceWhenOnlyOption(t *testing.T) {
+	ctx := context.Background()
+	c, proj, _, _ := localRecommender(t, nil)
+	full := 100.0
+	for _, pool := range []string{"claude-sub", "codex-sub"} {
+		if err := c.quota.RecordSnapshot(ctx, store.QuotaSnapshot{PoolID: pool, WindowKind: "5h", Source: quota.SourceCLILive, UtilizationPct: &full, ObservedAt: time.Now().UTC()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := recommend(t, c, proj.ID, "Design the system architecture")
+	if at, _ := localCandidate(t, r); at != 0 {
+		t.Fatalf("with every paid pool exhausted the local worker is the only option: %+v", r.Candidates)
+	}
+	if strings.Contains(r.LocalGuidance, "ranked first: delegate") || !strings.Contains(r.LocalGuidance, "outside local strengths") {
+		t.Fatalf("guidance must warn, not endorse: %q", r.LocalGuidance)
 	}
 }

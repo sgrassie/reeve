@@ -14,6 +14,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/quota"
@@ -420,7 +421,9 @@ func readContextFiles(workspacePath string, relPaths []string, budgetBytes int) 
 		if err != nil {
 			return "", nil, nil, fmt.Errorf("read context file %q: %w", rel, err)
 		}
-		if budgetBytes > 0 && remaining <= 0 {
+		if (budgetBytes > 0 && remaining <= 0) || !isText(data) {
+			// Binary content is no use to the model, and every invalid byte
+			// triples in size once JSON-encoded, which would break the budget.
 			omitted = append(omitted, cleaned)
 			continue
 		}
@@ -432,6 +435,20 @@ func readContextFiles(workspacePath string, relPaths []string, budgetBytes int) 
 		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
 	}
 	return b.String(), truncated, omitted, nil
+}
+
+// isText reports whether data looks like UTF-8 text. Up to three trailing
+// bytes are ignored, because a read limit may cut a multi-byte character.
+func isText(data []byte) bool {
+	if bytes.IndexByte(data, 0) >= 0 {
+		return false
+	}
+	for cut := 0; cut <= min(3, len(data)); cut++ {
+		if utf8.Valid(data[:len(data)-cut]) {
+			return true
+		}
+	}
+	return false
 }
 
 // readContextFile returns at most limit+1 bytes, so the caller can tell a
