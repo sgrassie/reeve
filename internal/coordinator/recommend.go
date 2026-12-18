@@ -41,6 +41,11 @@ type recommendationOption struct {
 type routingKey struct{ agent, model string }
 type routingRecord struct{ completed, total int }
 
+// RecommendFleetAgent exposes project-scoped routing through the MCP control plane.
+func (c *Coordinator) RecommendFleetAgent(ctx context.Context, projectID, prompt string) (any, error) {
+	return c.RecommendAgent(ctx, projectID, prompt)
+}
+
 // RecommendAgent ranks installed CLI options from local configuration, quota
 // records and project run outcomes. It leaves session and run state untouched.
 func (c *Coordinator) RecommendAgent(ctx context.Context, projectID, prompt string) (Recommendation, error) {

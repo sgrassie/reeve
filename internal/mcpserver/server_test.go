@@ -18,11 +18,20 @@ import (
 
 type stubControlPlane struct{}
 
+type recordingRecommendationPlane struct{ stubControlPlane }
+
+func (recordingRecommendationPlane) RecommendFleetAgent(_ context.Context, projectID, prompt string) (any, error) {
+	return map[string]string{"project_id": projectID, "prompt": prompt}, nil
+}
+
 func (stubControlPlane) ListModels() []models.ModelInfo { return nil }
 func (stubControlPlane) CompleteModel(context.Context, RunScope, models.CompleteRequest) (*models.CompleteResponse, error) {
 	return nil, nil
 }
 func (stubControlPlane) ListAgents(context.Context) (any, error) { return nil, nil }
+func (stubControlPlane) RecommendFleetAgent(context.Context, string, string) (any, error) {
+	return nil, nil
+}
 func (stubControlPlane) Delegate(context.Context, RunScope, DelegateInput) (any, error) {
 	return nil, nil
 }
@@ -62,6 +71,32 @@ func connectInMemory(t *testing.T, srv *mcp.Server) *mcp.ClientSession {
 	}
 	t.Cleanup(func() { _ = sess.Close() })
 	return sess
+}
+
+func TestFleetRecommendAgentUsesTokenProject(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	srv := New(st, recordingRecommendationPlane{})
+	token := srv.RegisterRun(RunScope{ProjectID: "project-from-token", Role: store.RoleOrchestrator})
+	scoped, _ := srv.ScopedServer(token)
+	sess := connectInMemory(t, scoped)
+	res, err := sess.CallTool(ctx, &mcp.CallToolParams{
+		Name: "fleet_recommend_agent", Arguments: map[string]any{"prompt": "Review parser"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("recommendation: %v, %v", res, err)
+	}
+	var result map[string]string
+	if err := json.Unmarshal([]byte(res.Content[0].(*mcp.TextContent).Text), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result["project_id"] != "project-from-token" || result["prompt"] != "Review parser" {
+		t.Fatalf("unexpected recommendation scope: %v", result)
+	}
 }
 
 func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
@@ -120,7 +155,7 @@ func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
 		t.Fatalf("worker ListTools: %v", err)
 	}
 	for _, tool := range wTools.Tools {
-		if tool.Name == "fleet_delegate" || tool.Name == "memory_promote" || tool.Name == "workspace_merge" {
+		if tool.Name == "fleet_delegate" || tool.Name == "fleet_recommend_agent" || tool.Name == "memory_promote" || tool.Name == "workspace_merge" {
 			t.Fatalf("worker should not have access to orchestrator tool %q", tool.Name)
 		}
 	}
@@ -153,14 +188,20 @@ func TestScopedMCPToolsAndMemoryGovernance(t *testing.T) {
 	if err != nil {
 		t.Fatalf("orchestrator ListTools: %v", err)
 	}
-	hasDelegate := false
+	hasDelegate, hasRecommend := false, false
 	for _, tool := range oTools.Tools {
 		if tool.Name == "fleet_delegate" {
 			hasDelegate = true
 		}
+		if tool.Name == "fleet_recommend_agent" {
+			hasRecommend = true
+		}
 	}
 	if !hasDelegate {
 		t.Fatalf("orchestrator missing fleet_delegate tool")
+	}
+	if !hasRecommend {
+		t.Fatalf("orchestrator missing fleet_recommend_agent tool")
 	}
 
 	promRes, err := oSess.CallTool(ctx, &mcp.CallToolParams{

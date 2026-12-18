@@ -213,6 +213,7 @@ Served over Streamable HTTP via `github.com/modelcontextprotocol/go-sdk` at `htt
 
 - **Fleet (`fleet_*`, orchestrator only)**:
   - `fleet_list_agents()`: Configured CLI agents, health, active runs, quota pool status/resets, and available delegatable models.
+  - `fleet_recommend_agent(prompt)`: Ranks installed CLI agent and model choices for a task using configured strengths, project history and quota. Returns `task_kind` and `candidates` with agent IDs, models, pools, blocked status and reasons. The project comes from the calling run's token.
   - `fleet_delegate(agent, prompt, workspace_mode, workspace_name?, model?, safety_tier?, async?)`: Runs a worker in a new worktree, an existing worktree (taking its write lock), or read-only mode.
   - `fleet_handoff(workspace_name, to_agent, instruction, model?, create_checkpoint=true)`: Creates a git checkpoint, builds a Handoff Packet (diff summary, recent checkpoints, workspace memory, instruction), and starts `to_agent` in that same worktree.
   - `fleet_task_status(run_id)` / `fleet_message_worker(run_id, message)` / `fleet_cancel(run_id)`.

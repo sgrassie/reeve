@@ -29,6 +29,7 @@ type RunScope struct {
 // ControlPlane defines the coordinator actions exposed through MCP tools.
 type ControlPlane interface {
 	ListAgents(ctx context.Context) (any, error)
+	RecommendFleetAgent(ctx context.Context, projectID, prompt string) (any, error)
 	ListModels() []models.ModelInfo
 	CompleteModel(ctx context.Context, scope RunScope, req models.CompleteRequest) (*models.CompleteResponse, error)
 	Delegate(ctx context.Context, scope RunScope, req DelegateInput) (any, error)
@@ -309,6 +310,19 @@ func (s *Server) registerWorkspaceReadTools(srv *mcp.Server, scope RunScope) {
 
 func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 	type emptyArgs struct{}
+	type recommendArgs struct {
+		Prompt string `json:"prompt" jsonschema:"Task or subtask to route to a CLI worker"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "fleet_recommend_agent",
+		Description: "Rank installed CLI agent and model choices for a task using configured strengths, project history and quota. Review blocked candidates and reasons before delegating.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in recommendArgs) (*mcp.CallToolResult, any, error) {
+		res, err := s.cp.RecommendFleetAgent(ctx, scope.ProjectID, in.Prompt)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(res)
+	})
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "fleet_list_agents",
