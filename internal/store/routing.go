@@ -14,7 +14,15 @@ type RoutingOutcome struct {
 	Prompt  string
 }
 
+const maxRoutingOutcomesLimit = 500
+
 func (s *Store) RecentRoutingOutcomes(ctx context.Context, projectID string, since time.Time, limit int) ([]RoutingOutcome, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if limit > maxRoutingOutcomesLimit {
+		limit = maxRoutingOutcomesLimit
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT r.agent_id, COALESCE(r.model, ''), r.status, substr(r.prompt, 1, 4096)
 		FROM runs r JOIN sessions s ON s.id = r.session_id
