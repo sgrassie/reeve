@@ -53,7 +53,6 @@ const quotas = ref<PoolStatus[]>([])
 const workspaces = ref<Workspace[]>([])
 const merges = ref<PendingMerge[]>([])
 const memory = ref<MemoryEntry[]>([])
-const branch = computed(() => activeProject.value?.default_branch || '')
 
 const toast = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
 let stopSSE: (() => void) | null = null
