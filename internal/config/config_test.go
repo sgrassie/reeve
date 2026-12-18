@@ -101,6 +101,60 @@ func TestValidateRejectsUnknownPool(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsInvalidModelBaseURLAndMaxRuns(t *testing.T) {
+	for _, bad := range []string{"file:///etc/passwd", "ftp://example.com/v1", "http://", "not-a-url"} {
+		cfg := Default()
+		cfg.Models["bad"] = ModelConfig{BaseURL: bad, Pool: "local-llama", Kind: ModelKindOpenAI}
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("expected error for base_url %q", bad)
+		}
+	}
+	cfg := Default()
+	cfg.Daemon.MaxConcurrentRuns = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatalf("expected error for negative max_concurrent_runs")
+	}
+}
+
+func TestMergeConfigAllowsClearingFields(t *testing.T) {
+	dir := t.TempDir()
+	base := filepath.Join(dir, "base.toml")
+	overlay := filepath.Join(dir, "overlay.toml")
+	if err := os.WriteFile(base, []byte(`
+[daemon]
+dev_cors = true
+[pools.claude-sub]
+soft_limit_5h = 100
+[agents.claude]
+extra_args = ["--verbose"]
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overlay, []byte(`
+[daemon]
+dev_cors = false
+[pools.claude-sub]
+soft_limit_5h = 0
+[agents.claude]
+extra_args = []
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFiles(base, overlay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Daemon.DevCORS {
+		t.Fatalf("expected dev_cors=false override")
+	}
+	if cfg.Pools["claude-sub"].SoftLimit5h != 0 {
+		t.Fatalf("expected soft_limit_5h=0 override, got %d", cfg.Pools["claude-sub"].SoftLimit5h)
+	}
+	if len(cfg.Agents["claude"].ExtraArgs) != 0 {
+		t.Fatalf("expected extra_args cleared, got %v", cfg.Agents["claude"].ExtraArgs)
+	}
+}
+
 func TestProjectOverlayIgnoresPrivilegedFields(t *testing.T) {
 	dir := t.TempDir()
 	projectPath := filepath.Join(dir, "config.toml")

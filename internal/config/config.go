@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -338,8 +339,8 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 	if src.Daemon.APITokenPath != "" {
 		dst.Daemon.APITokenPath = src.Daemon.APITokenPath
 	}
-	if src.Daemon.DevCORS {
-		dst.Daemon.DevCORS = true
+	if metadata.IsDefined("daemon", "dev_cors") {
+		dst.Daemon.DevCORS = src.Daemon.DevCORS
 	}
 	if src.Daemon.MaxConcurrentRuns != 0 {
 		dst.Daemon.MaxConcurrentRuns = src.Daemon.MaxConcurrentRuns
@@ -358,10 +359,10 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		if v.PlanType != "" {
 			existing.PlanType = v.PlanType
 		}
-		if v.SoftLimit5h > 0 {
+		if metadata.IsDefined("pools", k, "soft_limit_5h") && v.SoftLimit5h >= 0 {
 			existing.SoftLimit5h = v.SoftLimit5h
 		}
-		if v.SoftLimit7d > 0 {
+		if metadata.IsDefined("pools", k, "soft_limit_7d") && v.SoftLimit7d >= 0 {
 			existing.SoftLimit7d = v.SoftLimit7d
 		}
 		dst.Pools[k] = existing
@@ -389,7 +390,7 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		if v.DefaultSafety != "" {
 			existing.DefaultSafety = v.DefaultSafety
 		}
-		if len(v.ExtraArgs) > 0 {
+		if metadata.IsDefined("agents", k, "extra_args") {
 			existing.ExtraArgs = append([]string(nil), v.ExtraArgs...)
 		}
 		if len(v.Env) > 0 {
@@ -433,6 +434,9 @@ func (c *Config) Validate() error {
 	if c.Daemon.DBPath == "" {
 		return fmt.Errorf("daemon.db_path must not be empty")
 	}
+	if c.Daemon.MaxConcurrentRuns < 0 {
+		return fmt.Errorf("daemon.max_concurrent_runs must not be negative")
+	}
 	for id, p := range c.Pools {
 		switch p.PlanType {
 		case PlanSub5h7d, PlanSubShared, PlanLocal, PlanAPI:
@@ -468,6 +472,12 @@ func (c *Config) Validate() error {
 		case ModelKindOpenAI, ModelKindLlamaServer:
 		default:
 			return fmt.Errorf("model %q has invalid kind %q", id, m.Kind)
+		}
+		if m.BaseURL != "" {
+			u, err := url.Parse(m.BaseURL)
+			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("model %q has invalid base_url %q (must be http or https URL with host)", id, m.BaseURL)
+			}
 		}
 		if m.TimeoutSec <= 0 {
 			m.TimeoutSec = 120
