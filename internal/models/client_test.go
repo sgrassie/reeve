@@ -163,11 +163,11 @@ func TestModelContextFilesStayInWorkspace(t *testing.T) {
 		}
 	}
 	for _, path := range []string{outside, "escape", configPath, "config-link"} {
-		if _, err := readContextFiles(ws, []string{path}); err == nil {
+		if _, _, _, err := readContextFiles(ws, []string{path}, 0); err == nil {
 			t.Errorf("expected %q to be rejected", path)
 		}
 	}
-	attached, err := readContextFiles(ws, []string{"inside"})
+	attached, _, _, err := readContextFiles(ws, []string{"inside"}, 0)
 	if err != nil || !strings.Contains(attached, "[truncated]") || strings.Contains(attached, "truncated part") {
 		t.Fatalf("expected a truncated in-workspace attachment, length=%d, error=%v", len(attached), err)
 	}

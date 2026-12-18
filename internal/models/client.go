@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -25,13 +26,66 @@ type Client struct {
 	cfg   *config.Config
 	quota *quota.Engine
 	http  *http.Client
+
+	mu     sync.RWMutex
+	probes map[string]ProbeState
+}
+
+// ProbeState is the outcome of the most recent llama-server probe of a model.
+type ProbeState struct {
+	Reachable   bool
+	NCtx        int
+	ActiveSlots int
+	TotalSlots  int
+	At          time.Time
+}
+
+// ProbeState returns the last probe result for alias, if one has run.
+func (c *Client) ProbeState(alias string) (ProbeState, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	st, ok := c.probes[alias]
+	return st, ok
+}
+
+// ContextTokens is the model's context window: the configured value, else
+// the n_ctx seen by the last probe, else 0 when unknown.
+func (c *Client) ContextTokens(alias string) int {
+	if n := c.cfg.Models[alias].ContextTokens; n > 0 {
+		return n
+	}
+	st, _ := c.ProbeState(alias)
+	return st.NCtx
+}
+
+// Healthy reports whether a llama-server model answers /health within one
+// second. Other kinds have no such endpoint and are assumed healthy.
+func (c *Client) Healthy(ctx context.Context, alias string) bool {
+	mc, ok := c.cfg.Models[alias]
+	if !ok {
+		return false
+	}
+	if mc.Kind != config.ModelKindLlamaServer {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	_, err := fetchJSON(ctx, c.http, llamaRootURL(mc)+"/health")
+	return err == nil
+}
+
+func llamaRootURL(mc config.ModelConfig) string {
+	return strings.TrimSuffix(strings.TrimRight(mc.BaseURL, "/"), "/v1")
 }
 
 func NewClient(cfg *config.Config, qe *quota.Engine) *Client {
 	return &Client{
 		cfg:   cfg,
 		quota: qe,
-		http:  &http.Client{Timeout: 180 * time.Second},
+		// No client-wide timeout: each call is bounded by its model's
+		// timeout_sec, which may be minutes for a local reasoning model.
+		http:   &http.Client{},
+		probes: make(map[string]ProbeState),
 	}
 }
 
@@ -62,6 +116,10 @@ type CompleteResponse struct {
 	InputTokens  int64  `json:"input_tokens"`
 	OutputTokens int64  `json:"output_tokens"`
 	DurationMS   int64  `json:"duration_ms"`
+	// TruncatedFiles were cut to fit the model's context; OmittedFiles did
+	// not fit at all.
+	TruncatedFiles []string `json:"truncated_files,omitempty"`
+	OmittedFiles   []string `json:"omitted_files,omitempty"`
 }
 
 type ModelInfo struct {
@@ -70,18 +128,36 @@ type ModelInfo struct {
 	BaseURL string `json:"base_url"`
 	Pool    string `json:"pool"`
 	Kind    string `json:"kind"`
+	// ContextTokens is 0 when the context window is unknown.
+	ContextTokens int `json:"context_tokens"`
+	// Free marks a model on a local-plan pool: its tokens cost nothing.
+	Free        bool   `json:"free"`
+	MaxParallel int    `json:"max_parallel"`
+	WorkerAgent string `json:"worker_agent,omitempty"`
+	WorkerModel string `json:"worker_model,omitempty"`
+	// Reachable is set once a probe has run.
+	Reachable *bool `json:"reachable,omitempty"`
 }
 
 func (c *Client) ListModels() []ModelInfo {
 	out := make([]ModelInfo, 0, len(c.cfg.Models))
 	for alias, mc := range c.cfg.Models {
-		out = append(out, ModelInfo{
-			Alias:   alias,
-			Model:   mc.Model,
-			BaseURL: mc.BaseURL,
-			Pool:    mc.Pool,
-			Kind:    mc.Kind,
-		})
+		info := ModelInfo{
+			Alias:         alias,
+			Model:         mc.Model,
+			BaseURL:       mc.BaseURL,
+			Pool:          mc.Pool,
+			Kind:          mc.Kind,
+			ContextTokens: c.ContextTokens(alias),
+			Free:          c.cfg.Pools[mc.Pool].PlanType == config.PlanLocal,
+			MaxParallel:   mc.Parallel(),
+			WorkerAgent:   mc.WorkerAgent,
+			WorkerModel:   mc.WorkerModel,
+		}
+		if st, ok := c.ProbeState(alias); ok {
+			info.Reachable = &st.Reachable
+		}
+		out = append(out, info)
 	}
 	slices.SortFunc(out, func(a, b ModelInfo) int { return strings.Compare(a.Alias, b.Alias) })
 	return out
@@ -93,11 +169,17 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		return nil, fmt.Errorf("unknown model alias %q", req.ModelAlias)
 	}
 	userContent := req.Prompt
+	var truncated, omitted []string
 	if len(req.ContextFiles) > 0 {
 		if req.WorkspacePath == "" {
 			return nil, fmt.Errorf("workspace path is required for context files")
 		}
-		attached, err := readContextFiles(req.WorkspacePath, req.ContextFiles)
+		// Leave 40% of the window for the prompt, reasoning and the answer,
+		// at a conservative 3 bytes per token.
+		budget := c.ContextTokens(req.ModelAlias) * 3 * 60 / 100
+		var attached string
+		var err error
+		attached, truncated, omitted, err = readContextFiles(req.WorkspacePath, req.ContextFiles, budget)
 		if err != nil {
 			return nil, err
 		}
@@ -209,6 +291,9 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		InputTokens:  parsed.Usage.PromptTokens,
 		OutputTokens: parsed.Usage.CompletionTokens,
 		DurationMS:   durMS,
+
+		TruncatedFiles: truncated,
+		OmittedFiles:   omitted,
 	}, nil
 }
 
@@ -218,14 +303,16 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 	if !ok {
 		return nil, fmt.Errorf("unknown model alias %q", modelAlias)
 	}
-	rootURL := strings.TrimSuffix(strings.TrimRight(mc.BaseURL, "/"), "/v1")
+	rootURL := llamaRootURL(mc)
 	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
 	meta := map[string]any{"base_url": rootURL}
 	var utilPct *float64
+	state := ProbeState{At: time.Now().UTC()}
 
-	if slotsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/slots"); err == nil {
+	slotsRaw, slotsErr := fetchJSON(probeCtx, c.http, rootURL+"/slots")
+	if slotsErr == nil {
 		var slots []struct {
 			ID        int  `json:"id"`
 			IsProcess bool `json:"is_processing"`
@@ -247,10 +334,19 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 			meta["active_slots"] = active
 			meta["total_slots"] = len(slots)
 			meta["n_ctx"] = nCtx
+			state.ActiveSlots, state.TotalSlots, state.NCtx = active, len(slots), nCtx
 		}
 	}
 
-	if propsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/props"); err == nil {
+	propsRaw, propsErr := fetchJSON(probeCtx, c.http, rootURL+"/props")
+	state.Reachable = slotsErr == nil || propsErr == nil
+	c.mu.Lock()
+	c.probes[modelAlias] = state
+	c.mu.Unlock()
+	if !state.Reachable {
+		return meta, fmt.Errorf("llama-server for model %q unreachable: %w", modelAlias, slotsErr)
+	}
+	if propsErr == nil {
 		var props map[string]any
 		if json.Unmarshal(propsRaw, &props) == nil {
 			if modelPath, ok := props["model_path"]; ok {
@@ -292,37 +388,55 @@ func fetchJSON(ctx context.Context, client *http.Client, url string) ([]byte, er
 	return io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 }
 
-func readContextFiles(workspacePath string, relPaths []string) (string, error) {
+// readContextFiles renders the named workspace files for a prompt. With a
+// positive budgetBytes the files share that many bytes, in order: the file
+// that crosses the budget is cut and later ones are omitted. With no budget
+// (context size unknown) each file is cut at maxContextFileBytes.
+func readContextFiles(workspacePath string, relPaths []string, budgetBytes int) (text string, truncated, omitted []string, err error) {
 	root, err := os.OpenRoot(workspacePath)
 	if err != nil {
-		return "", fmt.Errorf("open context workspace: %w", err)
+		return "", nil, nil, fmt.Errorf("open context workspace: %w", err)
 	}
 	defer root.Close()
 	const runConfigPath = ".agents/mcp_config.json"
 	runConfig, _ := root.Stat(runConfigPath)
 
 	var b strings.Builder
+	remaining := budgetBytes
 	for _, rel := range relPaths {
 		cleaned := filepath.Clean(rel)
 		if !filepath.IsLocal(cleaned) {
-			return "", fmt.Errorf("context file %q escapes workspace", rel)
+			return "", nil, nil, fmt.Errorf("context file %q escapes workspace", rel)
 		}
 		if cleaned == runConfigPath {
-			return "", fmt.Errorf("context file %q contains MCP credentials", rel)
+			return "", nil, nil, fmt.Errorf("context file %q contains MCP credentials", rel)
 		}
-		data, err := readContextFile(root, cleaned, runConfig)
+		limit := maxContextFileBytes
+		if budgetBytes > 0 {
+			limit = remaining
+		}
+		// Read even when nothing fits, so a bad path is still reported.
+		data, err := readContextFile(root, cleaned, runConfig, max(limit, 0))
 		if err != nil {
-			return "", fmt.Errorf("read context file %q: %w", rel, err)
+			return "", nil, nil, fmt.Errorf("read context file %q: %w", rel, err)
 		}
-		if len(data) > maxContextFileBytes {
-			data = append(data[:maxContextFileBytes], []byte("\n... [truncated]")...)
+		if budgetBytes > 0 && remaining <= 0 {
+			omitted = append(omitted, cleaned)
+			continue
 		}
+		if len(data) > limit {
+			data = append(data[:limit], []byte("\n... [truncated]")...)
+			truncated = append(truncated, cleaned)
+		}
+		remaining -= min(len(data), limit)
 		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
 	}
-	return b.String(), nil
+	return b.String(), truncated, omitted, nil
 }
 
-func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte, error) {
+// readContextFile returns at most limit+1 bytes, so the caller can tell a
+// file that fits from one that was cut.
+func readContextFile(root *os.Root, path string, runConfig os.FileInfo, limit int) ([]byte, error) {
 	// Opening a named pipe must not block a model request.
 	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -339,5 +453,5 @@ func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte,
 	if runConfig != nil && os.SameFile(info, runConfig) {
 		return nil, fmt.Errorf("file contains MCP credentials")
 	}
-	return io.ReadAll(io.LimitReader(file, maxContextFileBytes+1))
+	return io.ReadAll(io.LimitReader(file, int64(limit)+1))
 }
