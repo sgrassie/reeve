@@ -281,9 +281,10 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 		return "", err
 	}
 
-	// Refuse to merge into a dirty main checkout so a failed merge cannot
-	// clobber or entangle the user's uncommitted edits.
-	mainStatus, err := runGit(ctx, proj.RootPath, nil, "status", "--porcelain")
+	// Refuse to merge into a main checkout with modified tracked files so a
+	// failed merge cannot clobber or entangle the user's uncommitted edits.
+	// Untracked files are left out: git itself refuses to overwrite them.
+	mainStatus, err := runGit(ctx, proj.RootPath, nil, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return "", fmt.Errorf("check main repo status: %w", err)
 	}
@@ -497,6 +498,10 @@ func runGit(ctx context.Context, dir string, extraEnv []string, args ...string) 
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.buf.String()))
+	}
+	if stdout.truncated {
+		// A cut-off result must not pass for the whole output.
+		return "", fmt.Errorf("git %s: output exceeds %d bytes", strings.Join(args, " "), maxGitStdoutBytes)
 	}
 	return stdout.buf.String(), nil
 }

@@ -25,6 +25,11 @@ func sqliteDSN(path string) string {
 	if path == ":memory:" {
 		return ":memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
 	}
+	// A relative path would be rendered as file://dir/name, which SQLite reads
+	// as a URI authority and rejects.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
 	u := url.URL{
 		Scheme:   "file",
 		Path:     path,
@@ -824,6 +829,19 @@ func (s *Store) ClaimPendingMerge(ctx context.Context, id string) (*PendingMerge
 		return nil, fmt.Errorf("merge %s is already %s: %w", id, pm.Status, ErrConflict)
 	}
 	return s.GetPendingMerge(ctx, id)
+}
+
+// ResetClaimedMerges returns merges left in "merging" by a daemon that stopped
+// mid-merge to pending, so they can be approved or rejected again.
+func (s *Store) ResetClaimedMerges(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = NULL WHERE status = 'merging'`,
+		MergeStatusPending,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("reset claimed merges: %w", err)
+	}
+	return res.RowsAffected()
 }
 
 // FinishClaimedMerge transitions a claimed ("merging") merge to approved,

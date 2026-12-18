@@ -796,18 +796,24 @@ func (c *Coordinator) runWorker(ctx context.Context, ad adapter.AgentAdapter, ru
 	runCtx, cleanup := c.runContext(ctx, run.ID)
 	execute := func() error {
 		defer cleanup()
-		if run.SafetyTier != config.SafetyReadOnly {
-			defer func() {
-				if rerr := c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID); rerr != nil {
-					slog.Error("release worker workspace lock", "workspace", ws.ID, "run", run.ID, "err", rerr)
-				}
-			}()
+		// Release the write lock before the run is published as finished, so
+		// whoever reacts to that status finds the workspace free. The deferred
+		// call only covers a panic or early exit; releasing twice is harmless.
+		release := func() {
+			if run.SafetyTier == config.SafetyReadOnly {
+				return
+			}
+			if rerr := c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID); rerr != nil {
+				slog.Error("release worker workspace lock", "workspace", ws.ID, "run", run.ID, "err", rerr)
+			}
 		}
+		defer release()
 		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
 		if run.SafetyTier != config.SafetyReadOnly && !ws.IsMain {
 			_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
 			err = errors.Join(err, checkpointErr)
 		}
+		release()
 		extID, out := adapterOutput(result)
 		return c.finishRun(run, ws, extID, out, err)
 	}
@@ -1036,7 +1042,9 @@ func (c *Coordinator) ApproveMerge(ctx context.Context, mergeID string) (string,
 		return "", err
 	}
 	if err := c.store.FinishClaimedMerge(context.Background(), pm.ID, store.MergeStatusApproved); err != nil {
-		return "", err
+		// The git merge has already landed, so report it; start-up recovery
+		// returns the row to pending if it is still claimed.
+		slog.Error("record approved merge", "merge_id", pm.ID, "commit_sha", sha, "err", err)
 	}
 	c.bus.Publish("workspace.merged", "", map[string]any{"merge_id": pm.ID, "workspace": ws.Name, "commit_sha": sha})
 	return sha, nil

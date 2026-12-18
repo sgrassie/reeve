@@ -38,7 +38,7 @@ func (c *Coordinator) Shutdown(ctx context.Context) error {
 
 // RecoveryStats counts what RecoverInterrupted repaired.
 type RecoveryStats struct {
-	ProcessesKilled, WorkspacesUnlocked, RunsFailed, SessionsReset int
+	ProcessesKilled, WorkspacesUnlocked, RunsFailed, SessionsReset, MergesReset int
 }
 
 // RecoverInterrupted repairs state left by a daemon that stopped without
@@ -109,6 +109,11 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 	} else {
 		stats.SessionsReset = int(n)
 	}
+	if n, err := st.ResetClaimedMerges(ctx); err != nil {
+		slog.Warn("recovery: reset claimed merges", "err", err)
+	} else {
+		stats.MergesReset = int(n)
+	}
 	for _, p := range procs {
 		if stillAlive[p.RunID] {
 			continue
@@ -123,7 +128,8 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 			"processes_killed", stats.ProcessesKilled,
 			"workspaces_unlocked", stats.WorkspacesUnlocked,
 			"runs_failed", stats.RunsFailed,
-			"sessions_reset", stats.SessionsReset)
+			"sessions_reset", stats.SessionsReset,
+			"merges_reset", stats.MergesReset)
 	}
 	return stats
 }

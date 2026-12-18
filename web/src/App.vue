@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, shallowRef, triggerRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
 import { agentName, isRunning, readPreference, savePreference } from './chat'
 import { connection } from './connection'
@@ -38,7 +38,6 @@ const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
 const eventSeqSeen = new Map<string, Set<number>>()
-const MAX_EVENTS_PER_RUN = 2000
 const NON_RENDERED_EVENTS = new Set(['run.thought', 'run.usage', 'run.rate_limit'])
 let eventFlushRAF: number | undefined
 const connected = ref(false)
@@ -119,7 +118,9 @@ function scheduleEventFlush() {
   if (eventFlushRAF !== undefined) return
   eventFlushRAF = window.requestAnimationFrame(() => {
     eventFlushRAF = undefined
-    triggerRef(runEvents)
+    // ConsoleView receives the record as a prop and the Maps are not reactive,
+    // so hand it a new record: triggerRef on the same object would not reach it.
+    runEvents.value = { ...runEvents.value }
   })
 }
 
@@ -134,11 +135,9 @@ function addRunEvent(env: SSEEnvelope) {
   seen.add(env.seq)
   if (NON_RENDERED_EVENTS.has(env.type)) return
   const map = runEvents.value[env.run_id] ||= new Map()
+  // Every rendered event is kept: the thread is rebuilt from the full sequence,
+  // so dropping early ones would cut the start off a long run.
   map.set(env.seq, env)
-  if (map.size > MAX_EVENTS_PER_RUN) {
-    const oldest = map.keys().next().value
-    if (oldest !== undefined) map.delete(oldest)
-  }
   scheduleEventFlush()
 }
 

@@ -242,3 +242,15 @@ func TestStoreSettingsAndLastActiveProject(t *testing.T) {
 		t.Fatalf("expected persisted %q after reopen, got %q (err=%v)", p2.ID, id, err)
 	}
 }
+
+func TestOpenRelativePath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	s, err := Open(filepath.Join("data", "reeve.db"))
+	if err != nil {
+		t.Fatalf("Open with a relative path: %v", err)
+	}
+	defer s.Close()
+	if _, err := s.UpsertProject(context.Background(), "demo", "/tmp/demo", "main", "claude"); err != nil {
+		t.Fatalf("UpsertProject: %v", err)
+	}
+}

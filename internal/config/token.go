@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // TokenPath returns the path of the daemon API token file, kept next to the
@@ -58,20 +59,47 @@ func (d DaemonConfig) LoadOrCreateAPIToken() (string, error) {
 	if tok, err := d.ReadAPIToken(); err != nil || tok != "" {
 		return tok, err
 	}
+	path := d.TokenPath()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return "", fmt.Errorf("create token dir: %w", err)
+	}
+	// An empty token must never be returned: the API server treats it as
+	// "authentication disabled". Two attempts cover a stale empty file left
+	// by an interrupted earlier start.
+	for attempt := 0; attempt < 2; attempt++ {
+		tok, err := d.createAPIToken(path)
+		if err == nil {
+			return tok, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+		// Another start-up created the file; give it a moment to write.
+		for i := 0; i < 25; i++ {
+			tok, err := d.ReadAPIToken()
+			if err != nil || tok != "" {
+				return tok, err
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		// Still empty: the file is stale, so replace it.
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("remove empty api token: %w", err)
+		}
+	}
+	return "", fmt.Errorf("api token file %s stayed empty", path)
+}
+
+// createAPIToken writes a new random token with O_CREATE|O_EXCL. It returns an
+// error wrapping os.ErrExist when the file is already there.
+func (d DaemonConfig) createAPIToken(path string) (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
 		return "", fmt.Errorf("generate api token: %w", err)
 	}
 	tok := hex.EncodeToString(buf)
-	path := d.TokenPath()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return "", fmt.Errorf("create token dir: %w", err)
-	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return d.ReadAPIToken()
-		}
 		return "", fmt.Errorf("write api token: %w", err)
 	}
 	_, writeErr := f.Write([]byte(tok + "\n"))
