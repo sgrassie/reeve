@@ -23,6 +23,19 @@ const kind = ref('decision')
 const content = ref('')
 const tagsText = ref('')
 const saving = ref(false)
+const pendingIds = ref(new Set<string>())
+let searchRequest = 0
+
+watch(
+  () => props.project?.id,
+  () => {
+    searchRequest++
+    query.value = ''
+    statusFilter.value = ''
+    filtered.value = props.entries
+    pendingIds.value = new Set()
+  },
+)
 
 watch(
   () => props.entries,
@@ -34,10 +47,15 @@ watch(
 )
 
 async function runSearch() {
-  if (!props.project) return
+  const projectId = props.project?.id
+  if (!projectId) return
+  const req = ++searchRequest
   try {
-    filtered.value = await api.listMemory(props.project.id, query.value, statusFilter.value)
+    const res = await api.listMemory(projectId, query.value, statusFilter.value)
+    if (req !== searchRequest || props.project?.id !== projectId) return
+    filtered.value = res
   } catch (err) {
+    if (req !== searchRequest || props.project?.id !== projectId) return
     emit('notify', (err as Error).message, 'error')
   }
 }
@@ -62,7 +80,9 @@ async function addMemory() {
     tagsText.value = ''
     emit('notify', 'Saved canonical project memory')
     emit('refresh')
-    await runSearch()
+    if (query.value.trim() || statusFilter.value) {
+      await runSearch()
+    }
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
   } finally {
@@ -71,6 +91,8 @@ async function addMemory() {
 }
 
 async function setStatus(id: string, status: 'canonical' | 'archived') {
+  if (pendingIds.value.has(id)) return
+  const projectId = props.project?.id
   if (status === 'archived') {
     const entry = filtered.value.find((e) => e.id === id)
     const { confirmed } = await askConfirm({
@@ -79,15 +101,22 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
       confirmLabel: 'Archive',
       danger: true,
     })
-    if (!confirmed) return
+    if (!confirmed || props.project?.id !== projectId) return
   }
+  pendingIds.value = new Set(pendingIds.value).add(id)
   try {
     await api.promoteMemory(id, status)
     emit('notify', `Memory ${id} -> ${status}`)
     emit('refresh')
-    await runSearch()
+    if (query.value.trim() || statusFilter.value) {
+      await runSearch()
+    }
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
+  } finally {
+    const next = new Set(pendingIds.value)
+    next.delete(id)
+    pendingIds.value = next
   }
 }
 </script>
@@ -119,10 +148,10 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
             </div>
             <div class="mem-actions">
               <span class="muted mono" style="font-size: 12px">by {{ e.author_agent }}</span>
-              <button v-if="e.status === 'draft'" class="success" @click="setStatus(e.id, 'canonical')">
+              <button v-if="e.status === 'draft'" class="success" :disabled="pendingIds.has(e.id)" @click="setStatus(e.id, 'canonical')">
                 Promote
               </button>
-              <button class="danger" @click="setStatus(e.id, 'archived')">Archive</button>
+              <button class="danger" :disabled="pendingIds.has(e.id)" @click="setStatus(e.id, 'archived')">Archive</button>
             </div>
           </div>
           <div class="mem-content">{{ e.content }}</div>
