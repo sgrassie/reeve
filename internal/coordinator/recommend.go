@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -21,6 +22,9 @@ var ErrEmptyRecommendationPrompt = errors.New("recommendation requires a prompt"
 type Recommendation struct {
 	TaskKind   string                    `json:"task_kind"`
 	Candidates []RecommendationCandidate `json:"candidates"`
+	// LocalGuidance says, in one sentence, how to use the free local worker
+	// for this task. Empty when no local worker is declared.
+	LocalGuidance string `json:"local_guidance,omitempty"`
 }
 
 type RecommendationCandidate struct {
@@ -29,6 +33,9 @@ type RecommendationCandidate struct {
 	Pool    string   `json:"pool"`
 	Blocked bool     `json:"blocked"`
 	Reasons []string `json:"reasons"`
+	// Free marks a declared worker on a local-plan pool.
+	Free          bool `json:"free"`
+	ContextTokens int  `json:"context_tokens,omitempty"`
 }
 
 type recommendationOption struct {
@@ -36,6 +43,11 @@ type recommendationOption struct {
 	score          float64
 	projectDefault bool
 	agentDefault   bool
+	// localAlias is set for a worker declared by a model entry.
+	localAlias    string
+	unreachable   bool
+	inStrength    bool
+	localPlanPool bool
 }
 
 type routingKey struct{ agent, model string }
@@ -100,6 +112,7 @@ func (c *Coordinator) RecommendAgent(ctx context.Context, projectID, prompt stri
 			options = append(options, option)
 		}
 	}
+	options = c.addDeclaredWorkers(ctx, adapters, options, result.TaskKind)
 	if len(options) == 0 {
 		return result, nil
 	}
@@ -126,7 +139,7 @@ func (c *Coordinator) RecommendAgent(ctx context.Context, projectID, prompt stri
 		key := routingKey{outcome.AgentID, outcome.Model}
 		record := history[key]
 		record.total++
-		if outcome.Status == store.RunCompleted {
+		if outcome.Status == store.RunCompleted && !outcome.Escalated {
 			record.completed++
 		}
 		history[key] = record
@@ -137,20 +150,121 @@ func (c *Coordinator) RecommendAgent(ctx context.Context, projectID, prompt stri
 		record := history[routingKey{option.candidate.AgentID, option.candidate.Model}]
 		if record.total > 0 {
 			// Start with a neutral prior worth two completions and two failures.
-			option.score += 40 * (float64(record.completed+2)/float64(record.total+4) - 0.5)
+			// A free candidate is tried first by default, so its record
+			// must be able to outweigh the strength and free bonuses.
+			weight := 40.0
+			if option.candidate.Free {
+				weight = 80
+			}
+			option.score += weight * (float64(record.completed+2)/float64(record.total+4) - 0.5)
 			option.candidate.Reasons = append(option.candidate.Reasons, fmt.Sprintf(
 				"Project history: %d of %d similar runs completed", record.completed, record.total))
 		}
+		if option.localPlanPool {
+			// A busy local slot is a queue, handled by the coordinator's
+			// local permit, so it must not cost the candidate its rank.
+			option.candidate.Blocked = option.unreachable
+			option.candidate.Reasons = append(option.candidate.Reasons, c.localLoadReason(option))
+			continue
+		}
 		penalty, exhausted, reason := routingQuotaPressure(option.candidate.Pool, c.cfg.Pools[option.candidate.Pool], pools[option.candidate.Pool])
 		option.score -= penalty
-		option.candidate.Blocked = exhausted
+		option.candidate.Blocked = exhausted || option.unreachable
 		option.candidate.Reasons = append(option.candidate.Reasons, reason)
 	}
 	slices.SortFunc(options, compareRoutingOptions)
 	for _, option := range options {
 		result.Candidates = append(result.Candidates, option.candidate)
 	}
+	result.LocalGuidance = localGuidance(options)
 	return result, nil
+}
+
+// addDeclaredWorkers adds one candidate per model entry that declares an
+// installed CLI agent as its worker. It replaces any candidate the agent's own
+// model_choices produced for the same agent and model.
+func (c *Coordinator) addDeclaredWorkers(ctx context.Context, adapters []adapter.AgentAdapter, options []recommendationOption, taskKind string) []recommendationOption {
+	for _, alias := range slices.Sorted(maps.Keys(c.cfg.Models)) {
+		mc := c.cfg.Models[alias]
+		if mc.WorkerAgent == "" {
+			continue
+		}
+		if first, _, _ := c.cfg.WorkerModel(mc.WorkerAgent, mc.WorkerModel); first != alias {
+			continue
+		}
+		installed := false
+		for _, a := range adapters {
+			if a.ID() == mc.WorkerAgent {
+				_, configured := c.cfg.Agents[a.ID()]
+				installed = configured && a.Health(ctx).Installed
+			}
+		}
+		if !installed {
+			continue
+		}
+		options = slices.DeleteFunc(options, func(o recommendationOption) bool {
+			return o.candidate.AgentID == mc.WorkerAgent && o.candidate.Model == mc.WorkerModel
+		})
+		option := recommendationOption{
+			localAlias:    alias,
+			localPlanPool: c.cfg.Pools[mc.Pool].PlanType == config.PlanLocal,
+			inStrength:    slices.Contains(mc.WorkerStrengths, taskKind),
+			candidate:     RecommendationCandidate{AgentID: mc.WorkerAgent, Model: mc.WorkerModel, Pool: mc.Pool},
+		}
+		option.candidate.Free = option.localPlanPool
+		if c.models != nil {
+			option.candidate.ContextTokens = c.models.ContextTokens(alias)
+			option.unreachable = !c.models.Healthy(ctx, alias)
+		}
+		if option.inStrength {
+			option.score += 30
+			option.candidate.Reasons = append(option.candidate.Reasons, "Configured strength for "+taskKind)
+			if option.candidate.Free {
+				option.score += 25
+				option.candidate.Reasons = append(option.candidate.Reasons, "Free local model")
+			}
+		} else {
+			option.candidate.Reasons = append(option.candidate.Reasons, fmt.Sprintf("Outside local model strengths (%s)", taskKind))
+		}
+		if mc.Parallel() == 1 {
+			option.candidate.Reasons = append(option.candidate.Reasons, "Runs one task at a time")
+		}
+		options = append(options, option)
+	}
+	return options
+}
+
+func (c *Coordinator) localLoadReason(option *recommendationOption) string {
+	if option.unreachable {
+		return "Local server unreachable"
+	}
+	if c.models != nil {
+		if st, ok := c.models.ProbeState(option.localAlias); ok && st.TotalSlots > 0 && st.ActiveSlots >= st.TotalSlots {
+			return "Local server busy: runs queue"
+		}
+	}
+	return "Local pool has no token limit"
+}
+
+// localGuidance summarises, from the sorted options, how the orchestrator
+// should use the local worker for this task.
+func localGuidance(sorted []recommendationOption) string {
+	for i, option := range sorted {
+		if option.localAlias == "" || !option.candidate.Free {
+			continue
+		}
+		switch {
+		case option.candidate.Blocked:
+			return "Local worker unavailable: use a paid agent."
+		case i == 0:
+			return "Local worker ranked first: delegate to it with the agent and model shown, then verify the result before accepting it."
+		case !option.inStrength:
+			return "Task kind is outside local strengths: use a paid agent, and have it offload reading to model_complete."
+		default:
+			return "Local worker ranked lower on its past results for this kind of task: use a paid agent, and have it offload reading to model_complete."
+		}
+	}
+	return ""
 }
 
 func compareRoutingOptions(a, b recommendationOption) int {

@@ -621,6 +621,17 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err != nil {
 		return nil, err
 	}
+	toModel := cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel)
+	// Handing a local worker's worktree to a paid agent means the local
+	// result fell short; routing learns from that.
+	if prev, err := c.store.LatestWorkerRun(ctx, ws.ID); err == nil {
+		_, fromLocal := c.isLocalWorker(prev.AgentID, prev.Model)
+		if _, toLocal := c.isLocalWorker(ad.ID(), toModel); fromLocal && !toLocal {
+			if err := c.store.MarkRunEscalated(ctx, prev.ID); err != nil {
+				slog.Warn("record escalation", "run", prev.ID, "err", err)
+			}
+		}
+	}
 	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
 	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
@@ -629,7 +640,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		WorkspaceID: ws.ID,
 		ParentRunID: scope.RunID,
 		AgentID:     ad.ID(),
-		Model:       cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel),
+		Model:       toModel,
 		Role:        store.RoleWorker,
 		SafetyTier:  config.SafetyWorktreeAuto,
 		Status:      store.RunRunning,

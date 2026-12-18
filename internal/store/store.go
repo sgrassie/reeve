@@ -67,6 +67,7 @@ func (s *Store) migrate() error {
 		{1, schemaV1},
 		{2, schemaV2},
 		{3, schemaV3},
+		{4, schemaV4},
 	}
 	for _, m := range migrations {
 		var count int
@@ -583,6 +584,24 @@ func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, lim
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// LatestWorkerRun returns the most recently started worker run in a workspace.
+func (s *Store) LatestWorkerRun(ctx context.Context, workspaceID string) (*Run, error) {
+	return scanRun(s.db.QueryRowContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE workspace_id = ? AND role = ? ORDER BY started_at DESC, rowid DESC LIMIT 1`, workspaceID, RoleWorker))
+}
+
+// MarkRunEscalated records that a run's work was handed to a different kind
+// of agent to finish. Routing counts an escalated run as a failure even
+// though the run itself exited cleanly.
+func (s *Store) MarkRunEscalated(ctx context.Context, runID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET escalated_at = ? WHERE id = ? AND escalated_at IS NULL`,
+		formatTime(time.Now().UTC()), runID); err != nil {
+		return fmt.Errorf("mark run escalated: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, finalOutput, errText string, ended bool) error {

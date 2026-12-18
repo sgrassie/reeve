@@ -293,3 +293,47 @@ func TestLocalWorkerModelCompleteDoesNotDeadlock(t *testing.T) {
 		t.Fatalf("model_complete inside a local worker: content=%q err=%v", content, callErr)
 	}
 }
+
+func TestHandoffFromLocalToPaidMarksEscalated(t *testing.T) {
+	ctx := context.Background()
+	coord, proj, sess := newTestCoordinatorWith(t, 2, adapter.NewMock("codex", "codex-sub", nil), withLocalWorker(""))
+	escalated := func(runID string) bool {
+		t.Helper()
+		outcomes, err := coord.Store().RecentRoutingOutcomes(ctx, proj.ID, time.Now().Add(-time.Hour), 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, o := range outcomes {
+			if o.Escalated {
+				n++
+			}
+		}
+		_ = runID
+		return n > 0
+	}
+	delegate := func(model, ws string) {
+		t.Helper()
+		if _, err := coord.Delegate(ctx, orchScope(proj, sess), mcpserver.DelegateInput{Agent: "codex", Model: model, Prompt: "implement it", WorkspaceName: ws}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handoff := func(ws, model string) {
+		t.Helper()
+		if _, err := coord.Handoff(ctx, orchScope(proj, sess), mcpserver.HandoffInput{WorkspaceName: ws, ToAgent: "codex", Model: model, Instruction: "finish it"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delegate("gpt-paid", "paid")
+	handoff("paid", "gpt-other")
+	delegate(localWorkerModel, "stay")
+	handoff("stay", localWorkerModel)
+	if escalated("") {
+		t.Fatal("paid-to-paid or local-to-local handoff was counted as an escalation")
+	}
+	delegate(localWorkerModel, "esc")
+	handoff("esc", "gpt-paid")
+	if !escalated("") {
+		t.Fatal("local-to-paid handoff was not recorded as an escalation")
+	}
+}

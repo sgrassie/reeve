@@ -183,6 +183,10 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `
 
+const schemaV4 = `
+ALTER TABLE runs ADD COLUMN escalated_at TEXT;
+`
+
 const schemaV3 = `
 CREATE TABLE run_processes (
     run_id     TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
