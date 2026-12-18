@@ -192,6 +192,8 @@ func runJSONLCommand(
 	go func() {
 		defer close(stderrDone)
 		_, _ = io.Copy(&stderrBuf, io.LimitReader(stderr, 256*1024))
+		// Drain remaining stderr so a verbose child cannot block on a full pipe.
+		_, _ = io.Copy(io.Discard, stderr)
 	}()
 
 	scanner := bufio.NewScanner(stdout)
@@ -203,6 +205,10 @@ func runJSONLCommand(
 		}
 	}
 	scanErr := scanner.Err()
+	if scanErr != nil {
+		// Drain remaining stdout so the child cannot block before exiting.
+		_, _ = io.Copy(io.Discard, stdout)
+	}
 	<-stderrDone
 	waitErr := cmd.Wait()
 	killMu.Lock()

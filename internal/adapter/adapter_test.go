@@ -1,6 +1,7 @@
 package adapter
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -170,5 +171,17 @@ func TestSplitMCPURLKeepsTokenOutOfURL(t *testing.T) {
 	base, tok = splitMCPURL("http://127.0.0.1:7420/other")
 	if base != "http://127.0.0.1:7420/other" || tok != "" {
 		t.Fatalf("unexpected split for non-mcp URL: %q %q", base, tok)
+	}
+}
+
+func TestRunJSONLCommandDrainsLargeStderr(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	stderrText, err := runJSONLCommand(ctx, "sh", []string{"-c", "head -c 524288 /dev/zero | tr '\\0' x >&2; echo done"}, t.TempDir(), nil, nil, nil)
+	if err != nil {
+		t.Fatalf("runJSONLCommand failed: %v", err)
+	}
+	if len(stderrText) != 256*1024 {
+		t.Fatalf("expected stderr capped at 256 KiB, got %d", len(stderrText))
 	}
 }
