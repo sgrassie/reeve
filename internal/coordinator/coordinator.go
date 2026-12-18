@@ -51,6 +51,13 @@ type Coordinator struct {
 	// not capped: they may block on synchronous delegations, so capping them
 	// could deadlock.
 	workerSlots chan struct{}
+	// localSlots caps worker runs per model alias that declares a worker
+	// (models.<alias>.max_parallel). A run takes its local permit before a
+	// worker slot, so runs queued for a busy local server hold no slot that
+	// a paid worker could use. Model calls never take a permit: the server
+	// queues them itself, and a local worker calling model_complete would
+	// otherwise wait on its own permit.
+	localSlots map[string]chan struct{}
 }
 
 const (
@@ -87,6 +94,12 @@ func New(
 		maxRuns = defaultMaxConcurrentRuns
 	}
 	c.workerSlots = make(chan struct{}, maxRuns)
+	c.localSlots = make(map[string]chan struct{})
+	for alias, mc := range cfg.Models {
+		if n := mc.Parallel(); mc.WorkerAgent != "" && n > 0 {
+			c.localSlots[alias] = make(chan struct{}, n)
+		}
+	}
 	c.mcp = mcpserver.New(st, c)
 	return c
 }
@@ -985,8 +998,13 @@ func (c *Coordinator) executeRun(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	pool := c.runPool(ad, run.Model)
 	if run.Role == store.RoleWorker {
-		release, err := c.acquireWorkerSlot(ctx, run, ws)
+		var gates []chan struct{}
+		if alias, ok := c.isLocalWorker(ad.ID(), run.Model); ok && c.localSlots[alias] != nil {
+			gates = append(gates, c.localSlots[alias])
+		}
+		release, err := c.acquireWorkerSlots(ctx, run, ws, append(gates, c.workerSlots)...)
 		if err != nil {
 			return nil, err
 		}
@@ -1037,24 +1055,24 @@ func (c *Coordinator) executeRun(
 		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
 	}, func(ev adapter.StreamEvent) {
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, ev.Kind, ev)
-		if ev.RateLimit != nil && ad.Pool() != "" {
+		if ev.RateLimit != nil && pool != "" {
 			_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
-				PoolID:         ad.Pool(),
+				PoolID:         pool,
 				WindowKind:     ev.RateLimit.WindowKind,
 				UtilizationPct: ev.RateLimit.UtilizationPct,
 				ResetsAt:       ev.RateLimit.ResetsAt,
 				Source:         ev.RateLimit.Source,
 				RawMetaJSON:    ev.RateLimit.RawMetaJSON,
 			})
-			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": ad.Pool()})
+			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": pool})
 		}
 	})
 	durMS := time.Since(start).Milliseconds()
 
 	if res != nil {
-		if ad.Pool() != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
+		if pool != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
 			_ = c.quota.RecordUsage(context.Background(), store.UsageEvent{
-				PoolID:           ad.Pool(),
+				PoolID:           pool,
 				AgentID:          ad.ID(),
 				Model:            run.Model,
 				ProjectID:        ws.ProjectID,
@@ -1066,12 +1084,12 @@ func (c *Coordinator) executeRun(
 				CacheWriteTokens: res.Usage.CacheWriteTokens,
 				DurationMS:       durMS,
 			})
-			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": ad.Pool()})
+			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": pool})
 		}
 		for _, rl := range res.RateLimits {
-			if ad.Pool() != "" {
+			if pool != "" {
 				_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
-					PoolID:         ad.Pool(),
+					PoolID:         pool,
 					WindowKind:     rl.WindowKind,
 					UtilizationPct: rl.UtilizationPct,
 					ResetsAt:       rl.ResetsAt,
@@ -1127,21 +1145,55 @@ func (c *Coordinator) finishRun(run *store.Run, ws *store.Workspace, externalID,
 	return runErr
 }
 
-// acquireWorkerSlot blocks until a worker slot is free (daemon.max_concurrent_runs)
-// or ctx is cancelled. The returned function releases the slot.
-func (c *Coordinator) acquireWorkerSlot(ctx context.Context, run *store.Run, ws *store.Workspace) (func(), error) {
-	select {
-	case c.workerSlots <- struct{}{}:
-	default:
-		c.publishRunStatus(run, ws, store.RunQueued)
-		select {
-		case c.workerSlots <- struct{}{}:
-			c.publishRunStatus(run, ws, store.RunRunning)
-		case <-ctx.Done():
-			return nil, ctx.Err()
+// isLocalWorker reports whether agentID running model is a worker declared
+// by a model entry, and which alias declares it.
+func (c *Coordinator) isLocalWorker(agentID, model string) (string, bool) {
+	alias, _, ok := c.cfg.WorkerModel(agentID, model)
+	return alias, ok
+}
+
+// runPool is the quota pool a run's usage belongs to: the declaring model's
+// pool for a declared worker, else the adapter's own pool.
+func (c *Coordinator) runPool(ad adapter.AgentAdapter, model string) string {
+	if _, mc, ok := c.cfg.WorkerModel(ad.ID(), model); ok && mc.Pool != "" {
+		return mc.Pool
+	}
+	return ad.Pool()
+}
+
+// acquireWorkerSlots takes one permit from each gate in order, blocking until
+// all are held or ctx is cancelled. It publishes "queued" once if it has to
+// wait and "running" when it stops waiting. The returned function releases
+// every permit.
+func (c *Coordinator) acquireWorkerSlots(ctx context.Context, run *store.Run, ws *store.Workspace, gates ...chan struct{}) (func(), error) {
+	held := make([]chan struct{}, 0, len(gates))
+	release := func() {
+		for _, g := range held {
+			<-g
 		}
 	}
-	return func() { <-c.workerSlots }, nil
+	queued := false
+	for _, gate := range gates {
+		select {
+		case gate <- struct{}{}:
+		default:
+			if !queued {
+				queued = true
+				c.publishRunStatus(run, ws, store.RunQueued)
+			}
+			select {
+			case gate <- struct{}{}:
+			case <-ctx.Done():
+				release()
+				return nil, ctx.Err()
+			}
+		}
+		held = append(held, gate)
+	}
+	if queued {
+		c.publishRunStatus(run, ws, store.RunRunning)
+	}
+	return release, nil
 }
 
 func checkpointID(cp *store.Checkpoint) string {
