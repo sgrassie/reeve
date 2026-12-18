@@ -6,6 +6,7 @@ import type { AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendati
 import { askConfirm } from '../composables/useConfirm'
 import AppIcon from './AppIcon.vue'
 import ChatActivity from './ChatActivity.vue'
+import ChatText from './ChatText.vue'
 import OrchestratorPicker from './OrchestratorPicker.vue'
 
 const props = defineProps<{
@@ -292,7 +293,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
             <article v-if="run.role === 'orchestrator'" class="turn" :id="'run-' + run.id">
               <div class="request">
                 <div class="byline"><span>You</span><time :datetime="run.started_at">{{ clockTime(run.started_at) }}</time></div>
-                <p>{{ run.prompt }}</p>
+                <ChatText :text="run.prompt" />
               </div>
               <div class="answer">
                 <div class="byline">
@@ -318,7 +319,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
           <article v-if="pendingPrompt" class="turn">
             <div class="request">
               <div class="byline">You</div>
-              <p>{{ pendingPrompt }}</p>
+              <ChatText :text="pendingPrompt" />
             </div>
             <p class="working" role="status">Starting {{ agentName(session?.orchestrator_agent || '') }}…</p>
           </article>
@@ -489,6 +490,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
   padding: 26px clamp(14px, 3.5vw, 40px) 22px;
   margin-inline: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 22px;
 }
 .thread-empty { min-height: 100%; align-items: center; }
@@ -496,10 +498,11 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .empty-icon { color: var(--primary); box-sizing: content-box; padding: 11px; background: var(--primary-bg); border: 1px solid var(--border); border-radius: 13px; }
 .empty-state h2 { font-size: clamp(23px, 3vw, 29px); letter-spacing: -0.04em; color: var(--text); margin: 12px 0 0; font-weight: 680; }
 .empty-state p { margin: 7px 0 15px; }
-.turn { min-width: 0; display: grid; gap: 14px; }
+.turn { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .turn + .turn { padding-top: 22px; border-top: 1px solid var(--border); }
 .request { border: 1px solid var(--border); border-left-color: var(--primary); padding: 11px 14px; border-radius: 2px 8px 8px 2px; background: var(--bg-panel); }
-.request p { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 14px; line-height: 1.62; }
+.request { --chat-text-size: 14px; --chat-text-leading: 1.62; }
+.request .chat-text { margin-top: 6px; }
 .byline { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
 .byline time { margin-left: auto; }
 .speaker { color: var(--text); font-weight: 660; display: flex; align-items: center; gap: 6px; }
@@ -510,7 +513,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .cancel-btn { padding: 1px 8px; font-size: 11.5px; }
 .delegate-row { display: flex; align-items: center; gap: 4px; }
 .delegate-row .inspector-row { flex: 1; min-width: 0; }
-.answer { min-width: 0; display: grid; gap: 8px; }
+.answer { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .working { margin: 0; color: var(--text-muted); font-size: 13px; }
 .compose-area { position: relative; width: min(100%, 790px); margin-inline: auto; padding: 8px clamp(14px, 3.5vw, 40px) 19px; }
 .composer { border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-elev); }

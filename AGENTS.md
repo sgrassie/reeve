@@ -55,5 +55,7 @@ go build ./cmd/reeve
 When `web/` changes are present:
 
 ```sh
-cd web && npm run build
+cd web && npm test && npm run build
 ```
+
+`npm test` runs the TypeScript sources directly and needs Node.js 22.18 or later.

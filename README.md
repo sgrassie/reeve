@@ -235,6 +235,8 @@ With Node.js 20 or later, rebuild the embedded Vue 3 Web UI after editing files 
 cd web && npm install && npm run build
 ```
 
+Run the Web UI unit tests with `npm test`, which needs Node.js 22.18 or later.
+
 See [docs/architecture.md](docs/architecture.md) for the full SQLite schema and MCP tool contracts, and [AGENTS.md](AGENTS.md) for codebase invariants.
 
 ## Why Reeve?

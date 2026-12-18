@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { agentName, isRunning, type ChatPart } from '../chat'
 import AppIcon from './AppIcon.vue'
+import ChatText from './ChatText.vue'
 
 defineProps<{ part: ChatPart }>()
 </script>
 
 <template>
-  <p v-if="part.kind === 'text'" class="reply-text">{{ part.text }}</p>
+  <ChatText v-if="part.kind === 'text'" :text="part.text" />
   <details v-else-if="part.kind === 'tool' && part.detail" class="activity">
     <summary>
       <AppIcon class="activity-arrow" name="right" :size="13" />
@@ -32,7 +33,7 @@ defineProps<{ part: ChatPart }>()
         <span v-if="part.run.workspace"><AppIcon name="folder" :size="13" /> {{ part.run.workspace }}</span>
         <code v-if="part.run.model">{{ part.run.model }}</code>
       </div>
-      <p v-if="part.run.prompt" class="delegate-prompt">{{ part.run.prompt }}</p>
+      <ChatText v-if="part.run.prompt" class="delegate-prompt" :text="part.run.prompt" />
       <ChatActivity v-for="item in part.run.parts" :key="item.id" :part="item" />
       <p v-if="part.run.error_text" class="run-error">{{ part.run.error_text }}</p>
       <p v-else-if="isRunning(part.run.status) && !part.run.parts.length" class="muted">Awaiting output…</p>
@@ -41,13 +42,6 @@ defineProps<{ part: ChatPart }>()
 </template>
 
 <style scoped>
-.reply-text {
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-size: 15px;
-  line-height: 1.75;
-}
 .activity {
   margin: 0;
   color: var(--text-muted);
@@ -87,6 +81,8 @@ defineProps<{ part: ChatPart }>()
 .delegation-body {
   color: var(--text);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 10px;
   padding: 12px 14px;
   border-top: 1px solid var(--border);
@@ -94,5 +90,5 @@ defineProps<{ part: ChatPart }>()
 }
 .delegation-meta { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--text-muted); }
 .delegation-body p { margin: 0; }
-.delegate-prompt { white-space: pre-wrap; color: var(--text-muted); }
+.delegate-prompt { color: var(--text-muted); --chat-text-size: 14px; }
 </style>
