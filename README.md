@@ -1,16 +1,34 @@
 # Reeve
 
-A single-binary Go harness for coordinating **Claude Code** (`claude`), **OpenAI Codex** (`codex`), **OpenCode** (`opencode`), and **Antigravity** (`agy`), with local **`llama.cpp`** and OpenAI-compatible servers available as delegatable models.
+Reeve is a single-binary tool for coordinating coding agents from your machine. Switch between Claude Code, Codex, OpenCode and Antigravity while keeping the same Git worktree, or run agents in parallel in separate worktrees. Reeve saves a checkpoint before each handoff and gives the incoming agent context from recent runs and shared project memory.
 
-A reeve was a local official in Anglo-Saxon and medieval England: originally a royal administrator responsible for a shire or town (the origin of "shire-reeve", or sheriff), and later the overseer who managed day-to-day work on a manor. In parts of Canada, the title is still used for the elected head of a rural municipality.
+[Quick start](#quick-start) · [How it works](#how-it-works) · [CLI and interface reference](#cli-and-interface-reference) · [Configuration](#configuration) · [Licence](#licence)
 
-Most multi-agent wrappers either re-implement each tool's agent loop from scratch or tie every git worktree to a single invocation. Reeve takes a different split: full coding CLIs keep their own loops, auth, and compaction behind headless JSON streaming, while raw model endpoints (`llama-server`, vLLM, OpenAI-compatible APIs) are exposed as direct completion tools so expensive subscription agents can offload summarisation, log reading, and draft generation to local hardware.
+![Reeve terminal interface showing a delegated task and worktree handoff](docs/images/tui.png)
 
-A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quota accounting, and a per-run scoped Streamable HTTP MCP server. Both the Bubble Tea TUI and the embedded Vue 3 Web UI talk to that daemon over HTTP/JSON and SSE.
+*Terminal demo — Claude delegates redirect tests to Codex, then takes the worktree back for review.*
+
+![Reeve web interface showing a delegated test review and the run inspector](docs/images/web.png)
+
+*Web demo — the Run inspector shows Claude’s test review alongside the Codex session.*
+
+## Quick start
+
+Install Go 1.27.1 or later, Git and at least one supported CLI on your `PATH` (`claude`, `codex`, `opencode` or `agy`). Sign in to the CLI using its normal workflow. On macOS, the installer also requires `lsof`.
+
+From the Reeve checkout, install the binary. The installer uses the checked-in Web UI bundle.
+
+```sh
+./install.sh
+```
+
+From the Git repository where you want to work, run `reeve` for the terminal UI or `reeve web` for the browser UI at [http://127.0.0.1:7420](http://127.0.0.1:7420).
+
+For example, ask Claude Code to implement a fix, then use the orchestrator picker to switch to Codex and ask it to review the changes. Codex can inspect the same worktree and use the handoff context to pick up the task. Compare the latest checkpoint with the live worktree to see subsequent edits.
 
 ## How it works
 
-You pick one CLI (`claude`, `codex`, `opencode`, or `agy`) as the primary orchestrator and can switch mid-session without losing worktrees, history, or shared memory. Every agent runs headlessly behind the same TUI and Web UI.
+You pick one CLI (`claude`, `codex`, `opencode`, or `agy`) as the primary orchestrator and can switch mid-session without losing worktrees, history, or shared memory. Every agent runs headlessly behind the same TUI and Web UI. A local Go daemon (`reeved`) manages both interfaces, Git worktrees, SQLite state, quota accounting and per-run MCP access. Each coding CLI uses its own authentication and agent loop. You can also delegate bounded text tasks such as summarising logs to `llama-server` or another OpenAI-compatible endpoint.
 
 The orchestrator decides how to divide substantial requests and assigns bounded tasks with instructions and acceptance criteria. It can use ranked recommendations and the available agent inventory to select CLI workers, or delegate bounded text tasks to configured model endpoints. It collects results, inspects changes and requests follow-up work when needed. Simple questions can be answered directly. Recommendations guide the orchestrator's judgement and do not start runs by themselves.
 
@@ -29,32 +47,21 @@ Usage is attributed to a subscription pool (`claude-sub`, `codex-sub`, `agy-sub`
 - Antigravity (`agy`): tracks `stream-json` token usage (`input`, `output`, `thinking`, `cache_read`) and rate-limit hints. Personal Google AI Pro/Ultra plans use `plan_type = "sub_5h_7d"`; Google Workspace Team plans should use `plan_type = "sub_shared"` so consumer 5h/7d timers are never shown.
 - Local `llama-server`: polls `/props` and `/slots` for active slot utilisation, loaded model path, and `n_ctx` (`local_probe`).
 
-## Requirements
-
-- Go 1.27+ (builds with `CGO_ENABLED=0`; SQLite is pure Go)
-- `git`
-- At least one supported CLI (`claude`, `opencode`, `codex`, or `agy`) on your `PATH`, plus optionally `llama-server` or an OpenAI-compatible server
-- Node.js 20+ only if you plan to modify the Vue 3 frontend under `web/` (`web/dist` is already built and embedded via `//go:embed`)
-
-## Install and run
-
-From the checkout, run the installer to build and install the binary. It uses the checked-in Web UI bundle in `web/dist`.
-
-```sh
-./install.sh
-```
+## Installer options and upgrades
 
 Use `./install.sh --bin-dir DIR` to choose the binary directory. By default, an inactive server stays stopped. Use `--start` to start it in the caller's working directory, or `--no-restart` to leave a running server untouched.
 
 The installer upgrades the binary on `PATH` when it is a Reeve executable. Otherwise it uses `GOBIN` or the first `GOPATH/bin` directory when no binary is on `PATH`. The destination must be writable.
 
-On macOS the installer requires `lsof`. Linux process detection uses `/proc`. The installer builds with Go and does not require npm.
+Linux process detection uses `/proc`. The installer builds with Go from the checked-in bundle.
 
 When upgrading a standalone daemon or web server, the installer preserves its working directory and uses the installer's environment for the replacement. Upgrades require an idle server and briefly interrupt service. Embedded TUI daemons require a manual restart. For externally supervised servers, use `--no-restart` and restart through the original supervisor.
 
 The installer checks server health after restarting and attempts to restore the previous installation if startup fails. Server logs are written under `~/.local/share/reeve/logs`. If an older server cannot be checked safely, stop it through its original launcher and use `--start` from its working directory.
 
-Run from inside any git repository:
+## CLI and interface reference
+
+Run these commands from inside a Git repository.
 
 ```sh
 # Launch the Bubble Tea TUI (attaches to reeved if running, or starts an embedded daemon)
@@ -216,10 +223,18 @@ Run build-tagged live smoke tests against your locally installed `claude`, `open
 go test -tags=smoke -v ./internal/adapter
 ```
 
-Rebuild the embedded Vue 3 Web UI after editing files under `web/`:
+With Node.js 20 or later, rebuild the embedded Vue 3 Web UI after editing files under `web/`.
 
 ```sh
 cd web && npm install && npm run build
 ```
 
 See [docs/architecture.md](docs/architecture.md) for the full SQLite schema and MCP tool contracts, and [AGENTS.md](AGENTS.md) for codebase invariants.
+
+## Why Reeve?
+
+A reeve was a local official in medieval England who administered a district or oversaw work on a manor. The word survives in *sheriff*, from *shire-reeve*, and is still used for some elected municipal leaders in Canada.
+
+## Licence
+
+Reeve is available under the [MIT License](LICENSE). The embedded Web UI includes Vue under its own [MIT notice](THIRD_PARTY_NOTICES.md).
