@@ -82,12 +82,16 @@ let replayNeeded = false
 let repairIds = new Set<string>()
 const hydrated = new Set<string>()
 const hydrating = new Set<string>()
+const pendingRepairs = new Set<string>()
+let toastTimer: number | undefined
+let creatingVersion = -1
 
 function notify(text: string, kind: 'info' | 'error' = 'info') {
   const message = { kind, text }
   toast.value = message
-  window.setTimeout(() => {
-    if (toast.value?.text === message.text) toast.value = null
+  window.clearTimeout(toastTimer)
+  toastTimer = window.setTimeout(() => {
+    if (toast.value === message) toast.value = null
   }, 4500)
 }
 
@@ -114,10 +118,13 @@ function addRunEvent(env: SSEEnvelope) {
   if (!events.has(env.seq)) events.set(env.seq, env)
 }
 
-async function hydrateEvents(candidates: Run[], version: number) {
+async function hydrateEvents(candidates: Run[], version: number, repairs = new Set<string>()) {
   for (let offset = 0; offset < candidates.length && version === contextVersion; offset += 8) {
     await Promise.all(candidates.slice(offset, offset + 8).map(async run => {
-      if (hydrating.has(run.id)) return
+      if (hydrating.has(run.id)) {
+        if (repairs.has(run.id)) pendingRepairs.add(run.id)
+        return
+      }
       hydrating.add(run.id)
       try {
         const events = await api.runEvents(run.id)
@@ -141,7 +148,12 @@ async function hydrateEvents(candidates: Run[], version: number) {
         // Session details still provide prompts, output and status. Retry on refresh.
         hydrated.delete(run.id)
       } finally {
-        if (version === contextVersion) hydrating.delete(run.id)
+        if (version === contextVersion) {
+          hydrating.delete(run.id)
+          if (pendingRepairs.delete(run.id)) {
+            void hydrateEvents([run], version)
+          }
+        }
       }
     }))
   }
@@ -164,7 +176,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     const candidates = [...runs.value].reverse().filter(run =>
       !hydrated.has(run.id) || repairs.has(run.id) || previous.get(run.id) !== run.status || (replay && isRunning(run.status)),
     )
-    void hydrateEvents(candidates, version)
+    void hydrateEvents(candidates, version, repairs)
   } catch (err) {
     if (version !== contextVersion || request < appliedDetail) return
     if (loading.value) loadError.value = (err as Error).message
@@ -222,6 +234,9 @@ function attachSSE(sessionId: string) {
       const stored = runEvents.value[env.run_id]
       const gap = env.seq && env.seq > 1 && !stored?.has(env.seq - 1)
       addRunEvent(env)
+      if (env.type === 'run.handoff') {
+        liveEvents.value = [...liveEvents.value.slice(-29), env]
+      }
       if (env.type === 'run.error' || env.type === 'run.status' || gap) {
         scheduleRefresh(false, gap ? env.run_id : undefined)
       }
@@ -265,6 +280,7 @@ function resetSession() {
   liveEvents.value = []
   hydrated.clear()
   hydrating.clear()
+  pendingRepairs.clear()
   loadError.value = ''
   loading.value = false
   switching.value = false
@@ -294,8 +310,9 @@ async function selectProject(project: Project, persist = true) {
     try {
       await api.setActiveProject(project.id)
     } catch (err) {
-      notify((err as Error).message, 'error')
+      report(err)
     }
+    if (version !== contextVersion) return
   }
   await refreshProjectData()
   if (version !== contextVersion) return
@@ -319,9 +336,10 @@ function onProjectSelect(ev: Event) {
 }
 
 async function createSession(opts: { projectDir: string; orchestrator?: string; model?: string }) {
-  if (creating.value) return
   const version = contextVersion
+  if (creating.value && creatingVersion === version) return
   creating.value = true
+  creatingVersion = version
   try {
     const { project, session } = await api.createSession({
       project_dir: opts.projectDir || defaultProjectDir.value,
@@ -335,9 +353,9 @@ async function createSession(opts: { projectDir: string; orchestrator?: string; 
     await selectSession(session)
     await refreshProjectData()
   } catch (err) {
-    report(err)
+    if (version === contextVersion) report(err)
   } finally {
-    creating.value = false
+    if (creatingVersion === version) creating.value = false
   }
 }
 
@@ -468,6 +486,7 @@ onBeforeUnmount(() => {
   resetSession()
   stopPolling()
   window.clearTimeout(projectTimer)
+  window.clearTimeout(toastTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
 </script>
@@ -543,8 +562,8 @@ onBeforeUnmount(() => {
             <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
           </button>
         </div>
-        <div v-if="branch" class="sidebar-foot" :title="activeProject?.root_path">
-          <AppIcon name="folder" :size="14" /><span>{{ activeProject?.root_path }}</span>
+        <div v-if="activeProject?.root_path" class="sidebar-foot" :title="activeProject.root_path">
+          <AppIcon name="folder" :size="14" /><span>{{ activeProject.root_path }}</span>
         </div>
       </aside>
 
