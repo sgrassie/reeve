@@ -61,6 +61,9 @@ function pillSummary(ps: PoolStatus): string {
     const pct = w?.utilization_pct !== undefined ? `${w.utilization_pct.toFixed(0)}%` : 'Unprobed'
     return `${label} ${pct}`
   }
+  if (ps.windows['24h']) {
+    return `${label} ${formatTinyTokens(ps.windows['24h'].usage.total_tokens)} tok / 24h`
+  }
   if (ps.pool.plan_type !== 'sub_5h_7d') {
     const windows = orderedWindows(ps)
     const usage = windows[0]?.usage.total_tokens ?? 0
@@ -84,6 +87,7 @@ function pillTooltip(ps: PoolStatus): string {
   if (ps.pool.plan_type === 'local') {
     return `${label} server details`
   }
+  if (ps.windows['24h']) return `${label} estimated Reeve usage over the last 24 hours`
   if (ps.pool.plan_type !== 'sub_5h_7d') return `${label} quota details`
   const w5 = ps.windows['5h']
   const reset = w5?.resets_in_sec ? ` · 5h resets in ${formatResetCountdown(w5.resets_in_sec)}` : ''

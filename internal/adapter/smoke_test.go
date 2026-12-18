@@ -59,7 +59,7 @@ func TestSmokeClaudeHeadless(t *testing.T) {
 }
 
 func TestSmokeOpenCodeHeadless(t *testing.T) {
-	ad := NewOpenCode(config.AgentConfig{Binary: "opencode", Pool: "claude-sub", DefaultSafety: config.SafetyReadOnly})
+	ad := NewOpenCode(config.AgentConfig{Binary: "opencode", Pool: "opencode-sub", DefaultSafety: config.SafetyReadOnly})
 	if !ad.Health(context.Background()).Installed {
 		t.Skip("opencode binary not installed")
 	}

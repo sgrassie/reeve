@@ -42,7 +42,7 @@ flowchart TD
 - **Unified UI, headless orchestrator**: Whichever agent is selected as primary orchestrator runs headlessly turn-by-turn with structured JSON streaming and native session resumption. Switching the orchestrator mid-project changes only the backend adapter, not the UI, worktrees, or memory.
 - **Workspaces decoupled from agent runs**: A git worktree (`Workspace`) outlives any individual agent invocation. Parallel tasks get separate worktrees; sequential cross-agent handoffs share the same worktree with automatic git checkpoints between runs.
 - **Per-run scoped MCP tokens**: Every spawned agent receives a unique local MCP endpoint (`http://127.0.0.1:<port>/mcp/<run_token>`). Reeve derives `(agent, run_id, workspace_id, role)` server-side so only the orchestrator sees `fleet_*` tools and memory writes carry verified provenance.
-- **Quota tracked by subscription pool**: Multiple CLIs sharing one subscription (for example, Claude Code and OpenCode backed by Claude) debit the same `quota_pool`.
+- **Quota tracked by subscription pool**: Multiple CLIs sharing one subscription debit the same `quota_pool`. OpenCode defaults to its own `opencode-sub` pool; point `[agents.opencode]` at `claude-sub` when it is backed by your Claude subscription.
 
 ## 2. Core Data Model (SQLite + FTS5)
 
@@ -283,6 +283,11 @@ display_name = "ChatGPT / Codex"
 provider = "openai"
 plan_type = "sub_5h_7d"
 
+[pools.opencode-sub]
+display_name = "OpenCode"
+provider = "opencode"
+plan_type = "api"
+
 [pools.agy-sub]
 display_name = "Antigravity (AI Pro)"
 provider = "google"
@@ -302,7 +307,7 @@ default_safety = "worktree_auto"
 
 [agents.opencode]
 binary = "opencode"
-pool = "claude-sub"
+pool = "opencode-sub"
 default_safety = "worktree_auto"
 
 [agents.codex]

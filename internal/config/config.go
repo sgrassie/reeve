@@ -109,6 +109,11 @@ func Default() *Config {
 				Provider:    "openai",
 				PlanType:    PlanSub5h7d,
 			},
+			"opencode-sub": {
+				DisplayName: "OpenCode",
+				Provider:    "opencode",
+				PlanType:    PlanAPI,
+			},
 			"agy-sub": {
 				DisplayName: "Antigravity (AI Pro)",
 				Provider:    "google",
@@ -129,7 +134,7 @@ func Default() *Config {
 			},
 			"opencode": {
 				Binary:        "opencode",
-				Pool:          "claude-sub",
+				Pool:          "opencode-sub",
 				DefaultSafety: SafetyWorktreeAuto,
 			},
 			"codex": {

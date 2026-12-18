@@ -40,10 +40,11 @@ Authority is enforced per run rather than trusted to LLM arguments. Each spawned
 
 ## Quota tracking trade-offs
 
-Usage is attributed to a subscription pool (`claude-sub`, `codex-sub`, `agy-sub`, `local-llama`) rather than a CLI binary, so OpenCode backed by your Claude subscription debits the same pool as Claude Code. Because subscription CLIs do not expose a uniform quota API, Reeve layers what is available on disk and over the wire, tagging every readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, or `local_probe`):
+Reeve attributes usage to each agent’s configured quota pool. Because subscription CLIs do not expose a uniform quota API, Reeve layers what is available on disk and over the wire, tagging every readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, or `local_probe`):
 
 - Codex (`~/.codex/sessions/**/*.jsonl`): reads `event_msg/token_count` `rate_limits` for authoritative 5h and 7d utilisation percentages and exact `resets_at` Unix timestamps (`cli_live`). Expired windows clear automatically instead of showing stale percentages.
 - Claude Code (`~/.claude/projects/**/*.jsonl`): aggregates deduplicated per-message token counts across rolling 5h and 7d windows (`cli_live`), capturing sessions run outside Reeve too. Reset countdowns snap automatically when a rate-limit error includes a reset hint, or manually via `reeve quota calibrate`.
+- OpenCode: the default `opencode-sub` pool shows estimated tokens from Reeve-managed runs across model selections over the last 24 hours. Set `pool = "claude-sub"` under `[agents.opencode]` if OpenCode shares your Claude subscription. Existing usage keeps its recorded pool.
 - Antigravity (`agy`): tracks `stream-json` token usage (`input`, `output`, `thinking`, `cache_read`) and rate-limit hints. Personal Google AI Pro/Ultra plans use `plan_type = "sub_5h_7d"`; Google Workspace Team plans should use `plan_type = "sub_shared"` so consumer 5h/7d timers are never shown.
 - Local `llama-server`: polls `/props` and `/slots` for active slot utilisation, loaded model path, and `n_ctx` (`local_probe`).
 
@@ -138,6 +139,11 @@ display_name = "ChatGPT / Codex"
 provider = "openai"
 plan_type = "sub_5h_7d"
 
+[pools.opencode-sub]
+display_name = "OpenCode"
+provider = "opencode"
+plan_type = "api"
+
 [pools.agy-sub]
 display_name = "Antigravity (AI Pro)"
 provider = "google"
@@ -155,7 +161,7 @@ default_safety = "worktree_auto"
 
 [agents.opencode]
 binary = "opencode"
-pool = "claude-sub"
+pool = "opencode-sub"
 default_safety = "worktree_auto"
 
 [agents.codex]
