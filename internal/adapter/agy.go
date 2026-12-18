@@ -50,6 +50,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		args = append(args, "--model", model)
 	}
 
+	var allowRules []string
 	safety := req.SafetyTier
 	if safety == "" {
 		safety = a.cfg.DefaultSafety
@@ -57,10 +58,30 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 	switch safety {
 	case config.SafetyReadOnly:
 		args = append(args, "--mode", "plan", "--sandbox")
+		allowRules = append(allowRules, agyReadOnlyCommandRules...)
 	case config.SafetyWorktreeAuto:
-		args = append(args, "--mode", "accept-edits", "--sandbox")
+		// In headless (-p) mode, --mode accept-edits still auto-denies shell
+		// commands because there is no TTY to prompt. Use --mode auto inside
+		// --sandbox so worktree workers can edit files and run tests.
+		args = append(args, "--mode", "auto", "--sandbox")
 	case config.SafetyFull:
-		args = append(args, "--mode", "auto")
+		args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
+	}
+	if req.MCPURL != "" && safety != config.SafetyFull {
+		for _, name := range allowedReeveMCPTools(req.Role, req.MergeNeedsApproval) {
+			allowRules = append(allowRules, "mcp(reeve/"+name+")")
+		}
+	}
+	if len(allowRules) > 0 {
+		settingsJSON, err := json.Marshal(map[string]any{
+			"permissions": map[string]any{
+				"allow": allowRules,
+			},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("marshal agy settings: %w", err)
+		}
+		args = append(args, "--settings", string(settingsJSON))
 	}
 
 	// Inject workspace-scoped .agents/mcp_config.json without dirtying git status.
@@ -82,8 +103,9 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 
 	result := &RunResult{}
 	var textBuf strings.Builder
+	var state agyStreamState
 	stderrText, err := runJSONLCommand(ctx, a.cfg.Binary, args, req.WorkDir, env, func(line string) {
-		a.parseLine(line, result, &textBuf, emit)
+		a.parseLine(line, result, &textBuf, &state, emit)
 	}, req.OnProcessStart)
 	if sig := ParseRateLimitHint(stderrText, time.Now().UTC()); sig != nil {
 		result.RateLimits = append(result.RateLimits, *sig)
@@ -94,10 +116,57 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 	if result.FinalOutput == "" {
 		result.FinalOutput = strings.TrimSpace(textBuf.String())
 	}
+	if err == nil {
+		if diagErr := state.terminalError(result.FinalOutput, stderrText); diagErr != nil {
+			if emit != nil {
+				emit(StreamEvent{Kind: "error", Text: diagErr.Error()})
+			}
+			return result, diagErr
+		}
+	}
 	return result, err
 }
 
-func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *strings.Builder, emit func(StreamEvent)) {
+// agyReadOnlyCommandRules grants read-only git inspection commands in
+// headless --mode plan runs so code review and exploration workers are not
+// silently auto-denied when inspecting commits or diffs.
+var agyReadOnlyCommandRules = []string{
+	"command(git status)",
+	"command(git log)",
+	"command(git show)",
+	"command(git diff)",
+	"command(git branch)",
+	"command(git rev-parse)",
+	"command(git ls-files)",
+}
+
+type agyStreamState struct {
+	resultStatus  string
+	resultError   string
+	deniedActions []string
+}
+
+func (s *agyStreamState) terminalError(finalOutput, stderrText string) error {
+	if s.resultStatus != "" && !strings.EqualFold(s.resultStatus, "SUCCESS") {
+		if s.resultError != "" {
+			return fmt.Errorf("agy returned status %s: %s", s.resultStatus, s.resultError)
+		}
+		if stderrText != "" {
+			return fmt.Errorf("agy returned status %s: %s", s.resultStatus, stderrText)
+		}
+		return fmt.Errorf("agy returned status %s", s.resultStatus)
+	}
+	if len(s.deniedActions) > 0 && finalOutput == "" {
+		msg := fmt.Sprintf("agy produced no output: headless mode auto-denied %s", strings.Join(s.deniedActions, ", "))
+		if stderrText != "" {
+			return fmt.Errorf("%s (%s)", msg, stderrText)
+		}
+		return errors.New(msg)
+	}
+	return nil
+}
+
+func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *strings.Builder, state *agyStreamState, emit func(StreamEvent)) {
 	var raw map[string]any
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		return
@@ -126,8 +195,16 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 			emit(StreamEvent{Kind: "thought", Text: th})
 		}
 		if toolName, ok := su["tool_name"].(string); ok && toolName != "" && emit != nil {
-			argsBytes, _ := json.Marshal(su["tool_args"])
-			emit(StreamEvent{Kind: "tool_call", ToolName: toolName, ToolArgs: string(argsBytes)})
+			stepState, _ := su["state"].(string)
+			toolInfo, _ := su["tool_info"].(map[string]any)
+			switch stepState {
+			case "", "ACTIVE":
+				emit(StreamEvent{Kind: "tool_call", ToolName: toolName, ToolArgs: agyToolArgs(su, toolInfo)})
+			case "ERROR":
+				if msg := agyToolError(toolInfo); msg != "" {
+					emit(StreamEvent{Kind: "error", ToolName: toolName, Text: msg})
+				}
+			}
 		}
 		return
 
@@ -141,6 +218,32 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 		}
 		if resp, ok := rr["response"].(string); ok && resp != "" {
 			res.FinalOutput = strings.TrimSpace(resp)
+		}
+		if state != nil {
+			if st, ok := rr["status"].(string); ok && st != "" {
+				state.resultStatus = st
+			}
+			if errStr, ok := rr["error"].(string); ok && errStr != "" {
+				state.resultError = errStr
+			}
+			if denied, ok := rr["denied_actions"].([]any); ok {
+				for _, item := range denied {
+					m, _ := item.(map[string]any)
+					if m == nil {
+						continue
+					}
+					action, _ := m["action"].(string)
+					display, _ := m["display_name"].(string)
+					switch {
+					case display != "" && action != "" && !strings.EqualFold(display, action):
+						state.deniedActions = append(state.deniedActions, fmt.Sprintf("%s (%s)", display, action))
+					case display != "":
+						state.deniedActions = append(state.deniedActions, display)
+					case action != "":
+						state.deniedActions = append(state.deniedActions, action)
+					}
+				}
+			}
 		}
 		if uMap, ok := rr["usage"].(map[string]any); ok {
 			u := UsageDelta{
@@ -177,6 +280,36 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 			emit(StreamEvent{Kind: "usage", Usage: &u})
 		}
 	}
+}
+
+func agyToolArgs(su, toolInfo map[string]any) string {
+	var raw any
+	if toolInfo != nil {
+		raw = toolInfo["parameters"]
+	}
+	if raw == nil {
+		raw = su["tool_args"]
+	}
+	if raw == nil {
+		return ""
+	}
+	b, err := json.Marshal(raw)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func agyToolError(toolInfo map[string]any) string {
+	if toolInfo == nil {
+		return ""
+	}
+	errObj, _ := toolInfo["error"].(map[string]any)
+	if errObj == nil {
+		return ""
+	}
+	msg, _ := errObj["message"].(string)
+	return strings.TrimSpace(msg)
 }
 
 const (

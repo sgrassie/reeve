@@ -156,9 +156,10 @@ func TestClaudeAndCodexAndAgyJSONLParsers(t *testing.T) {
 	ag := NewAntigravity(config.AgentConfig{Pool: "agy-sub"})
 	var agRes RunResult
 	var agBuf strings.Builder
-	ag.parseLine(`{"event":"init","conversation_id":"agy-uuid-9"}`, &agRes, &agBuf, nil)
-	ag.parseLine(`{"event":"step_update","step_update":{"conversation_id":"agy-uuid-9","step_type":"agent_response","text_delta":"Refactored handler."}}`, &agRes, &agBuf, nil)
-	ag.parseLine(`{"event":"result","result":{"conversation_id":"agy-uuid-9","status":"SUCCESS","response":"Refactored handler.\n","usage":{"input_tokens":1000,"output_tokens":150,"thinking_tokens":400,"cache_read_tokens":250}}}`, &agRes, &agBuf, nil)
+	var agState agyStreamState
+	ag.parseLine(`{"event":"init","conversation_id":"agy-uuid-9"}`, &agRes, &agBuf, &agState, nil)
+	ag.parseLine(`{"event":"step_update","step_update":{"conversation_id":"agy-uuid-9","step_type":"agent_response","text_delta":"Refactored handler."}}`, &agRes, &agBuf, &agState, nil)
+	ag.parseLine(`{"event":"result","result":{"conversation_id":"agy-uuid-9","status":"SUCCESS","response":"Refactored handler.\n","usage":{"input_tokens":1000,"output_tokens":150,"thinking_tokens":400,"cache_read_tokens":250}}}`, &agRes, &agBuf, &agState, nil)
 	if agRes.ExternalID != "agy-uuid-9" || agRes.FinalOutput != "Refactored handler." || agRes.Usage.ThinkingTokens != 400 || agRes.Usage.InputTokens != 1000 {
 		t.Fatalf("unexpected agy parse result: %+v", agRes)
 	}

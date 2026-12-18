@@ -229,11 +229,9 @@ func asInt64(v any) int64 {
 	}
 }
 
-// ClaudeAllowedTools returns the --allowedTools entries for the reeve MCP
-// server for the given role. It must match the tools the scoped MCP server
-// registers for that role, less ClaudeWithheldTools; a test in
-// internal/mcpserver enforces this.
-func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
+// allowedReeveMCPTools returns the bare tool names on the scoped reeve MCP
+// server that an adapter should pre-allow for the given role.
+func allowedReeveMCPTools(role string, mergeNeedsApproval bool) []string {
 	names := []string{
 		"model_list", "model_complete", "model_map",
 		"memory_search", "memory_get", "memory_list", "memory_put",
@@ -252,6 +250,15 @@ func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
 			names = append(names, "workspace_merge")
 		}
 	}
+	return names
+}
+
+// ClaudeAllowedTools returns the --allowedTools entries for the reeve MCP
+// server for the given role. It must match the tools the scoped MCP server
+// registers for that role, less ClaudeWithheldTools; a test in
+// internal/mcpserver enforces this.
+func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
+	names := allowedReeveMCPTools(role, mergeNeedsApproval)
 	out := make([]string, len(names))
 	for i, n := range names {
 		out[i] = "mcp__reeve__" + n
