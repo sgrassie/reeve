@@ -185,3 +185,24 @@ func TestRunJSONLCommandDrainsLargeStderr(t *testing.T) {
 		t.Fatalf("expected stderr capped at 256 KiB, got %d", len(stderrText))
 	}
 }
+
+func TestParseRateLimitHintEdgeCases(t *testing.T) {
+	now := time.Date(2026, 12, 18, 20, 0, 0, 0, time.UTC)
+
+	// Log prefix timestamp should not shadow a later future reset timestamp.
+	sig := ParseRateLimitHint("2026-12-18T19:59:00Z ERROR 429 rate limit exceeded, resets at 2026-12-18T21:30:00Z", now)
+	if sig == nil || sig.ResetsAt == nil || !sig.ResetsAt.Equal(time.Date(2026, 12, 18, 21, 30, 0, 0, time.UTC)) {
+		t.Fatalf("expected 21:30 reset hint, got %+v", sig)
+	}
+
+	// Leading "wait a moment" should not shadow "resets in 5m".
+	sig = ParseRateLimitHint("quota exceeded; wait a moment, resets in 5m", now)
+	if sig == nil || sig.ResetsAt == nil || !sig.ResetsAt.Equal(now.Add(5*time.Minute)) {
+		t.Fatalf("expected 5m reset hint, got %+v", sig)
+	}
+
+	// Overflowing durations should be ignored.
+	if sig := ParseRateLimitHint("rate limit exceeded, resets in 999999999999999999h", now); sig != nil {
+		t.Fatalf("expected nil for overflowing duration, got %+v", sig)
+	}
+}

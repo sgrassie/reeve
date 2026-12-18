@@ -234,9 +234,12 @@ func runJSONLCommand(
 }
 
 var (
-	relDurationRe = regexp.MustCompile(`(?i)(?:resets?\s+in|try\s+again\s+in|wait)\s+(?:(\d+)\s*h(?:ours?|rs?)?\s*)?(?:(\d+)\s*m(?:in(?:utes?)?)?\s*)?(?:(\d+)\s*s(?:ec(?:onds?)?)?)?`)
+	relDurationRe = regexp.MustCompile(`(?i)(?:resets?\s+in|try\s+again\s+in|wait)\s+((?:\d+\s*h(?:ours?|rs?)?\s*)?(?:\d+\s*m(?:in(?:utes?)?)?\s*)?(?:\d+\s*s(?:ec(?:onds?)?)?)?)`)
+	durUnitRe     = regexp.MustCompile(`(?i)(\d+)\s*(h(?:ours?|rs?)?|m(?:in(?:utes?)?)?|s(?:ec(?:onds?)?)?)`)
 	rfc3339Re     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
 )
+
+const maxParsedResetDuration = 30 * 24 * time.Hour
 
 // ParseRateLimitHint extracts a reset timestamp from provider error or stderr text when present.
 func ParseRateLimitHint(text string, now time.Time) *RateLimitSignal {
@@ -244,8 +247,8 @@ func ParseRateLimitHint(text string, now time.Time) *RateLimitSignal {
 	if !strings.Contains(low, "limit") && !strings.Contains(low, "quota") && !strings.Contains(low, "reset") && !strings.Contains(low, "429") {
 		return nil
 	}
-	if ts := rfc3339Re.FindString(text); ts != "" {
-		if parsed, err := time.Parse(time.RFC3339, ts); err == nil && parsed.After(now) {
+	for _, ts := range rfc3339Re.FindAllString(text, -1) {
+		if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil && parsed.After(now) {
 			return &RateLimitSignal{
 				WindowKind: "5h",
 				ResetsAt:   &parsed,
@@ -253,21 +256,40 @@ func ParseRateLimitHint(text string, now time.Time) *RateLimitSignal {
 			}
 		}
 	}
-	if m := relDurationRe.FindStringSubmatch(text); len(m) == 4 && (m[1] != "" || m[2] != "" || m[3] != "") {
+	for _, m := range relDurationRe.FindAllStringSubmatch(text, -1) {
+		span := strings.TrimSpace(m[1])
+		if span == "" {
+			continue
+		}
 		var d time.Duration
-		if m[1] != "" {
-			h, _ := strconv.Atoi(m[1])
-			d += time.Duration(h) * time.Hour
+		overflow := false
+		for _, u := range durUnitRe.FindAllStringSubmatch(span, -1) {
+			n, err := strconv.ParseInt(u[1], 10, 64)
+			if err != nil || n < 0 {
+				overflow = true
+				break
+			}
+			var mult time.Duration
+			switch strings.ToLower(u[2][:1]) {
+			case "h":
+				mult = time.Hour
+			case "m":
+				mult = time.Minute
+			case "s":
+				mult = time.Second
+			}
+			if n > int64(maxParsedResetDuration/mult) {
+				overflow = true
+				break
+			}
+			add := time.Duration(n) * mult
+			if d > maxParsedResetDuration-add {
+				overflow = true
+				break
+			}
+			d += add
 		}
-		if m[2] != "" {
-			mins, _ := strconv.Atoi(m[2])
-			d += time.Duration(mins) * time.Minute
-		}
-		if m[3] != "" {
-			sec, _ := strconv.Atoi(m[3])
-			d += time.Duration(sec) * time.Second
-		}
-		if d > 0 {
+		if !overflow && d > 0 {
 			resets := now.Add(d)
 			return &RateLimitSignal{
 				WindowKind: "5h",
