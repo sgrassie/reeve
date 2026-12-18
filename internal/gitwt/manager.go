@@ -241,6 +241,19 @@ func (m *Manager) Diff(ctx context.Context, ws *store.Workspace, against string)
 	return compareLive(ctx, ws.Path, baseRef)
 }
 
+// ValidateMergeStrategy checks that strategy is a supported merge strategy.
+func ValidateMergeStrategy(strategy string) (string, error) {
+	if strategy == "" {
+		return "squash", nil
+	}
+	switch strategy {
+	case "squash", "ff", "merge":
+		return strategy, nil
+	default:
+		return "", fmt.Errorf("unsupported merge strategy %q", strategy)
+	}
+}
+
 // Merge commits any pending edits on the worktree branch and merges it into the project's
 // default branch using strategy ("squash", "ff", or "merge").
 func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Workspace, strategy string) (string, error) {
@@ -250,8 +263,19 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 	if ws.LockRunID != "" {
 		return "", store.ErrWorkspaceLock
 	}
-	if strategy == "" {
-		strategy = "squash"
+	strategy, err := ValidateMergeStrategy(strategy)
+	if err != nil {
+		return "", err
+	}
+
+	// Refuse to merge into a dirty main checkout so a failed merge cannot
+	// clobber or entangle the user's uncommitted edits.
+	mainStatus, err := runGit(ctx, proj.RootPath, nil, "status", "--porcelain")
+	if err != nil {
+		return "", fmt.Errorf("check main repo status: %w", err)
+	}
+	if strings.TrimSpace(mainStatus) != "" {
+		return "", fmt.Errorf("main repo has uncommitted changes; commit or stash them before merging")
 	}
 
 	// Ensure any uncommitted changes inside the worktree are committed onto ws.Branch.
@@ -269,30 +293,29 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 	}
 
 	// Verify main repo is on the default branch.
-	if _, err := runGit(ctx, proj.RootPath, nil, "checkout", proj.DefaultBranch); err != nil {
+	if _, err := runGit(ctx, proj.RootPath, nil, "checkout", "--end-of-options", proj.DefaultBranch); err != nil {
 		return "", fmt.Errorf("checkout %s in main repo: %w", proj.DefaultBranch, err)
 	}
 
 	switch strategy {
 	case "squash":
-		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--squash", ws.Branch); err != nil {
-			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
+		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--squash", "--end-of-options", ws.Branch); err != nil {
+			_, _ = runGit(ctx, proj.RootPath, nil, "reset", "--merge")
 			return "", fmt.Errorf("squash merge %s: %w", ws.Branch, err)
 		}
 		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
+			_, _ = runGit(ctx, proj.RootPath, nil, "reset", "--merge")
 			return "", fmt.Errorf("commit squash merge: %w", err)
 		}
 	case "ff":
-		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--ff-only", ws.Branch); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--ff-only", "--end-of-options", ws.Branch); err != nil {
 			return "", fmt.Errorf("ff merge %s: %w", ws.Branch, err)
 		}
 	case "merge":
-		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", ws.Branch, "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", "-m", fmt.Sprintf("reeve: merge %s", ws.Name), "--end-of-options", ws.Branch); err != nil {
 			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
 			return "", fmt.Errorf("merge %s: %w", ws.Branch, err)
 		}
-	default:
-		return "", fmt.Errorf("unsupported merge strategy %q", strategy)
 	}
 
 	mergedSHA, _ := runGit(ctx, proj.RootPath, nil, "rev-parse", "HEAD")
