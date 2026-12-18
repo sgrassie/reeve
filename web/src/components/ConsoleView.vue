@@ -183,6 +183,7 @@ watch([sessionID, () => props.loading], async ([id, loading]) => {
   if (loading || !restoringPosition) return
   await nextTick()
   if (sessionID.value !== id) return
+  if (!transcript.value?.clientHeight) return
   if (following.value) goLatest()
   else scrollTo(positions.get(id)?.top ?? 0)
   restoringPosition = false
@@ -190,6 +191,12 @@ watch([sessionID, () => props.loading], async ([id, loading]) => {
 
 onMounted(() => {
   observer = new ResizeObserver(() => {
+    if (restoringPosition && transcript.value?.clientHeight) {
+      if (following.value) goLatest()
+      else scrollTo(positions.get(sessionID.value)?.top ?? 0)
+      restoringPosition = false
+      return
+    }
     if (following.value) goLatest()
   })
   if (thread.value) observer.observe(thread.value)
@@ -452,7 +459,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
         </section>
         <section v-if="systemEvents.length" class="inspector-section">
           <h3>Workspace activity</h3>
-          <div v-for="event in systemEvents" :key="event.time + event.label" class="system-event">
+          <div v-for="(event, idx) in systemEvents" :key="event.time + ':' + event.label + ':' + idx" class="system-event">
             <div>{{ event.label }} <span v-if="event.detail" class="mono muted">{{ event.detail }}</span></div>
             <time class="muted" :datetime="event.time">{{ clockTime(event.time) }}</time>
           </div>

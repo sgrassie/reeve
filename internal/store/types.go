@@ -8,6 +8,7 @@ import (
 var (
 	ErrNotFound      = errors.New("not found")
 	ErrWorkspaceLock = errors.New("workspace is locked by another run")
+	ErrConflict      = errors.New("conflict")
 )
 
 const (

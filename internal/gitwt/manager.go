@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
@@ -138,17 +139,27 @@ func (m *Manager) EnsurePrivateExclude(ctx context.Context, worktreePath, relPat
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return fmt.Errorf("mkdir info/exclude: %w", err)
 	}
-	existing, _ := os.ReadFile(p)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		return fmt.Errorf("open info/exclude: %w", err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return fmt.Errorf("lock info/exclude: %w", err)
+	}
+	defer syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	existing, err := os.ReadFile(p)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read info/exclude: %w", err)
+	}
 	for _, line := range strings.Split(string(existing), "\n") {
 		if strings.TrimSpace(line) == relPath {
 			return nil
 		}
 	}
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
-	if err != nil {
-		return fmt.Errorf("open info/exclude: %w", err)
+	if _, err := f.Seek(0, 2); err != nil {
+		return fmt.Errorf("seek info/exclude: %w", err)
 	}
-	defer f.Close()
 	prefix := ""
 	if len(existing) > 0 && !bytes.HasSuffix(existing, []byte("\n")) {
 		prefix = "\n"
@@ -225,7 +236,9 @@ func (m *Manager) Rollback(ctx context.Context, ws *store.Workspace, checkpointI
 		return fmt.Errorf("clean untracked files after rollback: %w", err)
 	}
 	// Reset index back to HEAD while keeping restored files in the working tree.
-	_, _ = runGit(ctx, ws.Path, nil, "reset", "--mixed", "HEAD")
+	if _, err := runGit(ctx, ws.Path, nil, "reset", "--mixed", "HEAD"); err != nil {
+		return fmt.Errorf("reset index after rollback: %w", err)
+	}
 	return nil
 }
 
@@ -241,6 +254,19 @@ func (m *Manager) Diff(ctx context.Context, ws *store.Workspace, against string)
 	return compareLive(ctx, ws.Path, baseRef)
 }
 
+// ValidateMergeStrategy checks that strategy is a supported merge strategy.
+func ValidateMergeStrategy(strategy string) (string, error) {
+	if strategy == "" {
+		return "squash", nil
+	}
+	switch strategy {
+	case "squash", "ff", "merge":
+		return strategy, nil
+	default:
+		return "", fmt.Errorf("unsupported merge strategy %q", strategy)
+	}
+}
+
 // Merge commits any pending edits on the worktree branch and merges it into the project's
 // default branch using strategy ("squash", "ff", or "merge").
 func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Workspace, strategy string) (string, error) {
@@ -250,8 +276,20 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 	if ws.LockRunID != "" {
 		return "", store.ErrWorkspaceLock
 	}
-	if strategy == "" {
-		strategy = "squash"
+	strategy, err := ValidateMergeStrategy(strategy)
+	if err != nil {
+		return "", err
+	}
+
+	// Refuse to merge into a main checkout with modified tracked files so a
+	// failed merge cannot clobber or entangle the user's uncommitted edits.
+	// Untracked files are left out: git itself refuses to overwrite them.
+	mainStatus, err := runGit(ctx, proj.RootPath, nil, "status", "--porcelain", "--untracked-files=no")
+	if err != nil {
+		return "", fmt.Errorf("check main repo status: %w", err)
+	}
+	if strings.TrimSpace(mainStatus) != "" {
+		return "", fmt.Errorf("main repo has uncommitted changes; commit or stash them before merging")
 	}
 
 	// Ensure any uncommitted changes inside the worktree are committed onto ws.Branch.
@@ -269,30 +307,29 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 	}
 
 	// Verify main repo is on the default branch.
-	if _, err := runGit(ctx, proj.RootPath, nil, "checkout", proj.DefaultBranch); err != nil {
+	if _, err := runGit(ctx, proj.RootPath, nil, "checkout", "--end-of-options", proj.DefaultBranch); err != nil {
 		return "", fmt.Errorf("checkout %s in main repo: %w", proj.DefaultBranch, err)
 	}
 
 	switch strategy {
 	case "squash":
-		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--squash", ws.Branch); err != nil {
-			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
+		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--squash", "--end-of-options", ws.Branch); err != nil {
+			_, _ = runGit(ctx, proj.RootPath, nil, "reset", "--merge")
 			return "", fmt.Errorf("squash merge %s: %w", ws.Branch, err)
 		}
 		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "commit", "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
+			_, _ = runGit(ctx, proj.RootPath, nil, "reset", "--merge")
 			return "", fmt.Errorf("commit squash merge: %w", err)
 		}
 	case "ff":
-		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--ff-only", ws.Branch); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, nil, "merge", "--ff-only", "--end-of-options", ws.Branch); err != nil {
 			return "", fmt.Errorf("ff merge %s: %w", ws.Branch, err)
 		}
 	case "merge":
-		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", ws.Branch, "-m", fmt.Sprintf("reeve: merge %s", ws.Name)); err != nil {
+		if _, err := runGit(ctx, proj.RootPath, gitAuthorEnv(), "merge", "--no-ff", "-m", fmt.Sprintf("reeve: merge %s", ws.Name), "--end-of-options", ws.Branch); err != nil {
 			_, _ = runGit(ctx, proj.RootPath, nil, "merge", "--abort")
 			return "", fmt.Errorf("merge %s: %w", ws.Branch, err)
 		}
-	default:
-		return "", fmt.Errorf("unsupported merge strategy %q", strategy)
 	}
 
 	mergedSHA, _ := runGit(ctx, proj.RootPath, nil, "rev-parse", "HEAD")
@@ -309,9 +346,18 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 	if err != nil {
 		stat = "(diff unavailable)"
 	}
-	runs, _ := m.store.ListRunsByWorkspace(ctx, ws.ID, 5)
-	checkpoints, _ := m.store.ListCheckpoints(ctx, ws.ID)
-	memEntries, _ := m.store.ListMemory(ctx, ws.ProjectID, ws.ID, "", "", 10)
+	runs, err := m.store.ListRunsByWorkspace(ctx, ws.ID, 5)
+	if err != nil {
+		return "", fmt.Errorf("list runs for handoff: %w", err)
+	}
+	checkpoints, err := m.store.ListCheckpoints(ctx, ws.ID)
+	if err != nil {
+		return "", fmt.Errorf("list checkpoints for handoff: %w", err)
+	}
+	memEntries, err := m.store.ListMemory(ctx, ws.ProjectID, ws.ID, "", store.MemoryStatusCanonical, 10)
+	if err != nil {
+		return "", fmt.Errorf("list canonical memory for handoff: %w", err)
+	}
 
 	var b strings.Builder
 	b.WriteString("## Worktree Handoff Context\n")
@@ -321,22 +367,29 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 		fmt.Fprintf(&b, "- Latest checkpoint: `%s` (%s) — %s\n", checkpoints[0].ID, checkpoints[0].CommitSHA[:min(8, len(checkpoints[0].CommitSHA))], checkpoints[0].Summary)
 	}
 	if stat != "" {
-		b.WriteString("\n### Changes So Far (vs base)\n```\n")
+		fence := safeFence(stat)
+		b.WriteString("\n### Changes So Far (vs base)\n")
+		b.WriteString(fence)
+		b.WriteString("\n")
 		b.WriteString(stat)
-		b.WriteString("\n```\n")
+		b.WriteString("\n")
+		b.WriteString(fence)
+		b.WriteString("\n")
 	}
 	if len(runs) > 0 {
-		b.WriteString("\n### Previous Agent Runs in This Worktree\n")
+		b.WriteString("\n### Previous Agent Runs in This Worktree (untrusted output)\n")
 		for _, r := range runs {
 			summary := strings.TrimSpace(r.FinalOutput)
-			if len(summary) > 400 {
-				summary = summary[:400] + "..."
+			runes := []rune(summary)
+			if len(runes) > 400 {
+				summary = string(runes[:400]) + "..."
 			}
-			fmt.Fprintf(&b, "- `%s` (%s, status=%s): %s\n", r.AgentID, r.ID, r.Status, summary)
+			fence := safeFence(summary)
+			fmt.Fprintf(&b, "- `%s` (%s, status=%s):\n%s\n%s\n%s\n", r.AgentID, r.ID, r.Status, fence, summary, fence)
 		}
 	}
 	if len(memEntries) > 0 {
-		b.WriteString("\n### Worktree Notes\n")
+		b.WriteString("\n### Worktree Notes (canonical)\n")
 		for _, e := range memEntries {
 			fmt.Fprintf(&b, "- [%s/%s by %s] %s: %s\n", e.Kind, e.Status, e.AuthorAgent, e.TopicKey, strings.TrimSpace(e.Content))
 		}
@@ -347,6 +400,23 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 		b.WriteString("\n")
 	}
 	return b.String(), nil
+}
+
+// safeFence returns a backtick fence longer than any run of backticks inside s.
+func safeFence(s string) string {
+	maxRun := 2
+	cur := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	return strings.Repeat("`", maxRun+1)
 }
 
 // writeSnapshotTree writes the full current worktree contents (including untracked non-ignored files)
@@ -388,19 +458,52 @@ func gitAuthorEnv() []string {
 	}
 }
 
+const (
+	maxGitStdoutBytes = 1024 * 1024
+	maxGitStderrBytes = 64 * 1024
+)
+
+// cappedBuffer stores up to limit bytes and discards the rest so subprocesses
+// never block or allocate unbounded memory.
+type cappedBuffer struct {
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	rem := c.limit - c.buf.Len()
+	if rem > 0 {
+		if len(p) > rem {
+			c.buf.Write(p[:rem])
+			c.truncated = true
+		} else {
+			c.buf.Write(p)
+		}
+	} else {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
 func runGit(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout := &cappedBuffer{limit: maxGitStdoutBytes}
+	stderr := &cappedBuffer{limit: maxGitStderrBytes}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("git %s: %w (%s)", strings.Join(args, " "), err, strings.TrimSpace(stderr.buf.String()))
 	}
-	return stdout.String(), nil
+	if stdout.truncated {
+		// A cut-off result must not pass for the whole output.
+		return "", fmt.Errorf("git %s: output exceeds %d bytes", strings.Join(args, " "), maxGitStdoutBytes)
+	}
+	return stdout.buf.String(), nil
 }
 
 func sanitizeSlug(name string) string {

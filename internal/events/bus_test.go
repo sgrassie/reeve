@@ -91,6 +91,26 @@ func TestBusRedactsSecrets(t *testing.T) {
 	if len(evs) != 1 || strings.Contains(evs[0].PayloadJSON, secret) {
 		t.Fatalf("secret not redacted in store: %+v", evs)
 	}
+
+	// Cross-field PEM markers must produce valid JSON, and Reeve tokens must be redacted.
+	mcpTok := "tok_" + strings.Repeat("a", 32)
+	bus.PublishRunEvent(ctx, "s", runID, "tool_call", map[string]any{
+		"a": "-----BEGIN RSA PRIVATE KEY-----\npartial",
+		"b": "end -----END RSA PRIVATE KEY-----",
+		"c": "http://127.0.0.1:7420/mcp/" + mcpTok,
+	})
+	e2 := <-ch
+	raw2, err := json.Marshal(e2.Payload)
+	if err != nil {
+		t.Fatalf("redacted payload failed to marshal: %v", err)
+	}
+	var decoded map[string]string
+	if err := json.Unmarshal(raw2, &decoded); err != nil {
+		t.Fatalf("redacted payload is invalid JSON: %v (%s)", err, raw2)
+	}
+	if decoded["a"] != redactedMarker || strings.Contains(decoded["c"], mcpTok) {
+		t.Fatalf("unexpected redaction result: %+v", decoded)
+	}
 }
 
 func TestBusConcurrentPublishSubscribe(t *testing.T) {

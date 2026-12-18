@@ -5,43 +5,73 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/google/uuid"
 	_ "modernc.org/sqlite"
 )
 
-const timeFormat = time.RFC3339Nano
+const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Store struct {
 	db *sql.DB
 }
 
+func sqliteDSN(path string) string {
+	if path == ":memory:" {
+		return ":memory:?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)"
+	}
+	// A relative path would be rendered as file://dir/name, which SQLite reads
+	// as a URI authority and rejects.
+	if abs, err := filepath.Abs(path); err == nil {
+		path = abs
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     path,
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)",
+	}
+	return u.String()
+}
+
 func Open(path string) (*Store, error) {
 	if path != ":memory:" {
-		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		dir := filepath.Dir(path)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, fmt.Errorf("create db directory: %w", err)
 		}
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open db file %s: %w", path, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			return nil, fmt.Errorf("stat db file %s: %w", path, err)
+		}
+		if !info.Mode().IsRegular() {
+			_ = f.Close()
+			return nil, fmt.Errorf("db path %s is not a regular file", path)
+		}
+		if info.Mode().Perm()&0o077 != 0 {
+			_ = f.Chmod(0o600)
+		}
+		_ = f.Close()
 	}
-	db, err := sql.Open("sqlite", path)
+	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite %s: %w", path, err)
 	}
 	// Serialise connections inside this process to avoid SQLITE_BUSY under concurrent goroutines.
 	db.SetMaxOpenConns(1)
 
-	pragmas := []string{
-		"PRAGMA journal_mode = WAL;",
-		"PRAGMA foreign_keys = ON;",
-		"PRAGMA busy_timeout = 5000;",
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			db.Close()
-			return nil, fmt.Errorf("apply pragma %q: %w", p, err)
-		}
+	if err := db.Ping(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("ping sqlite %s: %w", path, err)
 	}
 
 	s := &Store{db: db}
@@ -67,6 +97,7 @@ func (s *Store) migrate() error {
 		{1, schemaV1},
 		{2, schemaV2},
 		{3, schemaV3},
+		{4, schemaV4},
 	}
 	for _, m := range migrations {
 		var count int
@@ -100,7 +131,7 @@ func formatTime(t time.Time) string {
 }
 
 func parseTime(s string) time.Time {
-	t, err := time.Parse(timeFormat, s)
+	t, err := time.Parse(time.RFC3339Nano, s)
 	if err != nil {
 		t, _ = time.Parse(time.RFC3339, s)
 	}
@@ -108,7 +139,8 @@ func parseTime(s string) time.Time {
 }
 
 func newID(prefix string) string {
-	return prefix + "_" + uuid.NewString()[:12]
+	id := uuid.New()
+	return fmt.Sprintf("%s_%x", prefix, id[:6])
 }
 
 // --- Settings ---
@@ -300,8 +332,11 @@ func (s *Store) AcquireWorkspaceLock(ctx context.Context, workspaceID, runID str
 	}
 	if n == 0 {
 		// Check whether workspace exists vs locked.
-		if _, err := s.GetWorkspace(ctx, workspaceID); errors.Is(err, ErrNotFound) {
-			return ErrNotFound
+		if _, err := s.GetWorkspace(ctx, workspaceID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("check workspace %q: %w", workspaceID, err)
 		}
 		return ErrWorkspaceLock
 	}
@@ -309,12 +344,28 @@ func (s *Store) AcquireWorkspaceLock(ctx context.Context, workspaceID, runID str
 }
 
 func (s *Store) ReleaseWorkspaceLock(ctx context.Context, workspaceID, runID string) error {
+	if runID == "" {
+		return fmt.Errorf("release workspace lock: empty runID (use ForceReleaseWorkspaceLock for recovery)")
+	}
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ? AND (lock_run_id = ? OR ? = '')`,
-		workspaceID, runID, runID,
+		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ? AND lock_run_id = ?`,
+		workspaceID, runID,
 	)
 	if err != nil {
 		return fmt.Errorf("release workspace lock: %w", err)
+	}
+	return nil
+}
+
+// ForceReleaseWorkspaceLock unconditionally clears a workspace lock during
+// crash recovery. Normal run paths must use ReleaseWorkspaceLock.
+func (s *Store) ForceReleaseWorkspaceLock(ctx context.Context, workspaceID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE workspaces SET lock_run_id = NULL WHERE id = ?`,
+		workspaceID,
+	)
+	if err != nil {
+		return fmt.Errorf("force release workspace lock: %w", err)
 	}
 	return nil
 }
@@ -590,18 +641,23 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, 
 	if ended {
 		endedAt = sql.NullString{String: formatTime(time.Now().UTC()), Valid: true}
 	}
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`UPDATE runs
 		 SET status = ?,
 		     external_id = CASE WHEN ? != '' THEN ? ELSE external_id END,
 		     final_output = CASE WHEN ? != '' THEN ? ELSE final_output END,
 		     error_text = CASE WHEN ? != '' THEN ? ELSE error_text END,
 		     ended_at = COALESCE(?, ended_at)
-		 WHERE id = ? AND (status != 'cancelled' OR ? = 'cancelled')`,
+		 WHERE id = ? AND (status NOT IN ('completed', 'failed', 'cancelled') OR status = ?)`,
 		status, externalID, externalID, finalOutput, finalOutput, errText, errText, endedAt, runID, status,
 	)
 	if err != nil {
 		return fmt.Errorf("update run status: %w", err)
+	}
+	if n, err := res.RowsAffected(); err == nil && n == 0 {
+		if _, gerr := s.GetRun(ctx, runID); errors.Is(gerr, ErrNotFound) {
+			return ErrNotFound
+		}
 	}
 	return nil
 }
@@ -724,12 +780,90 @@ func (s *Store) ListPendingMerges(ctx context.Context, projectID, status string)
 }
 
 func (s *Store) ResolvePendingMerge(ctx context.Context, id, status string) error {
-	_, err := s.db.ExecContext(ctx,
-		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ?`,
-		status, formatTime(time.Now().UTC()), id,
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ? AND status = ?`,
+		status, formatTime(time.Now().UTC()), id, MergeStatusPending,
 	)
 	if err != nil {
 		return fmt.Errorf("resolve pending merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("resolve pending merge rows: %w", err)
+	}
+	if n == 0 {
+		pm, err := s.GetPendingMerge(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("check pending merge %q: %w", id, err)
+		}
+		return fmt.Errorf("merge %s is already %s: %w", id, pm.Status, ErrConflict)
+	}
+	return nil
+}
+
+// ClaimPendingMerge atomically transitions a pending merge to "merging" so
+// concurrent approve/reject calls cannot race on git operations.
+func (s *Store) ClaimPendingMerge(ctx context.Context, id string) (*PendingMerge, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = 'merging' WHERE id = ? AND status = ?`,
+		id, MergeStatusPending,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("claim pending merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("claim pending merge rows: %w", err)
+	}
+	if n == 0 {
+		pm, err := s.GetPendingMerge(ctx, id)
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		if err != nil {
+			return nil, fmt.Errorf("check pending merge %q: %w", id, err)
+		}
+		return nil, fmt.Errorf("merge %s is already %s: %w", id, pm.Status, ErrConflict)
+	}
+	return s.GetPendingMerge(ctx, id)
+}
+
+// ResetClaimedMerges returns merges left in "merging" by a daemon that stopped
+// mid-merge to pending, so they can be approved or rejected again.
+func (s *Store) ResetClaimedMerges(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = NULL WHERE status = 'merging'`,
+		MergeStatusPending,
+	)
+	if err != nil {
+		return 0, fmt.Errorf("reset claimed merges: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+// FinishClaimedMerge transitions a claimed ("merging") merge to approved,
+// rejected, or back to pending on failure.
+func (s *Store) FinishClaimedMerge(ctx context.Context, id, status string) error {
+	var resolved sql.NullString
+	if status != MergeStatusPending {
+		resolved = sql.NullString{String: formatTime(time.Now().UTC()), Valid: true}
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE pending_merges SET status = ?, resolved_at = ? WHERE id = ? AND status = 'merging'`,
+		status, resolved, id,
+	)
+	if err != nil {
+		return fmt.Errorf("finish claimed merge: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("finish claimed merge rows: %w", err)
+	}
+	if n == 0 {
+		return fmt.Errorf("merge %s is not claimed for merging: %w", id, ErrConflict)
 	}
 	return nil
 }

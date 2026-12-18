@@ -107,11 +107,22 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 
 		switch pool.PlanType {
 		case config.PlanSub5h7d:
-			ps.Windows["5h"] = e.buildRollingWindow(ctx, pool.ID, "5h", 5*time.Hour, pool.SoftLimit5h, snaps["5h"], now)
-			ps.Windows["7d"] = e.buildRollingWindow(ctx, pool.ID, "7d", 7*24*time.Hour, pool.SoftLimit7d, snaps["7d"], now)
+			w5, err := e.buildRollingWindow(ctx, pool.ID, "5h", 5*time.Hour, pool.SoftLimit5h, snaps["5h"], now)
+			if err != nil {
+				return nil, err
+			}
+			w7, err := e.buildRollingWindow(ctx, pool.ID, "7d", 7*24*time.Hour, pool.SoftLimit7d, snaps["7d"], now)
+			if err != nil {
+				return nil, err
+			}
+			ps.Windows["5h"] = w5
+			ps.Windows["7d"] = w7
 		case config.PlanSubShared:
 			// Workspace shared-quota plans do not have consumer 5h/7d reset timers.
-			usage7d, _ := e.store.SumUsageSince(ctx, pool.ID, now.Add(-7*24*time.Hour))
+			usage7d, err := e.store.SumUsageSince(ctx, pool.ID, now.Add(-7*24*time.Hour))
+			if err != nil {
+				return nil, err
+			}
 			ws := WindowStatus{
 				WindowKind: "shared",
 				Usage:      usage7d,
@@ -125,7 +136,10 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 			}
 			ps.Windows["shared"] = ws
 		case config.PlanLocal:
-			usage24h, _ := e.store.SumUsageSince(ctx, pool.ID, now.Add(-24*time.Hour))
+			usage24h, err := e.store.SumUsageSince(ctx, pool.ID, now.Add(-24*time.Hour))
+			if err != nil {
+				return nil, err
+			}
 			ws := WindowStatus{
 				WindowKind: "local",
 				Usage:      usage24h,
@@ -139,7 +153,10 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 			}
 			ps.Windows["local"] = ws
 		default:
-			usage24h, _ := e.store.SumUsageSince(ctx, pool.ID, now.Add(-24*time.Hour))
+			usage24h, err := e.store.SumUsageSince(ctx, pool.ID, now.Add(-24*time.Hour))
+			if err != nil {
+				return nil, err
+			}
 			ps.Windows["24h"] = WindowStatus{
 				WindowKind: "24h",
 				Usage:      usage24h,
@@ -152,7 +169,7 @@ func (e *Engine) Summary(ctx context.Context) ([]PoolStatus, error) {
 	return out, nil
 }
 
-func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, dur time.Duration, softLimit int64, snap store.QuotaSnapshot, now time.Time) WindowStatus {
+func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, dur time.Duration, softLimit int64, snap store.QuotaSnapshot, now time.Time) (WindowStatus, error) {
 	since := now.Add(-dur)
 	// If we have an authoritative future reset timestamp, count tokens since the start of that active window.
 	if snap.ResetsAt != nil && snap.ResetsAt.After(now) {
@@ -161,7 +178,10 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 			since = windowStart
 		}
 	}
-	usage, _ := e.store.SumUsageSince(ctx, poolID, since)
+	usage, err := e.store.SumUsageSince(ctx, poolID, since)
+	if err != nil {
+		return WindowStatus{}, err
+	}
 
 	ws := WindowStatus{
 		WindowKind: kind,
@@ -181,7 +201,8 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 		}
 		// Only carry forward utilization_pct if the observed window has not already reset.
 		windowAlreadyReset := snap.ResetsAt != nil && !snap.ResetsAt.After(now)
-		if !windowAlreadyReset && snap.UtilizationPct != nil && snap.ObservedAt.After(now.Add(-dur)) {
+		fresh := !windowAlreadyReset && snap.ObservedAt.After(now.Add(-dur))
+		if fresh && snap.UtilizationPct != nil {
 			pct := *snap.UtilizationPct
 			ws.UtilizationPct = &pct
 			ws.UtilizationSource = snap.Source
@@ -189,7 +210,7 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 				ws.Source = snap.Source
 			}
 		}
-		if snap.Source == SourceCLILive && snap.RawMetaJSON != "" {
+		if fresh && snap.RawMetaJSON != "" {
 			var meta map[string]any
 			if json.Unmarshal([]byte(snap.RawMetaJSON), &meta) == nil {
 				key := "cli_tokens_" + kind
@@ -206,12 +227,12 @@ func (e *Engine) buildRollingWindow(ctx context.Context, poolID, kind string, du
 
 	// Fall back to soft-limit percentage if no authoritative percentage exists.
 	if ws.UtilizationPct == nil && softLimit > 0 {
-		pct := float64(usage.TotalTokens) / float64(softLimit) * 100.0
+		pct := float64(ws.Usage.TotalTokens) / float64(softLimit) * 100.0
 		if pct > 100 {
 			pct = 100
 		}
 		ws.UtilizationPct = &pct
 		ws.UtilizationSource = SourceEstimated
 	}
-	return ws
+	return ws, nil
 }

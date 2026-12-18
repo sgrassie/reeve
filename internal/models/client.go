@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,12 @@ import (
 	"github.com/stuart/reeve/internal/store"
 )
 
-const maxContextFileBytes = 32 * 1024
+const (
+	maxContextFileBytes  = 32 * 1024
+	maxContextTotalBytes = 128 * 1024
+	maxContextFiles      = 16
+	maxModelErrorBytes   = 2048
+)
 
 type Client struct {
 	cfg   *config.Config
@@ -31,7 +37,12 @@ func NewClient(cfg *config.Config, qe *quota.Engine) *Client {
 	return &Client{
 		cfg:   cfg,
 		quota: qe,
-		http:  &http.Client{Timeout: 180 * time.Second},
+		http: &http.Client{
+			// Rely on per-request context deadlines so timeout_sec > 180 is honoured.
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		},
 	}
 }
 
@@ -161,7 +172,11 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		return nil, fmt.Errorf("read model response: %w", err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.ModelAlias, resp.StatusCode, strings.TrimSpace(string(raw)))
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > maxModelErrorBytes {
+			msg = msg[:maxModelErrorBytes] + "... [truncated]"
+		}
+		return nil, fmt.Errorf("model %q returned HTTP %d: %s", req.ModelAlias, resp.StatusCode, msg)
 	}
 
 	var parsed struct {
@@ -189,7 +204,8 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 		modelName = mc.Model
 	}
 	if c.quota != nil && mc.Pool != "" {
-		_ = c.quota.RecordUsage(ctx, store.UsageEvent{
+		qctx, qcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.quota.RecordUsage(qctx, store.UsageEvent{
 			PoolID:       mc.Pool,
 			AgentID:      "model:" + req.ModelAlias,
 			Model:        modelName,
@@ -199,6 +215,10 @@ func (c *Client) Complete(ctx context.Context, req CompleteRequest) (*CompleteRe
 			OutputTokens: parsed.Usage.CompletionTokens,
 			DurationMS:   durMS,
 		})
+		qcancel()
+		if err != nil {
+			slog.Warn("record model usage", "model", req.ModelAlias, "pool", mc.Pool, "err", err)
+		}
 	}
 
 	return &CompleteResponse{
@@ -224,8 +244,11 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 
 	meta := map[string]any{"base_url": rootURL}
 	var utilPct *float64
+	var slotsErr, propsErr error
+	anyOK := false
 
 	if slotsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/slots"); err == nil {
+		anyOK = true
 		var slots []struct {
 			ID        int  `json:"id"`
 			IsProcess bool `json:"is_processing"`
@@ -248,9 +271,12 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 			meta["total_slots"] = len(slots)
 			meta["n_ctx"] = nCtx
 		}
+	} else {
+		slotsErr = err
 	}
 
 	if propsRaw, err := fetchJSON(probeCtx, c.http, rootURL+"/props"); err == nil {
+		anyOK = true
 		var props map[string]any
 		if json.Unmarshal(propsRaw, &props) == nil {
 			if modelPath, ok := props["model_path"]; ok {
@@ -260,11 +286,18 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 				meta["total_slots"] = totalSlots
 			}
 		}
+	} else {
+		propsErr = err
+	}
+
+	if !anyOK {
+		return nil, fmt.Errorf("probe llama-server %q: slots=%v; props=%v", modelAlias, slotsErr, propsErr)
 	}
 
 	rawMeta, _ := json.Marshal(meta)
 	if c.quota != nil && mc.Pool != "" {
-		_ = c.quota.RecordSnapshot(ctx, store.QuotaSnapshot{
+		qctx, qcancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		err := c.quota.RecordSnapshot(qctx, store.QuotaSnapshot{
 			PoolID:         mc.Pool,
 			WindowKind:     "local",
 			UtilizationPct: utilPct,
@@ -272,6 +305,10 @@ func (c *Client) ProbeLlamaServer(ctx context.Context, modelAlias string) (map[s
 			RawMetaJSON:    string(rawMeta),
 			ObservedAt:     time.Now().UTC(),
 		})
+		qcancel()
+		if err != nil {
+			slog.Warn("record llama-server probe snapshot", "model", modelAlias, "pool", mc.Pool, "err", err)
+		}
 	}
 	return meta, nil
 }
@@ -299,30 +336,48 @@ func readContextFiles(workspacePath string, relPaths []string) (string, error) {
 	}
 	defer root.Close()
 	const runConfigPath = ".agents/mcp_config.json"
-	runConfig, _ := root.Stat(runConfigPath)
 
+	seen := make(map[string]struct{}, len(relPaths))
+	totalBytes := 0
+	count := 0
 	var b strings.Builder
 	for _, rel := range relPaths {
 		cleaned := filepath.Clean(rel)
 		if !filepath.IsLocal(cleaned) {
 			return "", fmt.Errorf("context file %q escapes workspace", rel)
 		}
-		if cleaned == runConfigPath {
+		if strings.EqualFold(filepath.ToSlash(cleaned), runConfigPath) {
 			return "", fmt.Errorf("context file %q contains MCP credentials", rel)
 		}
-		data, err := readContextFile(root, cleaned, runConfig)
+		if _, dup := seen[cleaned]; dup {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		count++
+		if count > maxContextFiles {
+			return "", fmt.Errorf("too many context files (max %d)", maxContextFiles)
+		}
+		remaining := maxContextTotalBytes - totalBytes
+		if remaining <= 0 {
+			return "", fmt.Errorf("context files exceed total %d byte budget", maxContextTotalBytes)
+		}
+		data, err := readContextFile(root, cleaned, runConfigPath)
 		if err != nil {
 			return "", fmt.Errorf("read context file %q: %w", rel, err)
 		}
 		if len(data) > maxContextFileBytes {
 			data = append(data[:maxContextFileBytes], []byte("\n... [truncated]")...)
 		}
+		if len(data) > remaining {
+			data = append(data[:remaining], []byte("\n... [truncated]")...)
+		}
+		totalBytes += len(data)
 		fmt.Fprintf(&b, "### File: %s\n```\n%s\n```\n\n", cleaned, string(data))
 	}
 	return b.String(), nil
 }
 
-func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte, error) {
+func readContextFile(root *os.Root, path, runConfigPath string) ([]byte, error) {
 	// Opening a named pipe must not block a model request.
 	file, err := root.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
@@ -336,7 +391,7 @@ func readContextFile(root *os.Root, path string, runConfig os.FileInfo) ([]byte,
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("expected a regular file")
 	}
-	if runConfig != nil && os.SameFile(info, runConfig) {
+	if runConfig, err := root.Stat(runConfigPath); err == nil && os.SameFile(info, runConfig) {
 		return nil, fmt.Errorf("file contains MCP credentials")
 	}
 	return io.ReadAll(io.LimitReader(file, maxContextFileBytes+1))

@@ -23,9 +23,18 @@ func (m Model) fetchStateCmd() tea.Cmd {
 		if err != nil {
 			return stateSnapshotMsg{err: err}
 		}
-		workspaces, _ := m.cl.ListWorkspaces(m.ctx, m.project.ID)
-		merges, _ := m.cl.ListMerges(m.ctx, m.project.ID, store.MergeStatusPending)
-		mem, _ := m.cl.ListMemory(m.ctx, m.project.ID, "", "", "")
+		workspaces, err := m.cl.ListWorkspaces(m.ctx, m.project.ID)
+		if err != nil {
+			return stateSnapshotMsg{err: fmt.Errorf("list workspaces: %w", err)}
+		}
+		merges, err := m.cl.ListMerges(m.ctx, m.project.ID, store.MergeStatusPending)
+		if err != nil {
+			return stateSnapshotMsg{err: fmt.Errorf("list merges: %w", err)}
+		}
+		mem, err := m.cl.ListMemory(m.ctx, m.project.ID, "", "", "")
+		if err != nil {
+			return stateSnapshotMsg{err: fmt.Errorf("list memory: %w", err)}
+		}
 		return stateSnapshotMsg{
 			agents:     health.Fleet.Agents,
 			models:     health.Fleet.Models,

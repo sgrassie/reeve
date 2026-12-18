@@ -159,7 +159,8 @@ type Model struct {
 	merges     []*store.PendingMerge
 	memory     []*store.MemoryEntry
 
-	sseCh <-chan events.Envelope
+	sseCh      <-chan events.Envelope
+	sseBackoff time.Duration
 }
 
 func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
@@ -272,6 +273,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case sseConnectedMsg:
 		m.sseCh = msg.ch
+		m.sseBackoff = 0
 		return m, waitSSECmd(m.sseCh)
 
 	case sseEventMsg:
@@ -283,9 +285,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case sseClosedMsg:
-		// Reconnect gracefully after a short pause if the TUI is still running.
+		m.sseCh = nil
+		if msg.err != nil {
+			m.lastErr = "event stream disconnected: " + msg.err.Error()
+			m.pollErr = true
+		}
+		// Reconnect with capped exponential backoff while the TUI is running.
 		if m.ctx.Err() == nil {
-			return m, tea.Tick(2*time.Second, func(time.Time) tea.Msg {
+			delay := m.sseBackoff
+			if delay <= 0 {
+				delay = time.Second
+			} else {
+				delay = min(delay*2, 30*time.Second)
+			}
+			m.sseBackoff = delay
+			return m, tea.Tick(delay, func(time.Time) tea.Msg {
 				ch, err := m.cl.StreamEvents(m.ctx, m.session.ID)
 				if err != nil {
 					return sseClosedMsg{err: err}
@@ -749,8 +763,12 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 		var ev adapter.StreamEvent
 		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Text != "" {
 			if len(m.transcript) > 0 && m.transcript[len(m.transcript)-1].RunID == env.RunID && m.transcript[len(m.transcript)-1].Role == "assistant" {
+				atBottom := m.viewport.AtBottom()
 				m.transcript[len(m.transcript)-1].Text += ev.Text
 				m.rebuildViewport()
+				if atBottom {
+					m.viewport.GotoBottom()
+				}
 				return
 			}
 			m.appendTranscript(transcriptItem{
@@ -832,8 +850,14 @@ func (m *Model) labelRun(runID string, identity runIdentity) {
 	}
 }
 
+const maxTranscriptItems = 1000
+
 func (m *Model) appendTranscript(item transcriptItem) {
 	m.transcript = append(m.transcript, item)
+	if len(m.transcript) > maxTranscriptItems {
+		drop := len(m.transcript) - maxTranscriptItems
+		m.transcript = append([]transcriptItem(nil), m.transcript[drop:]...)
+	}
 	m.rebuildViewport()
 	m.viewport.GotoBottom()
 }

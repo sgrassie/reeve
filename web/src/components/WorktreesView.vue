@@ -37,9 +37,20 @@ const diffStat = ref('')
 const diffPatch = ref('')
 const loadingDiff = ref(false)
 
-const handoffAgent = ref('codex')
+const installedAgents = computed(() => props.agents.filter((a) => a.installed))
+const handoffAgent = ref('')
+watch(
+  installedAgents,
+  (list) => {
+    if (!list.some((a) => a.agent_id === handoffAgent.value)) {
+      handoffAgent.value = list[0]?.agent_id || ''
+    }
+  },
+  { immediate: true },
+)
 const handoffInstruction = ref('')
 const handingOff = ref(false)
+const pendingMergeIds = ref(new Set<string>())
 
 // Rendering every line of a large patch as a DOM node is slow, so render the
 // first DIFF_RENDER_LIMIT lines and let the user opt in to the rest.
@@ -69,7 +80,7 @@ const visibleDiffLines = computed(() =>
 const hiddenDiffLineCount = computed(() => diffLines.value.length - visibleDiffLines.value.length)
 
 const rollingBack = ref(false)
-// Checkpoint IDs returned by handoffs started from this view, keyed by workspace name.
+// Checkpoint IDs returned by handoffs started from this view, keyed by workspace ID.
 const localCheckpoints = ref<Record<string, string[]>>({})
 
 // Checkpoint IDs seen in handoff responses and run.handoff events for the
@@ -85,7 +96,7 @@ const checkpointSuggestions = computed(() => {
       out.push(id)
     }
   }
-  for (const id of (localCheckpoints.value[ws.name] || []).slice().reverse()) add(id)
+  for (const id of (localCheckpoints.value[ws.id] || []).slice().reverse()) add(id)
   for (const ev of props.liveEvents.slice().reverse()) {
     if (ev.type === 'run.handoff' && ev.payload?.workspace === ws.name) add(ev.payload.checkpoint_id)
   }
@@ -204,8 +215,9 @@ watch(currentHandoff, (event) => {
 })
 
 async function triggerHandoff() {
-  if (!selectedWS.value || !props.session) return
+  if (!selectedWS.value || !props.session || !handoffAgent.value) return
   const ws = selectedWS.value
+  const sessionId = props.session.id
   const toAgent = handoffAgent.value
   const instruction = handoffInstruction.value.trim() || 'Pick up the remaining work in this worktree.'
   const { confirmed } = await askConfirm({
@@ -214,18 +226,19 @@ async function triggerHandoff() {
     confirmLabel: 'Hand Off',
   })
   if (!confirmed) return
+  if (selectedWS.value?.id !== ws.id || selectedWS.value.lock_run_id || props.session?.id !== sessionId) return
   handingOff.value = true
   try {
     const res = await api.handoffWorkspace(ws.id, {
-      session_id: props.session.id,
+      session_id: sessionId,
       to_agent: toAgent,
       instruction,
       async: true,
     })
     handoffInstruction.value = ''
     if (typeof res.checkpoint_id === 'string' && res.checkpoint_id) {
-      const list = localCheckpoints.value[ws.name] || []
-      localCheckpoints.value = { ...localCheckpoints.value, [ws.name]: [...list, res.checkpoint_id] }
+      const list = localCheckpoints.value[ws.id] || []
+      localCheckpoints.value = { ...localCheckpoints.value, [ws.id]: [...list, res.checkpoint_id] }
       if (selectedID.value === ws.id) void loadCheckpoints()
     }
     emit('notify', `Started handoff of ${ws.name} → ${toAgent} (run ${res.run_id})`)
@@ -238,30 +251,42 @@ async function triggerHandoff() {
 }
 
 async function approveMerge(id: string) {
+  if (pendingMergeIds.value.has(id)) return
+  pendingMergeIds.value = new Set(pendingMergeIds.value).add(id)
   try {
     const res = await api.approveMerge(id)
     emit('notify', `Approved merge ${id} -> ${res.commit_sha.slice(0, 8)}`)
     emit('refresh')
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
+  } finally {
+    const next = new Set(pendingMergeIds.value)
+    next.delete(id)
+    pendingMergeIds.value = next
   }
 }
 
 async function rejectMerge(m: PendingMerge) {
   const id = m.id
+  if (pendingMergeIds.value.has(id)) return
   const { confirmed } = await askConfirm({
     title: 'Reject merge?',
     message: `Reject pending merge ${id} for workspace ${m.workspace_id}. The worktree is left unmerged.`,
     confirmLabel: 'Reject Merge',
     danger: true,
   })
-  if (!confirmed) return
+  if (!confirmed || pendingMergeIds.value.has(id)) return
+  pendingMergeIds.value = new Set(pendingMergeIds.value).add(id)
   try {
     await api.rejectMerge(id)
     emit('notify', `Rejected merge ${id}`)
     emit('refresh')
   } catch (err) {
     emit('notify', (err as Error).message, 'error')
+  } finally {
+    const next = new Set(pendingMergeIds.value)
+    next.delete(id)
+    pendingMergeIds.value = next
   }
 }
 
@@ -319,8 +344,8 @@ async function rollbackWorkspace() {
           <span class="muted" style="margin-left: 8px">workspace: {{ m.workspace_id }}</span>
         </div>
         <div class="btn-group">
-          <button class="success" @click="approveMerge(m.id)">Approve &amp; Merge</button>
-          <button class="danger" @click="rejectMerge(m)">Reject</button>
+          <button class="success" :disabled="pendingMergeIds.has(m.id)" @click="approveMerge(m.id)">Approve &amp; Merge</button>
+          <button class="danger" :disabled="pendingMergeIds.has(m.id)" @click="rejectMerge(m)">Reject</button>
         </div>
       </div>
     </section>
@@ -377,8 +402,8 @@ async function rollbackWorkspace() {
               <strong>Cross-Agent Handoff (Same Worktree)</strong>
             </div>
             <div class="handoff-form">
-              <select v-model="handoffAgent" aria-label="Agent to hand off to">
-                <option v-for="a in agents" :key="a.agent_id" :value="a.agent_id">
+              <select v-model="handoffAgent" aria-label="Agent to hand off to" :disabled="installedAgents.length === 0">
+                <option v-for="a in installedAgents" :key="a.agent_id" :value="a.agent_id">
                   {{ a.agent_id }}
                 </option>
               </select>
@@ -387,7 +412,7 @@ async function rollbackWorkspace() {
                 aria-label="Instructions for the incoming agent"
                 placeholder="Instructions for incoming agent (e.g. finish unit tests on Claude's changes)"
               />
-              <button class="primary" :disabled="handingOff || !session || !!selectedWS.lock_run_id" @click="triggerHandoff">
+              <button class="primary" :disabled="handingOff || !session || !handoffAgent || !!selectedWS.lock_run_id" @click="triggerHandoff">
                 {{ handingOff ? 'Handing off…' : 'Hand Off' }}
               </button>
             </div>

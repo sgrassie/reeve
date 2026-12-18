@@ -129,10 +129,15 @@ function formatResetClock(iso?: string): string {
 function parseMeta(raw?: string): Record<string, unknown> {
   if (!raw) return {}
   try {
-    return JSON.parse(raw)
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
   } catch {
     return {}
   }
+}
+
+function clampPct(pct: number): number {
+  return Math.max(0, Math.min(100, pct))
 }
 
 function basename(path: unknown): string {
@@ -172,7 +177,9 @@ function onDocClick(ev: MouseEvent) {
 
 function onDocKey(ev: KeyboardEvent) {
   if (ev.key === 'Escape' && openPoolId.value) {
+    const prevId = openPoolId.value
     openPoolId.value = null
+    rootEl.value?.querySelector<HTMLButtonElement>(`[data-pool-trigger="${CSS.escape(prevId)}"]`)?.focus()
   }
 }
 
@@ -193,6 +200,7 @@ onBeforeUnmount(() => {
       <button
         type="button"
         class="quota-pill mono"
+        :data-pool-trigger="ps.pool.id"
         :class="[pillClass(ps), { active: openPoolId === ps.pool.id }]"
         :aria-expanded="openPoolId === ps.pool.id"
         :title="pillTooltip(ps)"
@@ -222,7 +230,7 @@ onBeforeUnmount(() => {
             <div v-if="w.utilization_pct !== undefined" class="progress-track">
               <div
                 class="progress-fill"
-                :style="{ width: `${Math.min(100, w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
+                :style="{ width: `${clampPct(w.utilization_pct)}%`, background: severityColour(w.utilization_pct) }"
               />
             </div>
 

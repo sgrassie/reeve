@@ -90,7 +90,7 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
-	args = append(args, prompt)
+	args = append(args, "--", prompt)
 
 	result := &RunResult{}
 	var textBuf strings.Builder

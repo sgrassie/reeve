@@ -66,6 +66,8 @@ export type ChatPart =
 
 const textValue = (value: unknown) => typeof value === 'string' ? value : ''
 
+const toolDetailCache = new WeakMap<SSEEnvelope, string>()
+
 function toolDetail(value: unknown): string {
   if (value == null || value === '') return ''
   if (typeof value === 'string') {
@@ -78,13 +80,21 @@ function toolDetail(value: unknown): string {
   return JSON.stringify(value, null, 2)
 }
 
+function cachedToolDetail(event: SSEEnvelope, value: unknown): string {
+  const hit = toolDetailCache.get(event)
+  if (hit !== undefined) return hit
+  const detail = toolDetail(value)
+  toolDetailCache.set(event, detail)
+  return detail
+}
+
 function toolPart(event: SSEEnvelope, id: string): ChatPart | undefined {
   const p = event.payload
   switch (event.type) {
     case 'run.tool_call':
-      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool call', detail: toolDetail(p.tool_args) }
+      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool call', detail: cachedToolDetail(event, p.tool_args) }
     case 'run.tool_result':
-      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: toolDetail(p.tool_result ?? p.text) }
+      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: cachedToolDetail(event, p.tool_result ?? p.text) }
     case 'run.handoff':
       return {
         kind: 'tool', id, label: 'Workspace handoff',
@@ -107,7 +117,7 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
     const events = [...(eventsByRun[run.id]?.values() || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0))
     // Keep the CLI sequence intact while inserting delegated work at its start time.
     let nextChild = 0
-    const delegated = children.get(run.id) || []
+    const delegated = (children.get(run.id) || []).slice().sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
     const parts: ChatPart[] = []
     let workspace: string | undefined
     let error = run.error_text

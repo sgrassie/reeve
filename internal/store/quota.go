@@ -116,17 +116,18 @@ func (s *Store) RecordQuotaSnapshot(ctx context.Context, snap QuotaSnapshot) err
 	return nil
 }
 
-// LatestQuotaSnapshots returns the most recent snapshot per window_kind for a pool.
+// LatestQuotaSnapshots returns the most recent snapshot per window_kind for a pool,
+// ordered by observed_at (falling back to id on ties).
 func (s *Store) LatestQuotaSnapshots(ctx context.Context, poolID string) (map[string]QuotaSnapshot, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT q.id, q.pool_id, q.window_kind, q.utilization_pct, q.resets_at, q.source, q.raw_meta_json, q.observed_at
-		 FROM quota_snapshots q
-		 INNER JOIN (
-		     SELECT window_kind, MAX(id) AS max_id
+		`SELECT id, pool_id, window_kind, utilization_pct, resets_at, source, raw_meta_json, observed_at
+		 FROM (
+		     SELECT id, pool_id, window_kind, utilization_pct, resets_at, source, raw_meta_json, observed_at,
+		            ROW_NUMBER() OVER (PARTITION BY window_kind ORDER BY observed_at DESC, id DESC) AS rn
 		     FROM quota_snapshots
 		     WHERE pool_id = ?
-		     GROUP BY window_kind
-		 ) latest ON q.id = latest.max_id`, poolID)
+		 )
+		 WHERE rn = 1`, poolID)
 	if err != nil {
 		return nil, fmt.Errorf("latest quota snapshots: %w", err)
 	}

@@ -38,6 +38,7 @@ type Coordinator struct {
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
+	projectMergeMu map[string]*sync.Mutex
 
 	// baseCtx is the parent of every run's cancellation; Shutdown cancels it.
 	// runs counts live run contexts. shuttingDown (guarded by mu) stops new
@@ -80,6 +81,7 @@ func New(
 		mcpBaseURL:     "http://" + cfg.Daemon.Listen + "/mcp",
 		cancels:        make(map[string]context.CancelFunc),
 		activeSessions: make(map[string]struct{}),
+		projectMergeMu: make(map[string]*sync.Mutex),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
@@ -350,6 +352,9 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 
 	if runErr != nil {
 		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
+		if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
+			return updated, runErr
+		}
 		return run, runErr
 	}
 	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
@@ -411,7 +416,15 @@ func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
 		status.ModelChoices = settings.ModelChoices
 		health = append(health, status)
 	}
-	quotas, _ := c.quota.Summary(ctx)
+	var quotas any
+	if c.quota != nil {
+		q, err := c.quota.Summary(ctx)
+		if err != nil {
+			slog.Warn("list agents quota summary", "err", err)
+		} else {
+			quotas = q
+		}
+	}
 	return map[string]any{
 		"agents": health,
 		"models": c.ListModels(),
@@ -585,31 +598,12 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err != nil {
 		return nil, err
 	}
-	if ws.IsMain && scope.RunID != "" {
+	if ws.IsMain {
 		return nil, fmt.Errorf("a worker handoff requires a separate worktree")
 	}
 	if ws.LockRunID != "" {
 		return nil, fmt.Errorf("cannot hand off %q: %w (held by %s)", ws.Name, store.ErrWorkspaceLock, ws.LockRunID)
 	}
-
-	createCP := true
-	if req.CreateCheckpoint != nil {
-		createCP = *req.CreateCheckpoint
-	}
-	var cp *store.Checkpoint
-	if createCP && !ws.IsMain {
-		cp, err = c.git.Checkpoint(ctx, ws, scope.RunID, fmt.Sprintf("pre-handoff to %s", ad.ID()))
-		if err != nil {
-			return nil, fmt.Errorf("pre-handoff checkpoint: %w", err)
-		}
-	}
-
-	packet, err := c.git.HandoffPacket(ctx, ws, req.Instruction)
-	if err != nil {
-		return nil, err
-	}
-	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
-	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   scope.SessionID,
@@ -628,6 +622,31 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err := c.store.AcquireWorkspaceLock(ctx, ws.ID, run.ID); err != nil {
 		return nil, c.finishRun(run, ws, "", "", err)
 	}
+	releaseLockOnErr := true
+	defer func() {
+		if releaseLockOnErr {
+			_ = c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID)
+		}
+	}()
+
+	createCP := true
+	if req.CreateCheckpoint != nil {
+		createCP = *req.CreateCheckpoint
+	}
+	var cp *store.Checkpoint
+	if createCP {
+		cp, err = c.git.Checkpoint(ctx, ws, scope.RunID, fmt.Sprintf("pre-handoff to %s", ad.ID()))
+		if err != nil {
+			return nil, c.finishRun(run, ws, "", "", fmt.Errorf("pre-handoff checkpoint: %w", err))
+		}
+	}
+
+	packet, err := c.git.HandoffPacket(ctx, ws, req.Instruction)
+	if err != nil {
+		return nil, c.finishRun(run, ws, "", "", err)
+	}
+	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
+	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
 
 	c.bus.PublishRunEvent(ctx, scope.SessionID, run.ID, "handoff", map[string]any{
 		"workspace":     ws.Name,
@@ -635,6 +654,7 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		"checkpoint_id": checkpointID(cp),
 	})
 
+	releaseLockOnErr = false
 	out, err := c.runWorker(ctx, ad, run, ws, "", systemAppend, req.Async)
 	if err != nil {
 		return nil, err
@@ -659,8 +679,8 @@ func (c *Coordinator) TaskStatus(ctx context.Context, runID string) (any, error)
 	}, nil
 }
 
-// WaitRuns polls the store until every listed run has finished, the timeout
-// passes or ctx ends. Duplicate IDs are collapsed, keeping first-seen order.
+// WaitRuns waits until every listed run has finished, the timeout passes, or
+// ctx ends. Duplicate IDs are collapsed, keeping first-seen order.
 func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout time.Duration) (any, error) {
 	seen := make(map[string]bool, len(runIDs))
 	var ids []string
@@ -670,9 +690,13 @@ func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout tim
 			ids = append(ids, id)
 		}
 	}
+	subID, evCh := c.bus.Subscribe(64)
+	defer c.bus.Unsubscribe(subID)
+
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(250 * time.Millisecond)
+	// Fallback poll handles runs that finish if the subscriber buffer overflows.
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
 		entries := make([]map[string]any, 0, len(ids))
@@ -694,18 +718,27 @@ func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout tim
 				"error":  run.ErrorText,
 			})
 		}
-		timedOut := false
-		if !done {
+		if done {
+			return map[string]any{"timed_out": false, "runs": entries}, nil
+		}
+	waitLoop:
+		for {
 			select {
+			case env, ok := <-evCh:
+				if !ok {
+					break waitLoop
+				}
+				if env.Type == "run.status" && seen[env.RunID] {
+					break waitLoop
+				}
 			case <-tick.C:
-				continue
+				break waitLoop
 			case <-deadline.C:
-				timedOut = true
+				return map[string]any{"timed_out": true, "runs": entries}, nil
 			case <-ctx.Done():
-				timedOut = true
+				return map[string]any{"timed_out": true, "runs": entries}, nil
 			}
 		}
-		return map[string]any{"timed_out": timedOut, "runs": entries}, nil
 	}
 }
 
@@ -763,14 +796,24 @@ func (c *Coordinator) runWorker(ctx context.Context, ad adapter.AgentAdapter, ru
 	runCtx, cleanup := c.runContext(ctx, run.ID)
 	execute := func() error {
 		defer cleanup()
-		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
-		if run.SafetyTier != config.SafetyReadOnly {
-			if !ws.IsMain {
-				_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
-				err = errors.Join(err, checkpointErr)
+		// Release the write lock before the run is published as finished, so
+		// whoever reacts to that status finds the workspace free. The deferred
+		// call only covers a panic or early exit; releasing twice is harmless.
+		release := func() {
+			if run.SafetyTier == config.SafetyReadOnly {
+				return
 			}
-			err = errors.Join(err, c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID))
+			if rerr := c.store.ReleaseWorkspaceLock(context.Background(), ws.ID, run.ID); rerr != nil {
+				slog.Error("release worker workspace lock", "workspace", ws.ID, "run", run.ID, "err", rerr)
+			}
 		}
+		defer release()
+		result, err := c.executeRun(runCtx, ad, run, ws, resumeExtID, brief)
+		if run.SafetyTier != config.SafetyReadOnly && !ws.IsMain {
+			_, checkpointErr := c.git.Checkpoint(context.Background(), ws, run.ID, fmt.Sprintf("%s finished delegated task", ad.ID()))
+			err = errors.Join(err, checkpointErr)
+		}
+		release()
 		extID, out := adapterOutput(result)
 		return c.finishRun(run, ws, extID, out, err)
 	}
@@ -844,11 +887,52 @@ func (c *Coordinator) CreateManualCheckpoint(ctx context.Context, ws *store.Work
 	return c.git.Checkpoint(ctx, ws, "", summary)
 }
 
+func (c *Coordinator) mergeMutex(projectID string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	mu, ok := c.projectMergeMu[projectID]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.projectMergeMu[projectID] = mu
+	}
+	return mu
+}
+
+// mergeApprovalRequired enforces require_merge_approval across multi-project
+// daemons: if global config or the project's own .reeve/config.toml sets it to
+// true, approval is required.
+func (c *Coordinator) mergeApprovalRequired(projectRoot string) bool {
+	if c.cfg.Daemon.MergeApprovalRequired() {
+		return true
+	}
+	if req, ok := config.ProjectMergeApproval(projectRoot); ok && req {
+		return true
+	}
+	return false
+}
+
+func (c *Coordinator) acquireOpLock(ctx context.Context, wsID, prefix string) (func(), error) {
+	lockID := prefix + "_" + uuid.NewString()
+	if err := c.store.AcquireWorkspaceLock(ctx, wsID, lockID); err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := c.store.ReleaseWorkspaceLock(context.Background(), wsID, lockID); err != nil {
+			slog.Error("release workspace operation lock", "workspace", wsID, "op", prefix, "err", err)
+		}
+	}, nil
+}
+
 func (c *Coordinator) CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error) {
 	ws, err := c.store.GetWorkspaceByName(ctx, projectID, workspaceName)
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "checkpoint")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return c.git.Checkpoint(ctx, ws, runID, summary)
 }
 
@@ -857,12 +941,20 @@ func (c *Coordinator) RollbackWorkspace(ctx context.Context, projectID, workspac
 	if err != nil {
 		return err
 	}
-	return c.git.Rollback(ctx, ws, checkpointID)
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "rollback")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	return c.git.Rollback(ctx, &unlocked, checkpointID)
 }
 
 func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error) {
-	if strategy == "" {
-		strategy = "squash"
+	strategy, err := gitwt.ValidateMergeStrategy(strategy)
+	if err != nil {
+		return nil, err
 	}
 	proj, err := c.store.GetProject(ctx, projectID)
 	if err != nil {
@@ -876,7 +968,7 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 		return nil, store.ErrWorkspaceLock
 	}
 
-	if c.cfg.Daemon.MergeApprovalRequired() {
+	if c.mergeApprovalRequired(proj.RootPath) {
 		pm, err := c.store.CreatePendingMerge(ctx, proj.ID, ws.ID, runID, strategy)
 		if err != nil {
 			return nil, err
@@ -891,7 +983,17 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 		}, nil
 	}
 
-	sha, err := c.git.Merge(ctx, proj, ws, strategy)
+	pmu := c.mergeMutex(proj.ID)
+	pmu.Lock()
+	defer pmu.Unlock()
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "merge")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	sha, err := c.git.Merge(ctx, proj, &unlocked, strategy)
 	if err != nil {
 		return nil, err
 	}
@@ -904,27 +1006,45 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 }
 
 func (c *Coordinator) ApproveMerge(ctx context.Context, mergeID string) (string, error) {
-	pm, err := c.store.GetPendingMerge(ctx, mergeID)
+	pm, err := c.store.ClaimPendingMerge(ctx, mergeID)
 	if err != nil {
 		return "", err
 	}
-	if pm.Status != store.MergeStatusPending {
-		return "", fmt.Errorf("merge %s is already %s", mergeID, pm.Status)
+	revert := func() {
+		if rerr := c.store.FinishClaimedMerge(context.Background(), pm.ID, store.MergeStatusPending); rerr != nil {
+			slog.Error("revert claimed merge to pending", "merge_id", pm.ID, "err", rerr)
+		}
 	}
 	proj, err := c.store.GetProject(ctx, pm.ProjectID)
 	if err != nil {
+		revert()
 		return "", err
 	}
 	ws, err := c.store.GetWorkspace(ctx, pm.WorkspaceID)
 	if err != nil {
+		revert()
 		return "", err
 	}
-	sha, err := c.git.Merge(ctx, proj, ws, pm.Strategy)
+	pmu := c.mergeMutex(proj.ID)
+	pmu.Lock()
+	defer pmu.Unlock()
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "merge")
 	if err != nil {
+		revert()
 		return "", err
 	}
-	if err := c.store.ResolvePendingMerge(ctx, pm.ID, store.MergeStatusApproved); err != nil {
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	sha, err := c.git.Merge(ctx, proj, &unlocked, pm.Strategy)
+	if err != nil {
+		revert()
 		return "", err
+	}
+	if err := c.store.FinishClaimedMerge(context.Background(), pm.ID, store.MergeStatusApproved); err != nil {
+		// The git merge has already landed, so report it; start-up recovery
+		// returns the row to pending if it is still claimed.
+		slog.Error("record approved merge", "merge_id", pm.ID, "commit_sha", sha, "err", err)
 	}
 	c.bus.Publish("workspace.merged", "", map[string]any{"merge_id": pm.ID, "workspace": ws.Name, "commit_sha": sha})
 	return sha, nil

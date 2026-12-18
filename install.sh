@@ -59,6 +59,9 @@ else
         go_bin=$(go -C "$source_dir" env GOBIN)
         if [[ -z $go_bin ]]; then
             go_path=$(go -C "$source_dir" env GOPATH)
+            if [[ -z $go_path ]]; then
+                fail "could not determine install path: set --bin-dir or configure GOBIN/GOPATH"
+            fi
             go_bin=${go_path%%:*}/bin
         fi
         target=$go_bin/reeve

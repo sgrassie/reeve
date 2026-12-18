@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/stuart/reeve/internal/coordinator"
@@ -21,12 +22,18 @@ import (
 	"github.com/stuart/reeve/web"
 )
 
+const (
+	maxJSONBodyBytes  = 4 << 20
+	maxSSESubscribers = 64
+)
+
 type Server struct {
 	coord             *coordinator.Coordinator
 	mux               *http.ServeMux
 	defaultProjectDir string
 	authToken         string
 	devCORS           bool
+	sseCount          atomic.Int32
 }
 
 func NewServer(coord *coordinator.Coordinator) *Server {
@@ -157,6 +164,10 @@ func spaHandler(distFS fs.FS) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		_, _ = w.Write(indexBytes)
 	})
 }
@@ -179,6 +190,13 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
 	}
+	if s.sseCount.Add(1) > maxSSESubscribers {
+		s.sseCount.Add(-1)
+		writeErr(w, http.StatusTooManyRequests, errors.New("too many concurrent event streams"))
+		return
+	}
+	defer s.sseCount.Add(-1)
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -187,7 +205,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	subID, ch := s.coord.Bus().Subscribe(128)
 	defer s.coord.Bus().Unsubscribe(subID)
 
-	fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n")
+	if _, err := fmt.Fprintf(w, "event: connected\ndata: {\"ok\":true}\n\n"); err != nil {
+		return
+	}
 	flusher.Flush()
 
 	keepalive := time.NewTicker(20 * time.Second)
@@ -198,7 +218,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-keepalive.C:
-			fmt.Fprintf(w, ": ping\n\n")
+			if _, err := fmt.Fprintf(w, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
 		case env, open := <-ch:
 			if !open {
@@ -207,8 +229,13 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			if sessionFilter != "" && env.SessionID != "" && env.SessionID != sessionFilter {
 				continue
 			}
-			b, _ := json.Marshal(env)
-			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", env.Type, string(b))
+			b, err := json.Marshal(env)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", env.Type, string(b)); err != nil {
+				return
+			}
 			flusher.Flush()
 		}
 	}
@@ -228,8 +255,7 @@ func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 		RootPath     string `json:"root_path"`
 		Orchestrator string `json:"orchestrator"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	dir := strings.TrimSpace(body.RootPath)
@@ -249,8 +275,7 @@ func (s *Server) handleSetActiveProject(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		ProjectID string `json:"project_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	projectID := strings.TrimSpace(body.ProjectID)
@@ -385,8 +410,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		Orchestrator string `json:"orchestrator"`
 		Model        string `json:"model"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	if body.ProjectDir == "" {
@@ -408,7 +432,14 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	runs, _ := s.coord.Store().ListRunsBySession(r.Context(), id)
+	runs, err := s.coord.Store().ListRunsBySession(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if runs == nil {
+		runs = []*store.Run{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "runs": runs})
 }
 
@@ -421,8 +452,7 @@ func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Prompt string `json:"prompt"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	if strings.TrimSpace(body.Prompt) == "" {
@@ -442,8 +472,7 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Prompt string `json:"prompt"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	if strings.TrimSpace(body.Prompt) == "" {
@@ -452,6 +481,10 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	}
 	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
 	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
 		if errors.Is(err, coordinator.ErrSessionBusy) {
 			writeErr(w, http.StatusConflict, err)
 			return
@@ -468,8 +501,7 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 		Agent string `json:"agent"`
 		Model string `json:"model"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	sess, err := s.coord.SwitchOrchestrator(r.Context(), id, body.Agent, body.Model)
@@ -552,8 +584,20 @@ func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) 
 		Instruction string `json:"instruction"`
 		Async       bool   `json:"async"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	if strings.TrimSpace(body.SessionID) == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("session_id is required"))
+		return
+	}
+	sess, err := s.coord.Store().GetSession(r.Context(), body.SessionID)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	if sess.ProjectID != ws.ProjectID {
+		writeErr(w, http.StatusBadRequest, errors.New("session does not belong to workspace project"))
 		return
 	}
 	res, err := s.coord.Handoff(r.Context(), mcpserver.RunScope{
@@ -602,8 +646,7 @@ func (s *Server) handleCreateCheckpoint(w http.ResponseWriter, r *http.Request) 
 	var body struct {
 		Summary string `json:"summary"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, true) {
 		return
 	}
 	cp, err := s.coord.CreateManualCheckpoint(r.Context(), ws, body.Summary)
@@ -647,8 +690,7 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 	var body struct {
 		CheckpointID string `json:"checkpoint_id"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	if err := s.coord.RollbackWorkspace(r.Context(), ws.ProjectID, ws.Name, body.CheckpointID); err != nil {
@@ -672,7 +714,7 @@ func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleApproveMerge(w http.ResponseWriter, r *http.Request) {
 	sha, err := s.coord.ApproveMerge(r.Context(), r.PathValue("id"))
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeStoreOrBadReq(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"approved": true, "commit_sha": sha})
@@ -680,7 +722,7 @@ func (s *Server) handleApproveMerge(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRejectMerge(w http.ResponseWriter, r *http.Request) {
 	if err := s.coord.RejectMerge(r.Context(), r.PathValue("id")); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+		writeStoreOrBadReq(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rejected": true})
@@ -720,8 +762,7 @@ func (s *Server) handlePutMemory(w http.ResponseWriter, r *http.Request) {
 		Content   string   `json:"content"`
 		Tags      []string `json:"tags"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	// User-created memory entries are canonical directly.
@@ -745,8 +786,11 @@ func (s *Server) handlePromoteMemory(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Status string `json:"status"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	if body.Status != store.MemoryStatusCanonical && body.Status != store.MemoryStatusArchived && body.Status != store.MemoryStatusDraft {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("invalid status %q", body.Status))
 		return
 	}
 	entry, err := s.coord.Store().PromoteMemory(r.Context(), r.PathValue("id"), body.Status)
@@ -784,8 +828,7 @@ func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
 		ResetsAt       string   `json:"resets_at"`
 		UtilizationPct *float64 `json:"utilization_pct"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	if !decodeJSON(w, r, &body, false) {
 		return
 	}
 	var resetsAt time.Time
@@ -815,12 +858,32 @@ func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request) {
-	meta, err := s.coord.Models().ProbeLlamaServer(r.Context(), r.PathValue("alias"))
+	alias := r.PathValue("alias")
+	if _, ok := s.coord.Config().Models[alias]; !ok {
+		writeErr(w, http.StatusNotFound, fmt.Errorf("unknown model alias %q", alias))
+		return
+	}
+	meta, err := s.coord.Models().ProbeLlamaServer(r.Context(), alias)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"meta": meta})
+}
+
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, allowEOF bool) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
+	err := json.NewDecoder(r.Body).Decode(dst)
+	if err == nil || (allowEOF && errors.Is(err, io.EOF)) {
+		return true
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		writeErr(w, http.StatusRequestEntityTooLarge, fmt.Errorf("request body exceeds %d bytes", maxJSONBodyBytes))
+		return false
+	}
+	writeErr(w, http.StatusBadRequest, err)
+	return false
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -838,5 +901,21 @@ func writeStoreErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, err)
 		return
 	}
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrWorkspaceLock) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
 	writeErr(w, http.StatusInternalServerError, err)
+}
+
+func writeStoreOrBadReq(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, err)
+		return
+	}
+	if errors.Is(err, store.ErrConflict) || errors.Is(err, store.ErrWorkspaceLock) {
+		writeErr(w, http.StatusConflict, err)
+		return
+	}
+	writeErr(w, http.StatusBadRequest, err)
 }
