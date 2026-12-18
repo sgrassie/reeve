@@ -352,6 +352,9 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 
 	if runErr != nil {
 		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
+		if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
+			return updated, runErr
+		}
 		return run, runErr
 	}
 	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
@@ -413,7 +416,15 @@ func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
 		status.ModelChoices = settings.ModelChoices
 		health = append(health, status)
 	}
-	quotas, _ := c.quota.Summary(ctx)
+	var quotas any
+	if c.quota != nil {
+		q, err := c.quota.Summary(ctx)
+		if err != nil {
+			slog.Warn("list agents quota summary", "err", err)
+		} else {
+			quotas = q
+		}
+	}
 	return map[string]any{
 		"agents": health,
 		"models": c.ListModels(),
@@ -668,8 +679,8 @@ func (c *Coordinator) TaskStatus(ctx context.Context, runID string) (any, error)
 	}, nil
 }
 
-// WaitRuns polls the store until every listed run has finished, the timeout
-// passes or ctx ends. Duplicate IDs are collapsed, keeping first-seen order.
+// WaitRuns waits until every listed run has finished, the timeout passes, or
+// ctx ends. Duplicate IDs are collapsed, keeping first-seen order.
 func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout time.Duration) (any, error) {
 	seen := make(map[string]bool, len(runIDs))
 	var ids []string
@@ -679,9 +690,13 @@ func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout tim
 			ids = append(ids, id)
 		}
 	}
+	subID, evCh := c.bus.Subscribe(64)
+	defer c.bus.Unsubscribe(subID)
+
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
-	tick := time.NewTicker(250 * time.Millisecond)
+	// Fallback poll handles runs that finish if the subscriber buffer overflows.
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
 		entries := make([]map[string]any, 0, len(ids))
@@ -703,18 +718,27 @@ func (c *Coordinator) WaitRuns(ctx context.Context, runIDs []string, timeout tim
 				"error":  run.ErrorText,
 			})
 		}
-		timedOut := false
-		if !done {
+		if done {
+			return map[string]any{"timed_out": false, "runs": entries}, nil
+		}
+	waitLoop:
+		for {
 			select {
+			case env, ok := <-evCh:
+				if !ok {
+					break waitLoop
+				}
+				if env.Type == "run.status" && seen[env.RunID] {
+					break waitLoop
+				}
 			case <-tick.C:
-				continue
+				break waitLoop
 			case <-deadline.C:
-				timedOut = true
+				return map[string]any{"timed_out": true, "runs": entries}, nil
 			case <-ctx.Done():
-				timedOut = true
+				return map[string]any{"timed_out": true, "runs": entries}, nil
 			}
 		}
-		return map[string]any{"timed_out": timedOut, "runs": entries}, nil
 	}
 }
 
