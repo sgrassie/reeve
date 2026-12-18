@@ -122,7 +122,9 @@ func listenerPorts(pid int) ([]string, error) {
 }
 
 func lsof(args ...string) ([]string, error) {
-	cmd := exec.Command("/usr/sbin/lsof", append([]string{"-nP"}, args...)...)
+	// -w suppresses warnings such as an unreachable network mount, which would
+	// otherwise make an empty selection look like a failure.
+	cmd := exec.Command("/usr/sbin/lsof", append([]string{"-nPw"}, args...)...)
 	out, err := cmd.Output()
 	if err != nil {
 		// lsof exits 1 for a selection with no matches.
