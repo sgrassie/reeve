@@ -67,9 +67,12 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request) bool {
 			SameSite: http.SameSiteStrictMode,
 		})
 		q.Del("token")
-		target := *r.URL
-		target.RawQuery = q.Encode()
-		http.Redirect(w, r, target.RequestURI(), http.StatusSeeOther)
+		safePath := "/" + strings.TrimLeft(r.URL.Path, "/")
+		loc := safePath
+		if encoded := q.Encode(); encoded != "" {
+			loc += "?" + encoded
+		}
+		http.Redirect(w, r, loc, http.StatusSeeOther)
 		return false
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
