@@ -20,7 +20,7 @@ func TestCodexResumeArguments(t *testing.T) {
 		MCPURL:           "http://127.0.0.1/mcp/test",
 		Prompt:           "second turn",
 	})
-	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\nsecond turn\n"
+	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\n--\nsecond turn\n"
 	if args != want {
 		t.Fatalf("unexpected Codex resume arguments:\n%s", args)
 	}

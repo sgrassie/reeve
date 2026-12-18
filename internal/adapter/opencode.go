@@ -54,7 +54,7 @@ func (a *OpenCodeAdapter) Run(ctx context.Context, req RunRequest, emit func(Str
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
-	args = append(args, prompt)
+	args = append(args, "--", prompt)
 
 	env := mergeEnv(a.cfg.Env, req.Env)
 	if req.MCPURL != "" {
