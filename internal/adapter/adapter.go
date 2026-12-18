@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -151,18 +152,36 @@ func runJSONLCommand(
 		onStart(cmd.Process.Pid)
 	}
 
-	// Terminate the entire process group if ctx is cancelled.
+	// Terminate the entire process group if ctx is cancelled. Guard signalling
+	// with killMu and wait for killerDone before returning so no signal fires
+	// after cmd.Wait() has reaped the leader PID (and freed it for reuse).
+	var killMu sync.Mutex
+	exited := false
 	done := make(chan struct{})
+	killerDone := make(chan struct{})
+	killGroup := func(sig syscall.Signal) {
+		killMu.Lock()
+		defer killMu.Unlock()
+		if !exited && cmd.Process != nil && cmd.Process.Pid > 1 {
+			_ = syscall.Kill(-cmd.Process.Pid, sig)
+		}
+	}
 	go func() {
+		defer close(killerDone)
 		select {
 		case <-ctx.Done():
-			if cmd.Process != nil {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
-				select {
-				case <-done:
-				case <-time.After(2 * time.Second):
-					_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				}
+			select {
+			case <-done:
+				return
+			default:
+			}
+			killGroup(syscall.SIGTERM)
+			timer := time.NewTimer(2 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-done:
+			case <-timer.C:
+				killGroup(syscall.SIGKILL)
 			}
 		case <-done:
 		}
@@ -186,7 +205,11 @@ func runJSONLCommand(
 	scanErr := scanner.Err()
 	<-stderrDone
 	waitErr := cmd.Wait()
+	killMu.Lock()
+	exited = true
+	killMu.Unlock()
 	close(done)
+	<-killerDone
 
 	stderrText = strings.TrimSpace(stderrBuf.String())
 	if ctx.Err() != nil {
