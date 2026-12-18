@@ -38,6 +38,7 @@ type Coordinator struct {
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
+	projectMergeMu map[string]*sync.Mutex
 
 	// baseCtx is the parent of every run's cancellation; Shutdown cancels it.
 	// runs counts live run contexts. shuttingDown (guarded by mu) stops new
@@ -80,6 +81,7 @@ func New(
 		mcpBaseURL:     "http://" + cfg.Daemon.Listen + "/mcp",
 		cancels:        make(map[string]context.CancelFunc),
 		activeSessions: make(map[string]struct{}),
+		projectMergeMu: make(map[string]*sync.Mutex),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
@@ -844,11 +846,52 @@ func (c *Coordinator) CreateManualCheckpoint(ctx context.Context, ws *store.Work
 	return c.git.Checkpoint(ctx, ws, "", summary)
 }
 
+func (c *Coordinator) mergeMutex(projectID string) *sync.Mutex {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	mu, ok := c.projectMergeMu[projectID]
+	if !ok {
+		mu = &sync.Mutex{}
+		c.projectMergeMu[projectID] = mu
+	}
+	return mu
+}
+
+// mergeApprovalRequired enforces require_merge_approval across multi-project
+// daemons: if global config or the project's own .reeve/config.toml sets it to
+// true, approval is required.
+func (c *Coordinator) mergeApprovalRequired(projectRoot string) bool {
+	if c.cfg.Daemon.MergeApprovalRequired() {
+		return true
+	}
+	if req, ok := config.ProjectMergeApproval(projectRoot); ok && req {
+		return true
+	}
+	return false
+}
+
+func (c *Coordinator) acquireOpLock(ctx context.Context, wsID, prefix string) (func(), error) {
+	lockID := prefix + "_" + uuid.NewString()
+	if err := c.store.AcquireWorkspaceLock(ctx, wsID, lockID); err != nil {
+		return nil, err
+	}
+	return func() {
+		if err := c.store.ReleaseWorkspaceLock(context.Background(), wsID, lockID); err != nil {
+			slog.Error("release workspace operation lock", "workspace", wsID, "op", prefix, "err", err)
+		}
+	}, nil
+}
+
 func (c *Coordinator) CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error) {
 	ws, err := c.store.GetWorkspaceByName(ctx, projectID, workspaceName)
 	if err != nil {
 		return nil, err
 	}
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "checkpoint")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	return c.git.Checkpoint(ctx, ws, runID, summary)
 }
 
@@ -857,12 +900,20 @@ func (c *Coordinator) RollbackWorkspace(ctx context.Context, projectID, workspac
 	if err != nil {
 		return err
 	}
-	return c.git.Rollback(ctx, ws, checkpointID)
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "rollback")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	return c.git.Rollback(ctx, &unlocked, checkpointID)
 }
 
 func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error) {
-	if strategy == "" {
-		strategy = "squash"
+	strategy, err := gitwt.ValidateMergeStrategy(strategy)
+	if err != nil {
+		return nil, err
 	}
 	proj, err := c.store.GetProject(ctx, projectID)
 	if err != nil {
@@ -876,7 +927,7 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 		return nil, store.ErrWorkspaceLock
 	}
 
-	if c.cfg.Daemon.MergeApprovalRequired() {
+	if c.mergeApprovalRequired(proj.RootPath) {
 		pm, err := c.store.CreatePendingMerge(ctx, proj.ID, ws.ID, runID, strategy)
 		if err != nil {
 			return nil, err
@@ -891,7 +942,17 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 		}, nil
 	}
 
-	sha, err := c.git.Merge(ctx, proj, ws, strategy)
+	pmu := c.mergeMutex(proj.ID)
+	pmu.Lock()
+	defer pmu.Unlock()
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "merge")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	sha, err := c.git.Merge(ctx, proj, &unlocked, strategy)
 	if err != nil {
 		return nil, err
 	}
@@ -904,26 +965,42 @@ func (c *Coordinator) MergeWorkspace(ctx context.Context, projectID, workspaceNa
 }
 
 func (c *Coordinator) ApproveMerge(ctx context.Context, mergeID string) (string, error) {
-	pm, err := c.store.GetPendingMerge(ctx, mergeID)
+	pm, err := c.store.ClaimPendingMerge(ctx, mergeID)
 	if err != nil {
 		return "", err
 	}
-	if pm.Status != store.MergeStatusPending {
-		return "", fmt.Errorf("merge %s is already %s", mergeID, pm.Status)
+	revert := func() {
+		if rerr := c.store.FinishClaimedMerge(context.Background(), pm.ID, store.MergeStatusPending); rerr != nil {
+			slog.Error("revert claimed merge to pending", "merge_id", pm.ID, "err", rerr)
+		}
 	}
 	proj, err := c.store.GetProject(ctx, pm.ProjectID)
 	if err != nil {
+		revert()
 		return "", err
 	}
 	ws, err := c.store.GetWorkspace(ctx, pm.WorkspaceID)
 	if err != nil {
+		revert()
 		return "", err
 	}
-	sha, err := c.git.Merge(ctx, proj, ws, pm.Strategy)
+	pmu := c.mergeMutex(proj.ID)
+	pmu.Lock()
+	defer pmu.Unlock()
+	unlock, err := c.acquireOpLock(ctx, ws.ID, "merge")
 	if err != nil {
+		revert()
 		return "", err
 	}
-	if err := c.store.ResolvePendingMerge(ctx, pm.ID, store.MergeStatusApproved); err != nil {
+	defer unlock()
+	unlocked := *ws
+	unlocked.LockRunID = ""
+	sha, err := c.git.Merge(ctx, proj, &unlocked, pm.Strategy)
+	if err != nil {
+		revert()
+		return "", err
+	}
+	if err := c.store.FinishClaimedMerge(context.Background(), pm.ID, store.MergeStatusApproved); err != nil {
 		return "", err
 	}
 	c.bus.Publish("workspace.merged", "", map[string]any{"merge_id": pm.ID, "workspace": ws.Name, "commit_sha": sha})
