@@ -225,7 +225,9 @@ func (m *Manager) Rollback(ctx context.Context, ws *store.Workspace, checkpointI
 		return fmt.Errorf("clean untracked files after rollback: %w", err)
 	}
 	// Reset index back to HEAD while keeping restored files in the working tree.
-	_, _ = runGit(ctx, ws.Path, nil, "reset", "--mixed", "HEAD")
+	if _, err := runGit(ctx, ws.Path, nil, "reset", "--mixed", "HEAD"); err != nil {
+		return fmt.Errorf("reset index after rollback: %w", err)
+	}
 	return nil
 }
 
@@ -332,9 +334,18 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 	if err != nil {
 		stat = "(diff unavailable)"
 	}
-	runs, _ := m.store.ListRunsByWorkspace(ctx, ws.ID, 5)
-	checkpoints, _ := m.store.ListCheckpoints(ctx, ws.ID)
-	memEntries, _ := m.store.ListMemory(ctx, ws.ProjectID, ws.ID, "", "", 10)
+	runs, err := m.store.ListRunsByWorkspace(ctx, ws.ID, 5)
+	if err != nil {
+		return "", fmt.Errorf("list runs for handoff: %w", err)
+	}
+	checkpoints, err := m.store.ListCheckpoints(ctx, ws.ID)
+	if err != nil {
+		return "", fmt.Errorf("list checkpoints for handoff: %w", err)
+	}
+	memEntries, err := m.store.ListMemory(ctx, ws.ProjectID, ws.ID, "", store.MemoryStatusCanonical, 10)
+	if err != nil {
+		return "", fmt.Errorf("list canonical memory for handoff: %w", err)
+	}
 
 	var b strings.Builder
 	b.WriteString("## Worktree Handoff Context\n")
@@ -344,22 +355,29 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 		fmt.Fprintf(&b, "- Latest checkpoint: `%s` (%s) — %s\n", checkpoints[0].ID, checkpoints[0].CommitSHA[:min(8, len(checkpoints[0].CommitSHA))], checkpoints[0].Summary)
 	}
 	if stat != "" {
-		b.WriteString("\n### Changes So Far (vs base)\n```\n")
+		fence := safeFence(stat)
+		b.WriteString("\n### Changes So Far (vs base)\n")
+		b.WriteString(fence)
+		b.WriteString("\n")
 		b.WriteString(stat)
-		b.WriteString("\n```\n")
+		b.WriteString("\n")
+		b.WriteString(fence)
+		b.WriteString("\n")
 	}
 	if len(runs) > 0 {
-		b.WriteString("\n### Previous Agent Runs in This Worktree\n")
+		b.WriteString("\n### Previous Agent Runs in This Worktree (untrusted output)\n")
 		for _, r := range runs {
 			summary := strings.TrimSpace(r.FinalOutput)
-			if len(summary) > 400 {
-				summary = summary[:400] + "..."
+			runes := []rune(summary)
+			if len(runes) > 400 {
+				summary = string(runes[:400]) + "..."
 			}
-			fmt.Fprintf(&b, "- `%s` (%s, status=%s): %s\n", r.AgentID, r.ID, r.Status, summary)
+			fence := safeFence(summary)
+			fmt.Fprintf(&b, "- `%s` (%s, status=%s):\n%s\n%s\n%s\n", r.AgentID, r.ID, r.Status, fence, summary, fence)
 		}
 	}
 	if len(memEntries) > 0 {
-		b.WriteString("\n### Worktree Notes\n")
+		b.WriteString("\n### Worktree Notes (canonical)\n")
 		for _, e := range memEntries {
 			fmt.Fprintf(&b, "- [%s/%s by %s] %s: %s\n", e.Kind, e.Status, e.AuthorAgent, e.TopicKey, strings.TrimSpace(e.Content))
 		}
@@ -370,6 +388,23 @@ func (m *Manager) HandoffPacket(ctx context.Context, ws *store.Workspace, instru
 		b.WriteString("\n")
 	}
 	return b.String(), nil
+}
+
+// safeFence returns a backtick fence longer than any run of backticks inside s.
+func safeFence(s string) string {
+	maxRun := 2
+	cur := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '`' {
+			cur++
+			if cur > maxRun {
+				maxRun = cur
+			}
+		} else {
+			cur = 0
+		}
+	}
+	return strings.Repeat("`", maxRun+1)
 }
 
 // writeSnapshotTree writes the full current worktree contents (including untracked non-ignored files)
