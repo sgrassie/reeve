@@ -107,7 +107,7 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
     const events = [...(eventsByRun[run.id]?.values() || [])].sort((a, b) => (a.seq || 0) - (b.seq || 0))
     // Keep the CLI sequence intact while inserting delegated work at its start time.
     let nextChild = 0
-    const delegated = children.get(run.id) || []
+    const delegated = (children.get(run.id) || []).slice().sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
     const parts: ChatPart[] = []
     let workspace: string | undefined
     let error = run.error_text

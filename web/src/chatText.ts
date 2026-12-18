@@ -63,3 +63,21 @@ export function diffLineKind(line: string): string {
   if (line.startsWith('-') && !line.startsWith('---')) return 'removed'
   return ''
 }
+
+export function diffLinesWithKinds(text: string): { line: string; kind: string }[] {
+  const rawLines = text.match(/[^\n]*\n|[^\n]+$/g) || []
+  let inHunk = false
+  return rawLines.map(line => {
+    if (line.startsWith('diff --git ')) {
+      inHunk = false
+      return { line, kind: '' }
+    }
+    if (line.startsWith('@@')) {
+      inHunk = true
+      return { line, kind: 'hunk' }
+    }
+    if (inHunk && line.startsWith('+')) return { line, kind: 'added' }
+    if (inHunk && line.startsWith('-')) return { line, kind: 'removed' }
+    return { line, kind: diffLineKind(line) }
+  })
+}
