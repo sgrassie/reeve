@@ -1,5 +1,6 @@
 import { connection } from './connection'
 import type {
+  OffloadWindows,
   BootstrapResponse,
   BrowseResponse,
   Checkpoint,
@@ -193,6 +194,7 @@ export const api = {
     }).then((r) => r.entry),
 
   quotaSummary: () => req<{ pools: PoolStatus[] }>('/api/v1/quota').then((r) => r.pools || []),
+  quotaOffload: () => req<{ offload?: OffloadWindows }>('/api/v1/quota').then((r) => r.offload),
   probeQuotas: () =>
     req<{ results: unknown[]; pools: PoolStatus[] }>('/api/v1/quota/probe', { method: 'POST' }),
   calibrateQuota: (poolId: string, windowKind: string, resetsIn: string) =>

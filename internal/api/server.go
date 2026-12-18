@@ -763,7 +763,12 @@ func (s *Server) handleQuotaSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pools": summary})
+	offload, err := s.coord.Quota().OffloadWindows(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"pools": summary, "offload": offload})
 }
 
 func (s *Server) handleQuotaProbe(w http.ResponseWriter, r *http.Request) {

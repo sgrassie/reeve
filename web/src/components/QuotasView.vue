@@ -1,14 +1,30 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { api, formatResetCountdown, formatTokens } from '../api'
+import { offloadLine } from '../offload'
 import { severityColour } from '../severity'
-import type { AgentHealth, ModelInfo, PoolStatus, WindowStatus } from '../types'
+import type { AgentHealth, ModelInfo, OffloadWindows, PoolStatus, WindowStatus } from '../types'
 
-defineProps<{
+const props = defineProps<{
   quotas: PoolStatus[]
   agents: AgentHealth[]
   models: ModelInfo[]
 }>()
+
+const offload = ref<OffloadWindows | undefined>()
+const offloadText = computed(() => offloadLine(offload.value, props.quotas))
+
+async function loadOffload() {
+  try {
+    offload.value = await api.quotaOffload()
+  } catch {
+    // The readout is supplementary: leave it hidden if it cannot be loaded.
+    offload.value = undefined
+  }
+}
+onMounted(loadOffload)
+// The parent replaces quotas whenever usage changes, so refresh alongside it.
+watch(() => props.quotas, loadOffload)
 
 const emit = defineEmits<{
   refresh: []
@@ -66,6 +82,11 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
         {{ probing ? 'Probing…' : 'Probe Live Quotas' }}
       </button>
     </div>
+
+    <p v-if="offloadText" class="offload-line">
+      <span class="badge green">Local offload</span>
+      <span class="mono">{{ offloadText }}</span>
+    </p>
 
     <div class="pool-grid">
       <section v-for="ps in quotas" :key="ps.pool.id" class="card pool-card">
@@ -157,6 +178,13 @@ function orderedWindows(ps: PoolStatus): WindowStatus[] {
 </template>
 
 <style scoped>
+.offload-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font-size: 13px;
+}
 .quota-page {
   display: flex;
   flex-direction: column;
