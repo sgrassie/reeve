@@ -2,9 +2,11 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -84,6 +86,72 @@ type ModelConfig struct {
 	Pool       string `toml:"pool"`
 	Kind       string `toml:"kind"`
 	TimeoutSec int    `toml:"timeout_sec"`
+	// ContextTokens is the model's context window (0 means take n_ctx from
+	// the llama-server probe when one is available).
+	ContextTokens int `toml:"context_tokens"`
+	// MaxParallel caps concurrent worker runs on this model (0 means 1 for
+	// llama_server and unlimited otherwise).
+	MaxParallel int `toml:"max_parallel"`
+	// WorkerAgent and WorkerModel declare that the CLI agent WorkerAgent can
+	// drive this model as a full worker when given the model string
+	// WorkerModel. Such runs are attributed to this model's pool.
+	WorkerAgent string `toml:"worker_agent"`
+	WorkerModel string `toml:"worker_model"`
+	// WorkerStrengths lists the task kinds the worker is preferred for.
+	WorkerStrengths []string `toml:"worker_strengths"`
+}
+
+// DefaultWorkerStrengths applies to a declared worker with no worker_strengths.
+var DefaultWorkerStrengths = []string{"implementation", "testing", "documentation", "refactoring", "review", "general"}
+
+// Parallel reports how many worker runs may use the model at once; 0 means unlimited.
+func (m ModelConfig) Parallel() int {
+	switch {
+	case m.MaxParallel > 0:
+		return m.MaxParallel
+	case m.Kind == ModelKindLlamaServer:
+		return 1
+	default:
+		return 0
+	}
+}
+
+// WorkerModel finds the model entry that declares agentID running model as
+// its worker. With several matches the lowest alias wins.
+func (c *Config) WorkerModel(agentID, model string) (string, ModelConfig, bool) {
+	if agentID == "" || model == "" {
+		return "", ModelConfig{}, false
+	}
+	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
+		mc := c.Models[alias]
+		if mc.WorkerAgent == agentID && mc.WorkerModel == model {
+			return alias, mc, true
+		}
+	}
+	return "", ModelConfig{}, false
+}
+
+// LocalModel picks the model that briefs present as the free local model:
+// the first alias on a local-plan pool that declares a worker, else the
+// first alias on a local-plan pool.
+func (c *Config) LocalModel() (string, ModelConfig, bool) {
+	fallback := ""
+	for _, alias := range slices.Sorted(maps.Keys(c.Models)) {
+		mc := c.Models[alias]
+		if c.Pools[mc.Pool].PlanType != PlanLocal {
+			continue
+		}
+		if mc.WorkerAgent != "" {
+			return alias, mc, true
+		}
+		if fallback == "" {
+			fallback = alias
+		}
+	}
+	if fallback == "" {
+		return "", ModelConfig{}, false
+	}
+	return fallback, c.Models[fallback], true
 }
 
 func boolPtr(v bool) *bool { return &v }
@@ -156,7 +224,7 @@ func Default() *Config {
 				Model:      "local",
 				Pool:       "local-llama",
 				Kind:       ModelKindLlamaServer,
-				TimeoutSec: 120,
+				TimeoutSec: 300,
 			},
 		},
 	}
@@ -423,6 +491,23 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		if v.TimeoutSec > 0 {
 			existing.TimeoutSec = v.TimeoutSec
 		}
+		// A key that is present applies even when empty or zero, so a project
+		// can switch off a worker declared in the global configuration.
+		if metadata.IsDefined("models", k, "context_tokens") {
+			existing.ContextTokens = v.ContextTokens
+		}
+		if metadata.IsDefined("models", k, "max_parallel") {
+			existing.MaxParallel = v.MaxParallel
+		}
+		if metadata.IsDefined("models", k, "worker_agent") {
+			existing.WorkerAgent = strings.TrimSpace(v.WorkerAgent)
+		}
+		if metadata.IsDefined("models", k, "worker_model") {
+			existing.WorkerModel = strings.TrimSpace(v.WorkerModel)
+		}
+		if metadata.IsDefined("models", k, "worker_strengths") {
+			existing.WorkerStrengths = append([]string(nil), v.WorkerStrengths...)
+		}
 		dst.Models[k] = existing
 	}
 }
@@ -480,9 +565,32 @@ func (c *Config) Validate() error {
 			}
 		}
 		if m.TimeoutSec <= 0 {
+			// A local reasoning model spends minutes on a large prompt.
 			m.TimeoutSec = 120
-			c.Models[id] = m
+			if m.Kind == ModelKindLlamaServer {
+				m.TimeoutSec = 300
+			}
 		}
+		if m.ContextTokens < 0 {
+			return fmt.Errorf("model %q has negative context_tokens", id)
+		}
+		if m.MaxParallel < 0 {
+			return fmt.Errorf("model %q has negative max_parallel", id)
+		}
+		switch {
+		case m.WorkerAgent != "" && m.WorkerModel == "":
+			return fmt.Errorf("model %q sets worker_agent without worker_model", id)
+		case m.WorkerAgent == "" && m.WorkerModel != "":
+			return fmt.Errorf("model %q sets worker_model without worker_agent", id)
+		case m.WorkerAgent != "":
+			if _, ok := c.Agents[m.WorkerAgent]; !ok {
+				return fmt.Errorf("model %q references unknown worker_agent %q", id, m.WorkerAgent)
+			}
+			if len(m.WorkerStrengths) == 0 {
+				m.WorkerStrengths = slices.Clone(DefaultWorkerStrengths)
+			}
+		}
+		c.Models[id] = m
 	}
 	return nil
 }

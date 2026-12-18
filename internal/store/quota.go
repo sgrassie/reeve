@@ -90,6 +90,37 @@ func (s *Store) SumUsageSince(ctx context.Context, poolID string, since time.Tim
 	return t, nil
 }
 
+// PlanUsage totals usage events for the pools of one plan type.
+type PlanUsage struct {
+	InputTokens    int64
+	OutputTokens   int64
+	ThinkingTokens int64
+}
+
+// SumUsageByPlanSince totals usage since a time, keyed by the pool's plan
+// type. Usage for a pool that no longer exists is keyed by "".
+func (s *Store) SumUsageByPlanSince(ctx context.Context, since time.Time) (map[string]PlanUsage, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT COALESCE(p.plan_type, ''),
+		   COALESCE(SUM(u.input_tokens), 0), COALESCE(SUM(u.output_tokens), 0), COALESCE(SUM(u.thinking_tokens), 0)
+		 FROM usage_events u LEFT JOIN quota_pools p ON p.id = u.pool_id
+		 WHERE u.created_at >= ? GROUP BY 1`, formatTime(since))
+	if err != nil {
+		return nil, fmt.Errorf("sum usage by plan: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]PlanUsage)
+	for rows.Next() {
+		var plan string
+		var u PlanUsage
+		if err := rows.Scan(&plan, &u.InputTokens, &u.OutputTokens, &u.ThinkingTokens); err != nil {
+			return nil, fmt.Errorf("scan usage by plan: %w", err)
+		}
+		out[plan] = u
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) RecordQuotaSnapshot(ctx context.Context, snap QuotaSnapshot) error {
 	if snap.ObservedAt.IsZero() {
 		snap.ObservedAt = time.Now().UTC()

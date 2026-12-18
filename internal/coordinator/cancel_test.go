@@ -18,11 +18,24 @@ import (
 
 func newTestCoordinator(t *testing.T, maxRuns int, worker *adapter.MockAdapter) (*Coordinator, *store.Project, *store.Session) {
 	t.Helper()
+	return newTestCoordinatorWith(t, maxRuns, worker, nil)
+}
+
+// newTestCoordinatorWith lets a test adjust the configuration before the
+// coordinator is built.
+func newTestCoordinatorWith(t *testing.T, maxRuns int, worker *adapter.MockAdapter, mutate func(*config.Config)) (*Coordinator, *store.Project, *store.Session) {
+	t.Helper()
 	ctx := context.Background()
 	repo := initRepo(t)
 	cfg := config.Default()
 	cfg.Daemon.WorktreeRoot = t.TempDir()
 	cfg.Daemon.MaxConcurrentRuns = maxRuns
+	if mutate != nil {
+		mutate(cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)

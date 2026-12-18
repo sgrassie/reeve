@@ -285,7 +285,9 @@ func injectAntigravityMCP(ctx context.Context, workDir, mcpURL string, ensureExc
 			}
 		}
 	}
-	entry, err := json.Marshal(map[string]string{"serverUrl": mcpURL})
+	// timeoutSeconds replaces both Antigravity's connect limit and its
+	// 180 s per-call limit.
+	entry, err := json.Marshal(map[string]any{"serverUrl": mcpURL, "timeoutSeconds": MCPToolTimeoutSec})
 	if err != nil {
 		return nil, err
 	}

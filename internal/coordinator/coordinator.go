@@ -52,12 +52,23 @@ type Coordinator struct {
 	// not capped: they may block on synchronous delegations, so capping them
 	// could deadlock.
 	workerSlots chan struct{}
+	// localSlots caps worker runs per model alias that declares a worker
+	// (models.<alias>.max_parallel). A run takes its local permit before a
+	// worker slot, so runs queued for a busy local server hold no slot that
+	// a paid worker could use. Model calls never take a permit: the server
+	// queues them itself, and a local worker calling model_complete would
+	// otherwise wait on its own permit.
+	localSlots map[string]chan struct{}
+	// mapDeadline bounds one model_map call, so it returns before the
+	// calling CLI gives up on the tool call.
+	mapDeadline time.Duration
 }
 
 const (
 	defaultRetentionDays     = 30
 	minRetentionDays         = 8
 	defaultMaxConcurrentRuns = 4
+	defaultMapDeadline       = 240 * time.Second
 )
 
 func New(
@@ -89,6 +100,13 @@ func New(
 		maxRuns = defaultMaxConcurrentRuns
 	}
 	c.workerSlots = make(chan struct{}, maxRuns)
+	c.mapDeadline = defaultMapDeadline
+	c.localSlots = make(map[string]chan struct{})
+	for alias, mc := range cfg.Models {
+		if n := mc.Parallel(); mc.WorkerAgent != "" && n > 0 {
+			c.localSlots[alias] = make(chan struct{}, n)
+		}
+	}
 	c.mcp = mcpserver.New(st, c)
 	return c
 }
@@ -363,41 +381,6 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 	return c.store.GetRun(ctx, run.ID)
 }
 
-func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *store.Session) string {
-	var b strings.Builder
-	b.WriteString("You are the primary orchestrator running inside Reeve.\n")
-	b.WriteString("You decide what work is needed and who should do it. Respect the user's constraints and requested assignments. Handle simple questions directly. For substantial work, break the request into bounded tasks, choose suitable workers or model endpoints, and call the delegation tools in this turn. Stop at a plan only when the user requests planning or execution is blocked. Run independent tasks in parallel when useful and respect dependencies.\n")
-	b.WriteString("Use fleet_recommend_agent with each substantial CLI subtask's prompt for ranked recommendations. Check fleet_list_agents for current installed CLI workers, configured model aliases and quota availability. Consider capabilities, task fit and user constraints before selecting a candidate. If a recommended option is unavailable or blocked, choose a suitable available alternative. If none is available, explain the limitation.\n")
-	b.WriteString("Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Pass the chosen agent and model when specified with a prompt containing the scope, inputs, constraints, acceptance criteria and evidence to return. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree.\n")
-	b.WriteString("Use model_list to discover configured endpoints and model_complete for bounded tasks such as summarisation, analysis, or a second opinion. Give the chosen model explicit instructions and expected output. Endpoints receive the prompt and any attached files. Send only relevant context and exclude credentials and secrets.\n")
-	b.WriteString("Collect delegated output before synthesising your answer. For asynchronous work, use fleet_wait to block on several runs, or fleet_task_status to poll one. Inspect changes with workspace_diff and verify results against the acceptance criteria. Request follow-up work when needed and report any remaining limitations. Use memory tools for durable project decisions.\n")
-	if c.cfg.Daemon.MergeApprovalRequired() {
-		b.WriteString("Use workspace_merge when the user requests integration; it queues the merge for the user's approval and does not merge by itself.\n")
-	} else {
-		b.WriteString("Use workspace_merge when the user requests integration; it merges into the base branch immediately. If the tool is not available to you, tell the user so they can merge the worktree themselves.\n")
-	}
-	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
-		b.WriteString("\n")
-		b.WriteString(brief)
-	}
-	if wsList, err := c.store.ListWorkspaces(ctx, sess.ProjectID); err == nil && len(wsList) > 1 {
-		b.WriteString("\n## Active Worktrees\n")
-		for _, ws := range wsList {
-			if ws.IsMain {
-				continue
-			}
-			fmt.Fprintf(&b, "- `%s` (branch `%s`, status=%s, locked=%v)\n", ws.Name, ws.Branch, ws.Status, ws.LockRunID != "")
-		}
-	}
-	return b.String()
-}
-
-func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID string, budget int) string {
-	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
-	instructions := "Use model_list and model_complete when a configured endpoint can help with a bounded subtask. Send only relevant context and exclude credentials and secrets. Review the output before using it."
-	return strings.TrimSpace(instructions + "\n\n" + brief)
-}
-
 // --- mcpserver.ControlPlane implementation ---
 
 func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
@@ -486,6 +469,62 @@ func (c *Coordinator) CompleteModel(ctx context.Context, scope mcpserver.RunScop
 		return nil, err
 	}
 	return res, nil
+}
+
+// MapModel runs one prompt over each file in turn, as separate model calls
+// under the caller's run. A file's failure is recorded in its entry. When the
+// deadline passes, the files not yet done are returned as RemainingFiles so
+// the caller can ask again; cancelling ctx stops the loop with an error.
+func (c *Coordinator) MapModel(ctx context.Context, scope mcpserver.RunScope, in mcpserver.MapInput) (*mcpserver.MapResult, error) {
+	if _, ok := c.cfg.Models[in.Model]; !ok {
+		return nil, fmt.Errorf("unknown model alias %q", in.Model)
+	}
+	if len(in.Files) == 0 {
+		return nil, fmt.Errorf("files is required")
+	}
+	if len(in.Files) > mcpserver.MaxMapFiles {
+		return nil, fmt.Errorf("model_map accepts at most %d files per call, got %d", mcpserver.MaxMapFiles, len(in.Files))
+	}
+	mapCtx, cancel := context.WithTimeout(ctx, c.mapDeadline)
+	defer cancel()
+
+	out := &mcpserver.MapResult{Results: make([]mcpserver.MapFileResult, 0, len(in.Files))}
+	for i, file := range in.Files {
+		if mapCtx.Err() == nil {
+			res, err := c.CompleteModel(mapCtx, scope, models.CompleteRequest{
+				ModelAlias:   in.Model,
+				System:       in.System,
+				Prompt:       in.Prompt,
+				ContextFiles: []string{file},
+				MaxTokens:    in.MaxTokens,
+				JSONMode:     in.JSONMode,
+			})
+			if err == nil {
+				out.InputTokens += res.InputTokens
+				out.OutputTokens += res.OutputTokens
+				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Content: res.Content, Truncated: len(res.TruncatedFiles) > 0})
+				continue
+			}
+			if mapCtx.Err() == nil {
+				out.Results = append(out.Results, mcpserver.MapFileResult{File: file, Error: err.Error()})
+				continue
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		// Out of time. A file that had the whole call to itself and still did
+		// not finish is an error: offering it again would never succeed.
+		rest := in.Files[i:]
+		if i == 0 {
+			out.Results = append(out.Results, mcpserver.MapFileResult{File: file,
+				Error: fmt.Sprintf("timed out after %s: the file is too large or the model too slow for one call", c.mapDeadline)})
+			rest = in.Files[1:]
+		}
+		out.RemainingFiles = append(out.RemainingFiles, rest...)
+		break
+	}
+	return out, nil
 }
 
 func (c *Coordinator) checkFullSafety(agentID, tier string) error {
@@ -583,7 +622,7 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 		}
 	}
 
-	brief := c.buildWorkerSystemBrief(ctx, proj.ID, 3072)
+	brief := c.buildWorkerSystemBrief(ctx, proj.ID, run.AgentID, run.Model, 3072)
 	return c.runWorker(ctx, ad, run, ws, "", brief, req.Async)
 }
 
@@ -605,12 +644,13 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 		return nil, fmt.Errorf("cannot hand off %q: %w (held by %s)", ws.Name, store.ErrWorkspaceLock, ws.LockRunID)
 	}
 
+	toModel := cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel)
 	run, err := c.store.CreateRun(ctx, &store.Run{
 		SessionID:   scope.SessionID,
 		WorkspaceID: ws.ID,
 		ParentRunID: scope.RunID,
 		AgentID:     ad.ID(),
-		Model:       cmp.Or(req.Model, c.cfg.Agents[ad.ID()].DefaultModel),
+		Model:       toModel,
 		Role:        store.RoleWorker,
 		SafetyTier:  config.SafetyWorktreeAuto,
 		Status:      store.RunRunning,
@@ -645,8 +685,12 @@ func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req
 	if err != nil {
 		return nil, c.finishRun(run, ws, "", "", err)
 	}
-	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, 2048)
+	brief := c.buildWorkerSystemBrief(ctx, scope.ProjectID, ad.ID(), toModel, 2048)
 	systemAppend := strings.TrimSpace(brief + "\n\n" + packet)
+
+	if _, toLocal := c.isLocalWorker(ad.ID(), toModel); !toLocal {
+		c.markLocalRunsEscalated(ctx, ws.ID, run.ID)
+	}
 
 	c.bus.PublishRunEvent(ctx, scope.SessionID, run.ID, "handoff", map[string]any{
 		"workspace":     ws.Name,
@@ -784,8 +828,38 @@ func (c *Coordinator) MessageWorker(ctx context.Context, scope mcpserver.RunScop
 			return nil, c.finishRun(run, ws, "", "", err)
 		}
 	}
-	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, 2048)
+	brief := c.buildWorkerSystemBrief(ctx, ws.ProjectID, run.AgentID, run.Model, 2048)
 	return c.runWorker(ctx, ad, run, ws, prev.ExternalID, brief, false)
+}
+
+// markLocalRunsEscalated records that the local worker's work in a worktree
+// was handed to a different kind of agent, which means it fell short; routing
+// learns from that. It marks the first run of the unbroken series of local
+// worker runs that precedes the handoff run: the delegated task, whose prompt
+// says which kind of task failed. Corrections sent to it afterwards are left
+// alone, so one failed task counts once and under its own kind.
+func (c *Coordinator) markLocalRunsEscalated(ctx context.Context, workspaceID, handoffRunID string) {
+	runs, err := c.store.ListRunsByWorkspace(ctx, workspaceID, 50)
+	if err != nil {
+		slog.Warn("record escalation", "workspace", workspaceID, "err", err)
+		return
+	}
+	var root *store.Run
+	for _, prev := range runs { // newest first
+		if prev.ID == handoffRunID || prev.Role != store.RoleWorker {
+			continue
+		}
+		if _, local := c.isLocalWorker(prev.AgentID, prev.Model); !local {
+			break
+		}
+		root = prev
+	}
+	if root == nil {
+		return
+	}
+	if err := c.store.MarkRunEscalated(ctx, root.ID); err != nil {
+		slog.Warn("record escalation", "run", root.ID, "err", err)
+	}
 }
 
 // runWorker owns the worker context and any write lock through checkpoint and teardown.
@@ -1105,8 +1179,13 @@ func (c *Coordinator) executeRun(
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	pool := c.runPool(ad, run.Model)
 	if run.Role == store.RoleWorker {
-		release, err := c.acquireWorkerSlot(ctx, run, ws)
+		var gates []chan struct{}
+		if alias, ok := c.isLocalWorker(ad.ID(), run.Model); ok && c.localSlots[alias] != nil {
+			gates = append(gates, c.localSlots[alias])
+		}
+		release, err := c.acquireWorkerSlots(ctx, run, ws, append(gates, c.workerSlots)...)
 		if err != nil {
 			return nil, err
 		}
@@ -1157,24 +1236,24 @@ func (c *Coordinator) executeRun(
 		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
 	}, func(ev adapter.StreamEvent) {
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, ev.Kind, ev)
-		if ev.RateLimit != nil && ad.Pool() != "" {
+		if ev.RateLimit != nil && pool != "" {
 			_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
-				PoolID:         ad.Pool(),
+				PoolID:         pool,
 				WindowKind:     ev.RateLimit.WindowKind,
 				UtilizationPct: ev.RateLimit.UtilizationPct,
 				ResetsAt:       ev.RateLimit.ResetsAt,
 				Source:         ev.RateLimit.Source,
 				RawMetaJSON:    ev.RateLimit.RawMetaJSON,
 			})
-			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": ad.Pool()})
+			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": pool})
 		}
 	})
 	durMS := time.Since(start).Milliseconds()
 
 	if res != nil {
-		if ad.Pool() != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
+		if pool != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
 			_ = c.quota.RecordUsage(context.Background(), store.UsageEvent{
-				PoolID:           ad.Pool(),
+				PoolID:           pool,
 				AgentID:          ad.ID(),
 				Model:            run.Model,
 				ProjectID:        ws.ProjectID,
@@ -1186,12 +1265,12 @@ func (c *Coordinator) executeRun(
 				CacheWriteTokens: res.Usage.CacheWriteTokens,
 				DurationMS:       durMS,
 			})
-			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": ad.Pool()})
+			c.bus.Publish("quota.updated", run.SessionID, map[string]any{"pool_id": pool})
 		}
 		for _, rl := range res.RateLimits {
-			if ad.Pool() != "" {
+			if pool != "" {
 				_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
-					PoolID:         ad.Pool(),
+					PoolID:         pool,
 					WindowKind:     rl.WindowKind,
 					UtilizationPct: rl.UtilizationPct,
 					ResetsAt:       rl.ResetsAt,
@@ -1247,21 +1326,55 @@ func (c *Coordinator) finishRun(run *store.Run, ws *store.Workspace, externalID,
 	return runErr
 }
 
-// acquireWorkerSlot blocks until a worker slot is free (daemon.max_concurrent_runs)
-// or ctx is cancelled. The returned function releases the slot.
-func (c *Coordinator) acquireWorkerSlot(ctx context.Context, run *store.Run, ws *store.Workspace) (func(), error) {
-	select {
-	case c.workerSlots <- struct{}{}:
-	default:
-		c.publishRunStatus(run, ws, store.RunQueued)
-		select {
-		case c.workerSlots <- struct{}{}:
-			c.publishRunStatus(run, ws, store.RunRunning)
-		case <-ctx.Done():
-			return nil, ctx.Err()
+// isLocalWorker reports whether agentID running model is a worker declared
+// by a model entry, and which alias declares it.
+func (c *Coordinator) isLocalWorker(agentID, model string) (string, bool) {
+	alias, _, ok := c.cfg.WorkerModel(agentID, model)
+	return alias, ok
+}
+
+// runPool is the quota pool a run's usage belongs to: the declaring model's
+// pool for a declared worker, else the adapter's own pool.
+func (c *Coordinator) runPool(ad adapter.AgentAdapter, model string) string {
+	if _, mc, ok := c.cfg.WorkerModel(ad.ID(), model); ok && mc.Pool != "" {
+		return mc.Pool
+	}
+	return ad.Pool()
+}
+
+// acquireWorkerSlots takes one permit from each gate in order, blocking until
+// all are held or ctx is cancelled. It publishes "queued" once if it has to
+// wait and "running" when it stops waiting. The returned function releases
+// every permit.
+func (c *Coordinator) acquireWorkerSlots(ctx context.Context, run *store.Run, ws *store.Workspace, gates ...chan struct{}) (func(), error) {
+	held := make([]chan struct{}, 0, len(gates))
+	release := func() {
+		for _, g := range held {
+			<-g
 		}
 	}
-	return func() { <-c.workerSlots }, nil
+	queued := false
+	for _, gate := range gates {
+		select {
+		case gate <- struct{}{}:
+		default:
+			if !queued {
+				queued = true
+				c.publishRunStatus(run, ws, store.RunQueued)
+			}
+			select {
+			case gate <- struct{}{}:
+			case <-ctx.Done():
+				release()
+				return nil, ctx.Err()
+			}
+		}
+		held = append(held, gate)
+	}
+	if queued {
+		c.publishRunStatus(run, ws, store.RunRunning)
+	}
+	return release, nil
 }
 
 func checkpointID(cp *store.Checkpoint) string {

@@ -87,6 +87,7 @@ func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(Stream
 			}
 			env[codexMCPTokenEnv] = token
 		}
+		args = append(args, "-c", fmt.Sprintf("mcp_servers.reeve.tool_timeout_sec=%d", MCPToolTimeoutSec))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)

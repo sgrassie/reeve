@@ -46,6 +46,15 @@ export interface QuotaPool {
   soft_limit_7d: number
 }
 
+export interface OffloadSummary {
+  local_tokens: number
+  local_generated: number
+  paid_generated: number
+  local_share_pct: number | null
+}
+
+export type OffloadWindows = Record<string, OffloadSummary>
+
 export interface PoolStatus {
   pool: QuotaPool
   windows: Record<string, WindowStatus>

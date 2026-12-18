@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,6 +27,9 @@ func (recordingRecommendationPlane) RecommendFleetAgent(_ context.Context, proje
 
 func (stubControlPlane) ListModels() []models.ModelInfo { return nil }
 func (stubControlPlane) CompleteModel(context.Context, RunScope, models.CompleteRequest) (*models.CompleteResponse, error) {
+	return nil, nil
+}
+func (stubControlPlane) MapModel(context.Context, RunScope, MapInput) (*MapResult, error) {
 	return nil, nil
 }
 func (stubControlPlane) ListAgents(context.Context) (any, error) { return nil, nil }
@@ -382,5 +386,80 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 				t.Fatalf("%s (merge approval %v): allowlist %v, scoped tools %v", role, mergeNeedsApproval, got, want)
 			}
 		}
+	}
+}
+
+type modelPlane struct {
+	stubControlPlane
+	gotMap   MapInput
+	gotScope RunScope
+}
+
+func (p *modelPlane) ListModels() []models.ModelInfo {
+	return []models.ModelInfo{{Alias: "local-llama", Free: true, ContextTokens: 50176}}
+}
+
+func (p *modelPlane) CompleteModel(context.Context, RunScope, models.CompleteRequest) (*models.CompleteResponse, error) {
+	return &models.CompleteResponse{Content: "ok", TruncatedFiles: []string{"big.log"}}, nil
+}
+
+func (p *modelPlane) MapModel(_ context.Context, scope RunScope, in MapInput) (*MapResult, error) {
+	p.gotMap, p.gotScope = in, scope
+	return &MapResult{Results: []MapFileResult{{File: "a.go", Content: "sum"}}, RemainingFiles: []string{"b.go"}}, nil
+}
+
+func TestModelToolsForWorkers(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	plane := &modelPlane{}
+	m := New(st, plane)
+	tok := m.RegisterRun(RunScope{ProjectID: "p", RunID: "run_w", AgentID: "codex", Role: store.RoleWorker})
+	srv, _ := m.ScopedServer(tok)
+	sess := connectInMemory(t, srv)
+
+	tools, err := sess.ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptions := map[string]string{}
+	for _, tool := range tools.Tools {
+		descriptions[tool.Name] = tool.Description
+	}
+	for _, name := range []string{"model_list", "model_complete", "model_map"} {
+		if descriptions[name] == "" {
+			t.Fatalf("worker token lacks %s", name)
+		}
+	}
+	if d := descriptions["model_map"]; !strings.Contains(d, "remaining_files") || !strings.Contains(d, "40") {
+		t.Errorf("model_map description must explain remaining_files and the file cap: %q", d)
+	}
+	if d := descriptions["model_complete"]; !strings.Contains(d, "free") || !strings.Contains(d, "truncated_files") {
+		t.Errorf("model_complete description must mention free models and truncated_files: %q", d)
+	}
+
+	text := func(name string, args map[string]any) string {
+		t.Helper()
+		res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %+v", name, err, res)
+		}
+		return res.Content[0].(*mcp.TextContent).Text
+	}
+	if out := text("model_complete", map[string]any{"model": "local-llama", "prompt": "p"}); !strings.Contains(out, `"truncated_files":["big.log"]`) {
+		t.Errorf("model_complete result lacks truncated_files: %s", out)
+	}
+	out := text("model_map", map[string]any{"model": "local-llama", "prompt": "summarise", "files": []string{"a.go", "b.go"}, "json_mode": true})
+	if !strings.Contains(out, `"remaining_files":["b.go"]`) || !strings.Contains(out, `"file":"a.go"`) {
+		t.Errorf("model_map result = %s", out)
+	}
+	if plane.gotMap.Model != "local-llama" || plane.gotMap.Prompt != "summarise" || !slices.Equal(plane.gotMap.Files, []string{"a.go", "b.go"}) || !plane.gotMap.JSONMode {
+		t.Errorf("model_map input = %+v", plane.gotMap)
+	}
+	if plane.gotScope.RunID != "run_w" {
+		t.Errorf("model_map scope came from arguments, not the token: %+v", plane.gotScope)
 	}
 }

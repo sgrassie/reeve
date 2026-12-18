@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -473,7 +474,19 @@ func cmdQuota(ctx context.Context, coord *coordinator.Coordinator, args []string
 				ps.Pool.ID, ps.Pool.PlanType, ws.WindowKind, ws.Usage.TotalTokens, utilStr, resetStr, ws.Source)
 		}
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(summary, func(ps quota.PoolStatus) bool { return ps.Pool.PlanType == config.PlanLocal }) {
+		return nil
+	}
+	offload, err := coord.Quota().OffloadWindows(ctx)
+	if err != nil {
+		return err
+	}
+	fmt.Println()
+	fmt.Println(quota.FormatOffloadLine(offload["24h"], offload["7d"]))
+	return nil
 }
 
 func cmdMemory(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gitwt.Manager, cwd string, args []string) error {

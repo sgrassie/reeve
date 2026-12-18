@@ -202,3 +202,7 @@ CREATE INDEX IF NOT EXISTS idx_pending_merges_workspace ON pending_merges(worksp
 CREATE INDEX IF NOT EXISTS idx_runs_session_ended ON runs(session_id, ended_at);
 CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 `
+
+const schemaV5 = `
+ALTER TABLE runs ADD COLUMN escalated_at TEXT;
+`

@@ -103,9 +103,16 @@ func TestAPIHealthSessionPromptAndQuotaCalibrate(t *testing.T) {
 		t.Fatalf("quota expected 200, got %d", rec.Code)
 	}
 	var qResp struct {
-		Pools []quota.PoolStatus `json:"pools"`
+		Pools   []quota.PoolStatus              `json:"pools"`
+		Offload map[string]quota.OffloadSummary `json:"offload"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &qResp)
+	for _, window := range []string{"24h", "7d"} {
+		got, ok := qResp.Offload[window]
+		if !ok || got.PaidGenerated != 50 || got.LocalGenerated != 0 {
+			t.Fatalf("offload[%s] = %+v (present %v), want the seeded paid output", window, got, ok)
+		}
+	}
 	found := false
 	for _, p := range qResp.Pools {
 		if p.Pool.ID == "claude-sub" {

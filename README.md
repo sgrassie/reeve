@@ -119,6 +119,35 @@ Model strengths can be configured per agent in `.reeve/config.toml` or the globa
 
 Use the model ID from the agent's `default_model` or `model_choices`, or an empty string for its native default. Task kinds are `architecture`, `debugging`, `testing`, `review`, `refactoring`, `documentation`, `frontend`, `implementation` and `general`.
 
+## Saving paid tokens with a local model
+
+A subscription is a limited token budget. A model on your own `llama-server` costs nothing per token. Reeve sends work to the local model wherever it can do the job, at three levels.
+
+- **As a worker.** Declare which CLI can drive the local model (see below). `fleet_recommend_agent` then ranks that worker first for implementation, testing, documentation, refactoring and review tasks, and marks it `free`. The orchestrator is told to plan in small tasks that name their files, delegate those locally, check each result, send one correction if needed, and only then hand the worktree to a paid agent. A handoff from the local worker to a paid agent counts against the local worker for that kind of task, so Reeve stops proposing it first where it keeps falling short: after three such tasks of one kind with fewer than half succeeding, a paid agent ranks first for that kind.
+- **As a helper.** Paid workers, and any sub-agents they start, are told to send large files, logs and diffs to `model_complete` or `model_map` for summaries, triage and first-pass review instead of reading them with their own tokens. `model_map` runs one prompt over up to 40 files in a single tool call.
+- **In the open.** `reeve quota` and the Web UI's quota view show the share of generated tokens (output and thinking) that the local model handled over the last 24 hours and 7 days.
+
+Reeve gives this guidance only while the local server answered its most recent probe, so agents are never told to call a server that is down. Local worker runs are booked to the local pool and run one at a time by default, to match a single `llama-server` slot; queued local runs do not hold up paid workers. Reeve can instruct sub-agents and give them the tools, but cannot check what they do.
+
+To declare a local worker, first add your `llama-server` to the CLI as a provider. For OpenCode, add an OpenAI-compatible provider for the server's `/v1` URL to `~/.config/opencode/opencode.json`. Then tell Reeve which agent and model string reach it:
+
+```toml
+[models.local-llama]
+base_url = "http://127.0.0.1:8080/v1"
+model = "qwen4"
+pool = "local-llama"
+kind = "llama_server"
+worker_agent = "opencode"        # the CLI that drives this model as a worker
+worker_model = "llamacpp/qwen4"  # the model string that CLI expects: <provider>/<model>
+context_tokens = 50176           # optional: 0 takes n_ctx from the server
+max_parallel = 1                 # optional: 1 by default for llama_server
+worker_strengths = ["implementation", "testing", "documentation", "refactoring", "review", "general"]  # optional: this is the default
+```
+
+A project's `.reeve/config.toml` can switch the worker off for that repository by setting `worker_agent = ""` and `worker_model = ""`.
+
+A local worker suits small, well-scoped tasks. In testing, a 35B model with a 50k context completed a four-file change with tests in about eight minutes and used two thirds of its context, so keep design work and wide changes for a paid agent.
+
 ## Configuration
 
 Reeve loads built-in defaults, overlays `~/.config/reeve/config.toml` if present, and overlays `.reeve/config.toml` inside the active repository.
@@ -211,7 +240,7 @@ plan_type = "api"
 
 The session's explicit CLI model takes precedence over `default_model`, followed by the CLI's own default. `model_choices` supplies suggestions and permits custom IDs. Project settings override global settings. Set the named environment variable in the daemon's environment for authenticated endpoints.
 
-Native CLI session resumption can retain CLI state. Clearing a model override to return to the CLI default starts a fresh native session when needed. The Reeve history and workspaces remain available. `model_list` lists configured endpoint aliases and `model_complete` sends a bounded completion to an endpoint. CLI model selectors choose the model used by a coding CLI and use that CLI's authentication.
+Native CLI session resumption can retain CLI state. Clearing a model override to return to the CLI default starts a fresh native session when needed. The Reeve history and workspaces remain available. `model_list` lists configured endpoint aliases with each one's context size, whether it is free and whether its server is reachable. `model_complete` sends a bounded completion to an endpoint, and `model_map` runs one prompt over many files. Attached files share 60% of the model's context; the result lists any file that was cut (`truncated_files`) or left out (`omitted_files`). A `llama_server` model has a default `timeout_sec` of 300. CLI model selectors choose the model used by a coding CLI and use that CLI's authentication.
 
 ## Development and testing
 
@@ -227,6 +256,12 @@ Run build-tagged live smoke tests against your locally installed `claude`, `open
 
 ```sh
 go test -tags=smoke -v ./internal/adapter
+```
+
+To check a declared local worker end to end (OpenCode driving `llama-server`, usage booked to the local pool, and `model_map`), run the coordinator smoke test. It spends no subscription tokens. `REEVE_SMOKE_LOCAL_URL`, `REEVE_SMOKE_LOCAL_MODEL` and `REEVE_SMOKE_WORKER_MODEL` override the defaults (`http://127.0.0.1:8080`, `qwen4`, `llamacpp/qwen4`).
+
+```sh
+go test -tags=smoke -run TestSmokeLocalWorker -v ./internal/coordinator
 ```
 
 With Node.js 20 or later, rebuild the embedded Vue 3 Web UI after editing files under `web/`.

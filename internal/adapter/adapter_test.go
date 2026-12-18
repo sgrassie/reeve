@@ -2,6 +2,7 @@ package adapter
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,7 +21,7 @@ func TestCodexResumeArguments(t *testing.T) {
 		MCPURL:           "http://127.0.0.1/mcp/test",
 		Prompt:           "second turn",
 	})
-	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\n--\nsecond turn\n"
+	want := "exec\n--sandbox\nread-only\nresume\nnative-session\n--json\n-m\ncustom-model\n-c\nmcp_servers.reeve.url=\"http://127.0.0.1/mcp/\"\n-c\nmcp_servers.reeve.bearer_token_env_var=\"REEVE_MCP_TOKEN\"\n-c\nmcp_servers.reeve.tool_timeout_sec=1900\n--\nsecond turn\n"
 	if args != want {
 		t.Fatalf("unexpected Codex resume arguments:\n%s", args)
 	}
@@ -171,6 +172,50 @@ func TestSplitMCPURLKeepsTokenOutOfURL(t *testing.T) {
 	base, tok = splitMCPURL("http://127.0.0.1:7420/other")
 	if base != "http://127.0.0.1:7420/other" || tok != "" {
 		t.Fatalf("unexpected split for non-mcp URL: %q %q", base, tok)
+	}
+}
+
+func TestClaudeMCPIdleTimeoutRaised(t *testing.T) {
+	env := claudeEnv(nil, nil, true)
+	if env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] != "1900000" {
+		t.Fatalf("env = %v, want the idle timeout raised to 1,900,000 ms", env)
+	}
+	env = claudeEnv(map[string]string{"CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT": "5"}, map[string]string{"X": "1"}, true)
+	if env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] != "5" || env["X"] != "1" {
+		t.Fatalf("user-configured value overwritten: %v", env)
+	}
+	if env := claudeEnv(nil, nil, false); env != nil {
+		t.Fatalf("env set without an MCP server: %v", env)
+	}
+	// A value exported in the daemon's own environment is the user's too.
+	t.Setenv("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "7")
+	if env := claudeEnv(nil, nil, true); env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"] != "" {
+		t.Fatalf("value from the daemon environment would be overwritten: %v", env)
+	}
+}
+
+func TestAntigravityMCPEntryRaisesToolTimeout(t *testing.T) {
+	dir := t.TempDir()
+	cleanup, err := injectAntigravityMCP(t.Context(), dir, "http://localhost/mcp/tok", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cleanup() }()
+	raw, err := os.ReadFile(filepath.Join(dir, ".agents", agyConfigName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		MCPServers map[string]struct {
+			ServerURL      string `json:"serverUrl"`
+			TimeoutSeconds int    `json:"timeoutSeconds"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.MCPServers["reeve"]; got.ServerURL != "http://localhost/mcp/tok" || got.TimeoutSeconds != 1900 {
+		t.Fatalf("reeve entry = %+v", got)
 	}
 }
 

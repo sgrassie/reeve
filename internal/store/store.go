@@ -98,6 +98,7 @@ func (s *Store) migrate() error {
 		{2, schemaV2},
 		{3, schemaV3},
 		{4, schemaV4},
+		{5, schemaV5},
 	}
 	for _, m := range migrations {
 		var count int
@@ -111,7 +112,20 @@ func (s *Store) migrate() error {
 		if err != nil {
 			return fmt.Errorf("begin migration v%d: %w", m.version, err)
 		}
-		if _, err := tx.Exec(m.ddl); err != nil {
+		ddl := m.ddl
+		if m.version == 5 {
+			// Two branches each shipped a v4. A database that took the
+			// escalated_at v4 already has the column but not the indexes.
+			var have int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM pragma_table_info('runs') WHERE name = 'escalated_at'`).Scan(&have); err != nil {
+				tx.Rollback()
+				return fmt.Errorf("check schema v%d: %w", m.version, err)
+			}
+			if have > 0 {
+				ddl = schemaV4
+			}
+		}
+		if _, err := tx.Exec(ddl); err != nil {
 			tx.Rollback()
 			return fmt.Errorf("apply schema v%d: %w", m.version, err)
 		}
@@ -620,7 +634,7 @@ func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, lim
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
-		 FROM runs WHERE workspace_id = ? ORDER BY started_at DESC LIMIT ?`, workspaceID, limit)
+		 FROM runs WHERE workspace_id = ? ORDER BY started_at DESC, rowid DESC LIMIT ?`, workspaceID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list runs by workspace: %w", err)
 	}
@@ -634,6 +648,17 @@ func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, lim
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// MarkRunEscalated records that a run's work was handed to a different kind
+// of agent to finish. Routing counts an escalated run as a failure even
+// though the run itself exited cleanly.
+func (s *Store) MarkRunEscalated(ctx context.Context, runID string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET escalated_at = ? WHERE id = ? AND escalated_at IS NULL`,
+		formatTime(time.Now().UTC()), runID); err != nil {
+		return fmt.Errorf("mark run escalated: %w", err)
+	}
+	return nil
 }
 
 func (s *Store) UpdateRunStatus(ctx context.Context, runID, status, externalID, finalOutput, errText string, ended bool) error {

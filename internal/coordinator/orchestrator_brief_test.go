@@ -34,7 +34,7 @@ func TestOrchestratorBriefDelegationGuidance(t *testing.T) {
 	if !called {
 		t.Fatal("orchestrator adapter was not called")
 	}
-	worker := c.buildWorkerSystemBrief(context.Background(), sess.ProjectID, 2048)
+	worker := c.buildWorkerSystemBrief(context.Background(), sess.ProjectID, "codex", "", 2048)
 	for _, forbidden := range []string{"fleet_recommend_agent", "fleet_delegate"} {
 		if strings.Contains(worker, forbidden) {
 			t.Errorf("worker received orchestrator guidance %q: %s", forbidden, worker)
