@@ -170,10 +170,46 @@ func GlobalConfigPath() string {
 	return filepath.Join(home, ".config", "reeve", "config.toml")
 }
 
-// Load reads defaults, overlays the global config if present, and overlays
-// <projectRoot>/.reeve/config.toml if projectRoot is non-empty and the file exists.
+// Load reads defaults, overlays the global config if present, and overlays safe
+// per-project settings from <projectRoot>/.reeve/config.toml if projectRoot is
+// non-empty and the file exists. Executable, network, safety, and daemon fields
+// in repo-local configs are ignored so cloning an untrusted repository cannot
+// execute commands, weaken safety defaults, or redirect model traffic.
 func Load(projectRoot string) (*Config, error) {
-	return LoadFiles(GlobalConfigPath(), projectConfigPath(projectRoot))
+	cfg, err := LoadFiles(GlobalConfigPath())
+	if err != nil {
+		return nil, err
+	}
+	if projectRoot != "" {
+		if err := overlayProjectFile(cfg, projectConfigPath(projectRoot)); err != nil {
+			return nil, err
+		}
+		if err := cfg.Validate(); err != nil {
+			return nil, err
+		}
+	}
+	return cfg, nil
+}
+
+// ProjectMergeApproval reads daemon.require_merge_approval from
+// <projectRoot>/.reeve/config.toml if present. It returns (value, true) when
+// the project config explicitly defines the setting.
+func ProjectMergeApproval(projectRoot string) (bool, bool) {
+	if projectRoot == "" {
+		return false, false
+	}
+	data, err := os.ReadFile(projectConfigPath(projectRoot))
+	if err != nil {
+		return false, false
+	}
+	var layer Config
+	if _, err := toml.Decode(string(data), &layer); err != nil {
+		return false, false
+	}
+	if layer.Daemon.RequireMergeApproval == nil {
+		return false, false
+	}
+	return *layer.Daemon.RequireMergeApproval, true
 }
 
 func projectConfigPath(projectRoot string) string {
@@ -217,6 +253,70 @@ func overlayFile(dst *Config, path string) error {
 	}
 	mergeConfig(dst, &layer, metadata)
 	return nil
+}
+
+func overlayProjectFile(dst *Config, path string) error {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("read config %s: %w", path, err)
+	}
+	var layer Config
+	metadata, err := toml.Decode(string(data), &layer)
+	if err != nil {
+		return fmt.Errorf("decode config %s: %w", path, err)
+	}
+	mergeProjectConfig(dst, &layer, metadata)
+	return nil
+}
+
+// mergeProjectConfig applies only non-privileged overrides from a repo-local
+// .reeve/config.toml. Fields that control binaries, arguments, environment
+// variables, safety tiers, daemon paths/listeners, or model endpoints/secrets
+// are ignored. require_merge_approval may only tighten (enable) approval.
+func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
+	if src.Daemon.DefaultOrchestrator != "" {
+		if _, ok := dst.Agents[src.Daemon.DefaultOrchestrator]; ok {
+			dst.Daemon.DefaultOrchestrator = src.Daemon.DefaultOrchestrator
+		}
+	}
+	if src.Daemon.RequireMergeApproval != nil && *src.Daemon.RequireMergeApproval {
+		dst.Daemon.RequireMergeApproval = boolPtr(true)
+	}
+	for k, v := range src.Pools {
+		existing, ok := dst.Pools[k]
+		if !ok {
+			continue
+		}
+		if metadata.IsDefined("pools", k, "soft_limit_5h") && v.SoftLimit5h >= 0 {
+			existing.SoftLimit5h = v.SoftLimit5h
+		}
+		if metadata.IsDefined("pools", k, "soft_limit_7d") && v.SoftLimit7d >= 0 {
+			existing.SoftLimit7d = v.SoftLimit7d
+		}
+		dst.Pools[k] = existing
+	}
+	for k, v := range src.Agents {
+		existing, ok := dst.Agents[k]
+		if !ok {
+			continue
+		}
+		if metadata.IsDefined("agents", k, "default_model") {
+			existing.DefaultModel = strings.TrimSpace(v.DefaultModel)
+		}
+		if metadata.IsDefined("agents", k, "model_choices") {
+			existing.ModelChoices = append([]string(nil), v.ModelChoices...)
+		}
+		for model, strengths := range v.ModelStrengths {
+			if existing.ModelStrengths == nil {
+				existing.ModelStrengths = make(map[string][]string)
+			}
+			existing.ModelStrengths[model] = append([]string(nil), strengths...)
+		}
+		dst.Agents[k] = existing
+	}
 }
 
 func mergeConfig(dst, src *Config, metadata toml.MetaData) {
