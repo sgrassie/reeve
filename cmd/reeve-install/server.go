@@ -267,7 +267,9 @@ func (s *server) launch(executable string) error {
 			}
 			return fmt.Errorf("PID %d stopped before passing health check: %w (log %s)", cmd.Process.Pid, err, log.Name())
 		case <-ctx.Done():
-			_ = cmd.Process.Kill()
+			if cmd.Process != nil && cmd.Process.Pid > 1 {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
 			<-done
 			return fmt.Errorf("PID %d did not pass health check: %v (log %s)", cmd.Process.Pid, lastErr, log.Name())
 		case <-tick.C:
