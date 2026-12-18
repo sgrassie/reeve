@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -52,7 +53,11 @@ func New(baseURL string) *Client {
 func (c *Client) WithHTTPClient(hc *http.Client) *Client {
 	if hc != nil {
 		c.httpClient = hc
-		c.sseClient = hc
+		// Preserve Transport/Jar/CheckRedirect while keeping SSE and long prompts
+		// bounded by their request context instead of a short client timeout.
+		sseCopy := *hc
+		sseCopy.Timeout = 0
+		c.sseClient = &sseCopy
 	}
 	return c
 }
@@ -377,6 +382,9 @@ func (c *Client) StreamEvents(ctx context.Context, sessionID string) (<-chan eve
 			}
 		}
 		flush()
+		if err := scanner.Err(); err != nil && ctx.Err() == nil {
+			slog.Warn("SSE stream scan error", "session_id", sessionID, "err", err)
+		}
 	}()
 	return ch, nil
 }
@@ -409,9 +417,13 @@ func (c *Client) doJSONWith(hc *http.Client, ctx context.Context, method, path s
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	const maxResponseBytes = 8 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		return fmt.Errorf("read response %s %s: %w", method, path, err)
+	}
+	if len(raw) > maxResponseBytes {
+		return fmt.Errorf("response %s %s exceeds %d byte limit", method, path, maxResponseBytes)
 	}
 	if resp.StatusCode >= 300 {
 		var errPayload struct {
