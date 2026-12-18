@@ -53,6 +53,7 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 	if err != nil {
 		slog.Warn("recovery: list run processes", "err", err)
 	}
+	stillAlive := make(map[string]bool)
 	for _, p := range procs {
 		// Only signal a process whose start time matches the recorded one, so
 		// a recycled pid is never touched.
@@ -68,6 +69,7 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 		}
 		if err := adapter.TerminateGroup(p.PID, 2*time.Second); err != nil {
 			slog.Warn("recovery: terminate agent process", "run", p.RunID, "pid", p.PID, "err", err)
+			stillAlive[p.RunID] = true
 			continue
 		}
 		stats.ProcessesKilled++
@@ -78,6 +80,11 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 		slog.Warn("recovery: list locked workspaces", "err", err)
 	}
 	for _, ws := range locked {
+		if stillAlive[ws.LockRunID] {
+			slog.Warn("recovery: keeping workspace locked because owning process could not be terminated",
+				"workspace", ws.ID, "run", ws.LockRunID)
+			continue
+		}
 		if !ws.IsMain {
 			if _, statErr := os.Stat(ws.Path); statErr == nil {
 				if _, err := c.git.Checkpoint(ctx, ws, ws.LockRunID, "recovered after daemon restart"); err != nil {
@@ -103,6 +110,9 @@ func (c *Coordinator) RecoverInterrupted(ctx context.Context) RecoveryStats {
 		stats.SessionsReset = int(n)
 	}
 	for _, p := range procs {
+		if stillAlive[p.RunID] {
+			continue
+		}
 		if err := st.DeleteRunProcess(ctx, p.RunID); err != nil {
 			slog.Warn("recovery: delete run process record", "run", p.RunID, "err", err)
 		}
