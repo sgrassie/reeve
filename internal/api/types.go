@@ -88,11 +88,18 @@ type SessionResponse struct {
 
 type PromptRequest struct {
 	Prompt string `json:"prompt"`
+	// Async returns the running run at once instead of holding the request
+	// open for the whole turn (prompt endpoint only).
+	Async bool `json:"async,omitempty"`
 }
 
 type SwitchOrchestratorRequest struct {
 	Agent string `json:"agent"`
 	Model string `json:"model,omitempty"`
+}
+
+type RunListResponse struct {
+	Runs []*store.Run `json:"runs"`
 }
 
 type RunResponse struct {

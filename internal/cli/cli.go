@@ -1,0 +1,165 @@
+// Package cli implements Reeve's scriptable subcommands (ls, events, prompt,
+// run read, wait). They talk to a running reeved over its HTTP/SSE API and
+// never open the database themselves.
+package cli
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"slices"
+	"time"
+
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/store"
+)
+
+// Exit codes returned through ExitError. Any other error exits with 1.
+const (
+	ExitGeneral      = 1
+	ExitRunFailed    = 2
+	ExitRunCancelled = 3
+	ExitUsage        = 64
+	ExitTimeout      = 124
+)
+
+// ExitError carries the process exit code for a failed command.
+type ExitError struct {
+	Code int
+	Err  error
+}
+
+func (e *ExitError) Error() string { return e.Err.Error() }
+func (e *ExitError) Unwrap() error { return e.Err }
+
+func usageError(format string, args ...any) error {
+	return &ExitError{Code: ExitUsage, Err: fmt.Errorf(format, args...)}
+}
+
+// Daemon is the part of the daemon API these commands use. *client.Client
+// satisfies it.
+type Daemon interface {
+	ListProjects(ctx context.Context) ([]*store.Project, error)
+	ListSessions(ctx context.Context, projectID string) ([]*store.Session, error)
+	ListWorkspaces(ctx context.Context, projectID string) ([]*store.Workspace, error)
+	ListMerges(ctx context.Context, projectID, status string) ([]*store.PendingMerge, error)
+	ListActiveRuns(ctx context.Context) ([]*store.Run, error)
+	StartPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error)
+	GetRun(ctx context.Context, runID string) (*store.Run, error)
+	ListRunEvents(ctx context.Context, runID string) ([]*store.RunEvent, error)
+	WaitRun(ctx context.Context, runID string, interval time.Duration) (*store.Run, error)
+	StreamEvents(ctx context.Context, sessionID string) (<-chan events.Envelope, error)
+}
+
+// App runs the scriptable commands against a daemon.
+type App struct {
+	Daemon Daemon
+	Out    io.Writer
+	// Cwd selects the project for `ls` without --all.
+	Cwd string
+	// PollInterval is how often waits check a run; zero means 500ms.
+	PollInterval time.Duration
+}
+
+// Commands lists the top-level commands App.Run handles.
+var Commands = []string{"ls", "events", "prompt", "run", "wait"}
+
+// Handles reports whether App.Run handles the top-level command.
+func Handles(command string) bool {
+	for _, c := range Commands {
+		if c == command {
+			return true
+		}
+	}
+	return false
+}
+
+// Run executes one command, args[0] being its name.
+func (a *App) Run(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError("missing command")
+	}
+	rest := args[1:]
+	switch args[0] {
+	case "ls":
+		return a.ls(ctx, rest)
+	case "events":
+		return a.events(ctx, rest)
+	case "prompt":
+		return a.prompt(ctx, rest)
+	case "run":
+		if len(rest) == 0 || rest[0] != "read" {
+			return usageError("usage: reeve run read <run_id> [--events] [--json]")
+		}
+		return a.runRead(ctx, rest[1:])
+	case "wait":
+		return a.wait(ctx, rest)
+	default:
+		return usageError("unknown command %q", args[0])
+	}
+}
+
+func (a *App) pollInterval() time.Duration {
+	if a.PollInterval > 0 {
+		return a.PollInterval
+	}
+	return 500 * time.Millisecond
+}
+
+// parseFlags parses flags that may appear before or after positional
+// arguments, and returns the positionals.
+func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
+	fs.SetOutput(io.Discard)
+	// Everything after "--" is positional, flags included.
+	var rest []string
+	if i := slices.Index(args, "--"); i >= 0 {
+		args, rest = args[:i], args[i+1:]
+	}
+	var positional []string
+	for {
+		if err := fs.Parse(args); err != nil {
+			return nil, usageError("%s: %v", fs.Name(), err)
+		}
+		args = fs.Args()
+		if len(args) == 0 {
+			return append(positional, rest...), nil
+		}
+		positional = append(positional, args[0])
+		args = args[1:]
+	}
+}
+
+// waitForRun waits until the run finishes or timeout passes (zero means no
+// limit) and maps the outcome to an exit code.
+func (a *App) waitForRun(ctx context.Context, runID string, timeout time.Duration) (*store.Run, error) {
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	run, err := a.Daemon.WaitRun(ctx, runID, a.pollInterval())
+	if errors.Is(err, context.DeadlineExceeded) && timeout > 0 {
+		return run, &ExitError{Code: ExitTimeout, Err: fmt.Errorf("run %s did not finish within %s", runID, timeout)}
+	}
+	if err != nil {
+		return run, fmt.Errorf("run %s: %w", runID, err)
+	}
+	return run, nil
+}
+
+// runOutcome turns a finished run's status into an exit error.
+func runOutcome(run *store.Run) error {
+	switch run.Status {
+	case store.RunFailed:
+		msg := run.ErrorText
+		if msg == "" {
+			msg = "run failed"
+		}
+		return &ExitError{Code: ExitRunFailed, Err: fmt.Errorf("run %s failed: %s", run.ID, msg)}
+	case store.RunCancelled:
+		return &ExitError{Code: ExitRunCancelled, Err: fmt.Errorf("run %s was cancelled", run.ID)}
+	}
+	return nil
+}

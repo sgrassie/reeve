@@ -255,6 +255,43 @@ func TestOpenRelativePath(t *testing.T) {
 	}
 }
 
+func TestListActiveRuns(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	proj, _ := st.UpsertProject(ctx, "demo", t.TempDir(), "main", "claude")
+	ws, _ := st.CreateWorkspace(ctx, &Workspace{ProjectID: proj.ID, Name: "main", Path: t.TempDir(), Branch: "main", IsMain: true})
+	sess, _ := st.CreateSession(ctx, proj.ID, "s", "claude", "")
+	running, _ := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "claude", Role: RoleOrchestrator, Status: RunRunning})
+	queued, _ := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "codex", Role: RoleWorker, Status: RunQueued})
+	_, _ = st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "codex", Role: RoleWorker, Status: RunCompleted})
+
+	runs, err := st.ListActiveRuns(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, r := range runs {
+		got[r.ID] = true
+	}
+	if len(runs) != 2 || !got[running.ID] || !got[queued.ID] {
+		t.Fatalf("active runs = %+v", runs)
+	}
+}
+
+func TestIsTerminalRunStatus(t *testing.T) {
+	for status, want := range map[string]bool{
+		RunQueued: false, RunRunning: false, RunCompleted: true, RunFailed: true, RunCancelled: true,
+	} {
+		if got := IsTerminalRunStatus(status); got != want {
+			t.Errorf("IsTerminalRunStatus(%q) = %v", status, got)
+		}
+	}
+}
+
 func TestSetRunModelIfEmpty(t *testing.T) {
 	ctx := t.Context()
 	st, err := Open(":memory:")

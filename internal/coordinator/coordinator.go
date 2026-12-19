@@ -317,29 +317,58 @@ func (c *Coordinator) acquireSession(sessionID string) (func(), error) {
 // The turn is owned by the daemon, not the caller: once the session is
 // acquired, cancelling ctx does not stop it. Use CancelRun or Shutdown instead.
 func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*store.Run, error) {
-	release, err := c.acquireSession(sessionID)
+	_, execute, err := c.preparePrompt(sessionID, prompt)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	return execute()
+}
+
+// StartPrompt records an orchestrator turn and runs it in the background,
+// returning the running run at once. Follow it with GetRun, the run's events
+// or the SSE stream. Shutdown cancels and waits for it like any other run.
+func (c *Coordinator) StartPrompt(_ context.Context, sessionID, prompt string) (*store.Run, error) {
+	run, execute, err := c.preparePrompt(sessionID, prompt)
+	if err != nil {
+		return nil, err
+	}
+	started := *run
+	go func() { _, _ = execute() }()
+	return &started, nil
+}
+
+// preparePrompt acquires the session and records its orchestrator run. The
+// returned function executes the turn and releases the session; it must be
+// called exactly once.
+func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func() (*store.Run, error), error) {
+	release, err := c.acquireSession(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
 	// Bookkeeping must still be written after Shutdown cancels baseCtx, so only
 	// the run itself derives its cancellation from baseCtx (via runContext).
 	ctx := context.WithoutCancel(c.baseCtx)
 	sess, err := c.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ad, err := c.getAdapter(sess.OrchestratorAgent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mainWS, err := c.store.GetWorkspaceByName(ctx, sess.ProjectID, "main")
 	if err != nil {
-		return nil, fmt.Errorf("lookup main workspace: %w", err)
+		return nil, nil, fmt.Errorf("lookup main workspace: %w", err)
 	}
 
 	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionRunning, ""); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	model := sess.OrchestratorModel
 	if model == "" {
@@ -358,27 +387,34 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 	})
 	if err != nil {
 		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
-		return nil, err
+		return nil, nil, err
 	}
 
-	systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
+	// Register the run before returning so CancelRun and Shutdown see it even
+	// when it executes in the background.
 	runCtx, cleanup := c.runContext(c.baseCtx, run.ID)
-	defer cleanup()
-	result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
-	extID, output := adapterOutput(result)
-	runErr = c.finishRun(run, mainWS, extID, output, runErr)
+	ok = true
+	execute := func() (*store.Run, error) {
+		defer release()
+		defer cleanup()
+		systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
+		result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
+		extID, output := adapterOutput(result)
+		runErr = c.finishRun(run, mainWS, extID, output, runErr)
 
-	if runErr != nil {
-		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
-		if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
-			return updated, runErr
+		if runErr != nil {
+			_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
+			if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
+				return updated, runErr
+			}
+			return run, runErr
 		}
-		return run, runErr
+		if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
+			return run, err
+		}
+		return c.store.GetRun(ctx, run.ID)
 	}
-	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
-		return run, err
-	}
-	return c.store.GetRun(ctx, run.ID)
+	return run, execute, nil
 }
 
 // --- mcpserver.ControlPlane implementation ---

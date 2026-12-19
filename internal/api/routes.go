@@ -71,6 +71,8 @@ func (s *Server) apiRoutes() []route {
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 
 		// Runs.
+		r("GET", "/api/v1/runs", "List active runs across all sessions", nil, typeOf[RunListResponse](), s.handleListRuns,
+			query(required("status", "Must be active (queued or running)"))),
 		r("GET", "/api/v1/runs/{id}", "Get a run", nil, typeOf[RunResponse](), s.handleGetRun),
 		r("GET", "/api/v1/runs/{id}/events", "List a run's stored events", nil, typeOf[RunEventListResponse](), s.handleGetRunEvents),
 		r("POST", "/api/v1/runs/{id}/cancel", "Cancel a run", nil, typeOf[CancelRunResponse](), s.handleCancelRun),

@@ -781,6 +781,9 @@
       },
       "PromptRequest": {
         "properties": {
+          "async": {
+            "type": "boolean"
+          },
           "prompt": {
             "type": "string"
           }
@@ -1093,6 +1096,20 @@
         },
         "required": [
           "events"
+        ],
+        "type": "object"
+      },
+      "RunListResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
         ],
         "type": "object"
       },
@@ -2056,6 +2073,45 @@
           }
         },
         "summary": "Set a quota window's reset time"
+      }
+    },
+    "/api/v1/runs": {
+      "get": {
+        "operationId": "getApiV1Runs",
+        "parameters": [
+          {
+            "description": "Must be active (queued or running)",
+            "in": "query",
+            "name": "status",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active runs across all sessions"
       }
     },
     "/api/v1/runs/{id}": {
