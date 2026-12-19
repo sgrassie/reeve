@@ -50,7 +50,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		args = append(args, "--model", model)
 	}
 
-	var allowRules []string
+	var allowRules, denyRules []string
 	safety := req.SafetyTier
 	if safety == "" {
 		safety = a.cfg.DefaultSafety
@@ -62,7 +62,9 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 	case config.SafetyWorktreeAuto:
 		// In headless (-p) mode, --mode accept-edits still auto-denies shell
 		// commands because there is no TTY to prompt. Use --mode auto inside
-		// --sandbox so worktree workers can edit files and run tests.
+		// --sandbox so worktree workers can edit files and run tests. Auto
+		// mode approves tools that have no rule, so withheld reeve tools get
+		// explicit deny rules below.
 		args = append(args, "--mode", "auto", "--sandbox")
 	case config.SafetyFull:
 		args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
@@ -71,12 +73,19 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		for _, name := range allowedReeveMCPTools(req.Role, req.MergeNeedsApproval) {
 			allowRules = append(allowRules, "mcp(reeve/"+name+")")
 		}
+		// Deny rules win over auto mode, so a direct workspace_merge always
+		// waits for a human even when agy would otherwise approve the call.
+		for _, name := range ClaudeWithheldTools(req.MergeNeedsApproval) {
+			denyRules = append(denyRules, "mcp(reeve/"+name+")")
+		}
 	}
-	if len(allowRules) > 0 {
+	if len(allowRules) > 0 || len(denyRules) > 0 {
+		permissions := map[string]any{"allow": allowRules}
+		if len(denyRules) > 0 {
+			permissions["deny"] = denyRules
+		}
 		settingsJSON, err := json.Marshal(map[string]any{
-			"permissions": map[string]any{
-				"allow": allowRules,
-			},
+			"permissions": permissions,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("marshal agy settings: %w", err)
@@ -130,12 +139,20 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 // agyReadOnlyCommandRules grants read-only git inspection commands in
 // headless --mode plan runs so code review and exploration workers are not
 // silently auto-denied when inspecting commits or diffs.
+//
+// agy matches command rules by word prefix, so every rule also allows any
+// trailing arguments. Branch access is limited to the --list and
+// --show-current forms, which git refuses to combine with -d, -D, -m, -c or
+// -f. The diff, log and show rules still accept --output=<file>; --sandbox
+// confines that write to the workspace, and agy has no argument-level rule
+// that could refuse it.
 var agyReadOnlyCommandRules = []string{
 	"command(git status)",
 	"command(git log)",
 	"command(git show)",
 	"command(git diff)",
-	"command(git branch)",
+	"command(git branch --list)",
+	"command(git branch --show-current)",
 	"command(git rev-parse)",
 	"command(git ls-files)",
 }

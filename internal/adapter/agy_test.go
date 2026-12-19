@@ -183,6 +183,12 @@ func TestAntigravitySafetyTierAndSettingsArguments(t *testing.T) {
 				t.Fatalf("missing allow rule %q in %v", want, allow)
 			}
 		}
+		if slices.Contains(allow, "command(git branch)") {
+			t.Fatalf("bare git branch rule would allow -D, -m and -f: %v", allow)
+		}
+		if !slices.Contains(allow, "command(git branch --list)") {
+			t.Fatalf("missing git branch --list rule in %v", allow)
+		}
 		for _, deny := range []string{"mcp(reeve/fleet_delegate)", "mcp(reeve/workspace_merge)"} {
 			if slices.Contains(allow, deny) {
 				t.Fatalf("unexpected orchestrator rule %q in worker allow list %v", deny, allow)
@@ -229,6 +235,22 @@ func TestAntigravitySafetyTierAndSettingsArguments(t *testing.T) {
 		}
 	})
 
+	t.Run("worktree_auto denies withheld merge", func(t *testing.T) {
+		for _, mergeApproval := range []bool{false, true} {
+			args := captureAgentArguments(t, func(cfg config.AgentConfig) AgentAdapter { return NewAntigravity(cfg) }, RunRequest{
+				Role:               store.RoleOrchestrator,
+				SafetyTier:         config.SafetyWorktreeAuto,
+				MCPURL:             "http://127.0.0.1/mcp/test",
+				MergeNeedsApproval: mergeApproval,
+				Prompt:             "orchestrate",
+			})
+			denied := slices.Contains(extractAgyRules(t, args, "deny"), "mcp(reeve/workspace_merge)")
+			if denied == mergeApproval {
+				t.Fatalf("mergeNeedsApproval=%v: workspace_merge denied=%v, want %v", mergeApproval, denied, !mergeApproval)
+			}
+		}
+	})
+
 	t.Run("full", func(t *testing.T) {
 		args := captureAgentArguments(t, func(cfg config.AgentConfig) AgentAdapter { return NewAntigravity(cfg) }, RunRequest{
 			Role:       store.RoleWorker,
@@ -247,20 +269,23 @@ func TestAntigravitySafetyTierAndSettingsArguments(t *testing.T) {
 
 func extractAgyAllowRules(t *testing.T, args string) []string {
 	t.Helper()
+	return extractAgyRules(t, args, "allow")
+}
+
+func extractAgyRules(t *testing.T, args, kind string) []string {
+	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(args, "\n"), "\n")
 	for i := 0; i < len(lines)-1; i++ {
 		if lines[i] != "--settings" {
 			continue
 		}
 		var doc struct {
-			Permissions struct {
-				Allow []string `json:"allow"`
-			} `json:"permissions"`
+			Permissions map[string][]string `json:"permissions"`
 		}
 		if err := json.Unmarshal([]byte(lines[i+1]), &doc); err != nil {
 			t.Fatalf("invalid --settings JSON %q: %v", lines[i+1], err)
 		}
-		return doc.Permissions.Allow
+		return doc.Permissions[kind]
 	}
 	t.Fatalf("--settings not found in arguments:\n%s", args)
 	return nil
