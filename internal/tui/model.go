@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/attention"
 	"github.com/stuart/reeve/internal/client"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/models"
@@ -40,6 +42,7 @@ const (
 	modalNone modalKind = iota
 	modalOrchestrator
 	modalHandoff
+	modalAttention
 )
 
 type transcriptItem struct {
@@ -161,6 +164,12 @@ type Model struct {
 
 	sseCh      <-chan events.Envelope
 	sseBackoff time.Duration
+
+	attention     attention.Snapshot
+	haveAttention bool
+	sessionTitles map[string]string
+	notifyMode    string
+	notifyOut     io.Writer
 }
 
 func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
@@ -206,7 +215,7 @@ func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model
 		transcript: []transcriptItem{
 			{
 				Role:    "system",
-				Text:    fmt.Sprintf("Connected to %s (orchestrator: %s). Press Ctrl+O to switch orchestrator, Ctrl+B to toggle drawer, or type /help.", proj.Name, sess.OrchestratorAgent),
+				Text:    fmt.Sprintf("Connected to %s (orchestrator: %s). Press Ctrl+O to switch orchestrator, Ctrl+B to toggle drawer, Ctrl+G for sessions needing attention, or type /help.", proj.Name, sess.OrchestratorAgent),
 				Created: time.Now(),
 			},
 		},
@@ -220,6 +229,7 @@ func (m Model) Init() tea.Cmd {
 		textinput.Blink,
 		m.spinner.Tick,
 		m.fetchStateCmd(),
+		m.fetchAttentionCmd(),
 		m.connectSSECmd(),
 		tickCmd(),
 	)
@@ -276,9 +286,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sseBackoff = 0
 		return m, waitSSECmd(m.sseCh)
 
+	case attentionMsg:
+		if msg.err == nil {
+			m.sessionTitles = msg.titles
+			m.applyAttention(msg.snap)
+		}
+		return m, nil
+
 	case sseEventMsg:
 		m.handleSSEEvent(msg.env)
 		cmds = append(cmds, waitSSECmd(m.sseCh))
+		if msg.env.Type == "attention.changed" && m.missingAttentionTitles() {
+			cmds = append(cmds, m.fetchAttentionCmd())
+		}
 		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" {
 			cmds = append(cmds, m.fetchStateCmd())
 		}
@@ -422,6 +442,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "ctrl+o":
 		m.openOrchestratorModal()
+		return m, nil
+
+	case "ctrl+g":
+		m.modal = modalAttention
+		m.promptInput.Blur()
 		return m, nil
 
 	case "tab":
@@ -745,6 +770,9 @@ func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleSSEEvent(env events.Envelope) {
 	payloadBytes, _ := json.Marshal(env.Payload)
 	switch env.Type {
+	case "attention.changed":
+		m.handleAttentionEvent(payloadBytes)
+
 	case "run.status":
 		var identity runIdentity
 		if json.Unmarshal(payloadBytes, &identity) == nil && env.RunID != "" && identity.Agent != "" {

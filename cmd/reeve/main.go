@@ -243,7 +243,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("start session in %s: %w", cwd, err)
 	}
-	return tui.Run(cl, proj, sess)
+	return tui.Run(cl, proj, sess, tui.Options{Notify: cfg.TUI.Notify})
 }
 
 func newAPIHandler(cfg *config.Config, coord *coordinator.Coordinator, cwd, token string) http.Handler {

@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import {
+  attentionSummary, newlyFlagged, nextAttentionTarget, reasonLabel, shouldNotify,
+} from '../src/attention.ts'
+
+const flag = (...reasons) => ({ needs_attention: reasons.length > 0, reasons })
+const snapshot = (sessions = {}, projects = {}) => ({ sessions, projects })
+
+test('labels each reason in plain words', () => {
+  assert.equal(reasonLabel('pending_merge'), 'Merge awaiting approval')
+  assert.equal(reasonLabel('run_failed'), 'Run failed')
+  assert.equal(reasonLabel('rate_limited'), 'Quota limit reached')
+  assert.equal(reasonLabel('draft_memory'), 'Draft memory to review')
+  assert.equal(reasonLabel('something_new'), 'something new')
+  assert.equal(attentionSummary(flag('run_failed', 'rate_limited')), 'Run failed · Quota limit reached')
+  assert.equal(attentionSummary(undefined), '')
+})
+
+test('jumps to the next flagged session in the project, wrapping round', () => {
+  const sessions = [{ id: 'a' }, { id: 'b' }, { id: 'c' }]
+  const snap = snapshot({ a: flag('run_failed'), b: flag(), c: flag('pending_merge') }, { p1: flag('run_failed') })
+  const projects = [{ id: 'p1' }]
+  assert.deepEqual(nextAttentionTarget(snap, projects, sessions, 'p1', 'a'), { kind: 'session', id: 'c' })
+  assert.deepEqual(nextAttentionTarget(snap, projects, sessions, 'p1', 'c'), { kind: 'session', id: 'a' })
+  assert.deepEqual(nextAttentionTarget(snap, projects, sessions, 'p1', undefined), { kind: 'session', id: 'a' })
+})
+
+test('moves to another flagged project when this one has nothing left', () => {
+  const sessions = [{ id: 'a' }]
+  const snap = snapshot({ a: flag(), x: flag('pending_merge') }, { p1: flag(), p2: flag(), p3: flag('pending_merge') })
+  const projects = [{ id: 'p1' }, { id: 'p2' }, { id: 'p3' }]
+  assert.deepEqual(nextAttentionTarget(snap, projects, sessions, 'p1', 'a'), { kind: 'project', id: 'p3' })
+  // The current session only counts when it is not the one already open.
+  const only = snapshot({ a: flag('run_failed') }, { p1: flag('run_failed') })
+  assert.equal(nextAttentionTarget(only, [{ id: 'p1' }], sessions, 'p1', 'a'), null)
+  assert.equal(nextAttentionTarget(snapshot(), projects, sessions, 'p1', 'a'), null)
+})
+
+test('finds sessions that newly need attention', () => {
+  const before = snapshot({ a: flag('run_failed'), b: flag() })
+  const after = snapshot({ a: flag('run_failed', 'rate_limited'), b: flag('pending_merge'), c: flag('run_failed') })
+  assert.deepEqual(newlyFlagged(before, after), ['b', 'c'])
+  assert.deepEqual(newlyFlagged(undefined, after), [], 'the first snapshot is not a transition')
+})
+
+test('notifies only when enabled and not already looking at that session', () => {
+  const base = { enabled: true, permission: 'granted', visible: true, focused: true, activeSessionId: 'a' }
+  assert.equal(shouldNotify({ ...base, sessionId: 'a' }), false)
+  assert.equal(shouldNotify({ ...base, sessionId: 'b' }), true)
+  assert.equal(shouldNotify({ ...base, sessionId: 'a', focused: false }), true)
+  assert.equal(shouldNotify({ ...base, sessionId: 'a', visible: false }), true)
+  assert.equal(shouldNotify({ ...base, sessionId: 'b', enabled: false }), false)
+  assert.equal(shouldNotify({ ...base, sessionId: 'b', permission: 'denied' }), false)
+})

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/attention"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/models"
 	"github.com/stuart/reeve/internal/quota"
@@ -136,6 +137,23 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, prompt string) (*sto
 		return nil, err
 	}
 	return out.Run, nil
+}
+
+// Attention returns which sessions and projects need the user.
+func (c *Client) Attention(ctx context.Context) (attention.Snapshot, error) {
+	var out attention.Snapshot
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/attention", nil, &out)
+	return out, err
+}
+
+func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {
+	var out struct {
+		Projects []*store.Project `json:"projects"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Projects, nil
 }
 
 func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model string) (*store.Session, error) {
