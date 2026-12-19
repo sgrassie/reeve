@@ -2,6 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
 import { agentName, isRunning, readPreference, savePreference } from './chat'
+import {
+  attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, setNotificationsEnabled, shouldNotify,
+  type AttentionSnapshot,
+} from './attention'
 import { connection } from './connection'
 import { confirmState } from './composables/useConfirm'
 import ConfirmDialog from './components/ConfirmDialog.vue'
@@ -52,6 +56,11 @@ const quotas = ref<PoolStatus[]>([])
 const workspaces = ref<Workspace[]>([])
 const merges = ref<PendingMerge[]>([])
 const memory = ref<MemoryEntry[]>([])
+
+const attention = ref<AttentionSnapshot>()
+const notifyOn = ref(notificationsEnabled())
+const notifySupported = typeof Notification !== 'undefined'
+const badge = computed(() => attentionBadge(attention.value))
 
 const toast = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
 let stopSSE: (() => void) | null = null
@@ -263,6 +272,11 @@ function attachSSE(sessionId: string) {
       if (env.type === 'run.error' || env.type === 'run.status' || gap) {
         scheduleRefresh(false, gap ? env.run_id : undefined)
       }
+      if (env.type === 'run.status') notifyTurnFinished(env)
+      return
+    }
+    if (env.type === 'attention.changed') {
+      applyAttention(env.payload as unknown as AttentionSnapshot)
       return
     }
     liveEvents.value = [...liveEvents.value.slice(-29), env]
@@ -437,7 +451,7 @@ function selectTab(tab: Tab) {
 
 async function bootstrap() {
   try {
-    const [bs, projs] = await Promise.all([api.bootstrap(), api.listProjects(), refreshFleet()])
+    const [bs, projs] = await Promise.all([api.bootstrap(), api.listProjects(), refreshFleet(), refreshAttention()])
     defaultProjectDir.value = bs.default_project_dir
     defaultOrchestrator.value = bs.default_orchestrator
     projects.value = projs
@@ -458,6 +472,7 @@ async function bootstrap() {
 }
 
 function pollOnce() {
+  void refreshAttention()
   void refreshFleet()
   void refreshProjectData()
   void refreshSession(!connected.value || runs.value.some(run => isRunning(run.status)))
@@ -504,9 +519,116 @@ function onVisibilityChange() {
   startPolling()
 }
 
+// --- Needs attention ---
+
+async function refreshAttention() {
+  try {
+    applyAttention(await api.attention())
+  } catch {
+    // The connection banner reports an unreachable daemon.
+  }
+}
+
+function applyAttention(next: AttentionSnapshot) {
+  const before = attention.value
+  attention.value = next
+  for (const id of newlyFlagged(before, next)) {
+    const title = sessions.value.find(s => s.id === id)?.title || 'A session'
+    showNotification(id, `${title} needs attention`, attentionSummary(next.sessions[id]))
+  }
+}
+
+function notifyTurnFinished(env: SSEEnvelope) {
+  const p = env.payload as Record<string, unknown>
+  if (p.role !== 'orchestrator' || p.status !== 'completed' || !env.session_id) return
+  const title = sessions.value.find(s => s.id === env.session_id)?.title || 'A session'
+  showNotification(env.session_id, `${title} finished its turn`, 'The orchestrator is waiting for you.')
+}
+
+function showNotification(sessionId: string, title: string, body: string) {
+  if (!shouldNotify({
+    enabled: notifyOn.value,
+    permission: notifySupported ? Notification.permission : 'unsupported',
+    visible: !document.hidden,
+    focused: document.hasFocus(),
+    activeSessionId: activeSession.value?.id,
+    sessionId,
+  })) return
+  const n = new Notification(title, { body, tag: `reeve-${sessionId}` })
+  n.onclick = () => {
+    window.focus()
+    void openSession(sessionId)
+    n.close()
+  }
+}
+
+// openSession opens a session on the console tab, switching project first
+// when it belongs to one that is not open.
+async function openSession(sessionId: string) {
+  let target = sessions.value.find(s => s.id === sessionId)
+  if (!target) {
+    try {
+      const { session } = await api.getSession(sessionId)
+      const project = projects.value.find(p => p.id === session.project_id)
+      if (!project) return
+      await selectProject(project)
+      target = sessions.value.find(s => s.id === sessionId)
+    } catch (err) {
+      report(err)
+      return
+    }
+  }
+  if (target) await selectSession(target)
+  activeTab.value = 'console'
+}
+
+async function toggleNotifications() {
+  if (!notifySupported) return
+  if (notifyOn.value) {
+    notifyOn.value = false
+    setNotificationsEnabled(false)
+    return
+  }
+  const permission = Notification.permission === 'default' ? await Notification.requestPermission() : Notification.permission
+  if (permission !== 'granted') {
+    notify('Notifications are blocked for this site in your browser settings.', 'error')
+    return
+  }
+  notifyOn.value = true
+  setNotificationsEnabled(true)
+  notify('Notifications on: Reeve will tell you when a session needs you.')
+}
+
+async function jumpToAttention() {
+  const target = nextAttentionTarget(attention.value, projects.value, sessions.value, activeProject.value?.id, activeSession.value?.id)
+  if (!target) {
+    notify('Nothing else needs your attention.')
+    return
+  }
+  if (target.kind === 'session') {
+    await openSession(target.id)
+    return
+  }
+  const project = projects.value.find(p => p.id === target.id)
+  if (!project) return
+  await selectProject(project)
+  const flagged = sessions.value.find(s => attention.value?.sessions[s.id]?.needs_attention)
+  if (flagged) await selectSession(flagged)
+  activeTab.value = 'console'
+}
+
+function onKeydown(ev: KeyboardEvent) {
+  // Alt+A (Option+A) jumps to the next session that needs attention.
+  if (ev.altKey && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && ev.code === 'KeyA') {
+    ev.preventDefault()
+    void jumpToAttention()
+  }
+}
+
 onMounted(() => {
   void bootstrap()
   document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('keydown', onKeydown)
   if (!document.hidden) startPolling()
 })
 
@@ -516,6 +638,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(projectTimer)
   window.clearTimeout(toastTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
@@ -534,7 +657,21 @@ onBeforeUnmount(() => {
           <span class="project-name" :title="activeProject.root_path">{{ activeProject.name }}</span>
         </template>
       </div>
-      <QuotaPillBar :quotas="quotas" @refresh="refreshFleet" @open-quotas="selectTab('quotas')" @notify="notify" />
+      <div class="topbar-actions">
+        <button
+          type="button" class="attention-button" :class="{ flagged: badge.flagged }"
+          :title="badge.flagged ? `${badge.label}. Jump to the next (Alt+A)` : badge.label"
+          :aria-label="badge.flagged ? `${badge.label}. Jump to the next (Alt+A)` : badge.label"
+          @click="jumpToAttention"
+        ><AppIcon name="flag" :size="16" /><span v-if="badge.flagged">{{ badge.sessions || badge.projects }}</span></button>
+        <button
+          v-if="notifySupported" type="button" class="icon-button notify-toggle" :aria-pressed="notifyOn"
+          :title="notifyOn ? 'Turn off browser notifications' : 'Turn on browser notifications'"
+          :aria-label="notifyOn ? 'Turn off browser notifications' : 'Turn on browser notifications'"
+          @click="toggleNotifications"
+        ><AppIcon :name="notifyOn ? 'notify-on' : 'notify-off'" :size="16" /></button>
+        <QuotaPillBar :quotas="quotas" @refresh="refreshFleet" @open-quotas="selectTab('quotas')" @notify="notify" />
+      </div>
     </header>
 
     <div v-if="connectionBanner" class="conn-banner" :class="connectionBanner.kind" role="alert">
@@ -559,7 +696,7 @@ onBeforeUnmount(() => {
           </div>
           <select id="project-select" :value="activeProject?.id || ''" @change="onProjectSelect">
             <option v-if="!projects.length" value="">No projects</option>
-            <option v-for="project in projects" :key="project.id" :value="project.id">{{ project.name }}</option>
+            <option v-for="project in projects" :key="project.id" :value="project.id">{{ attention?.projects[project.id]?.needs_attention ? '● ' : '' }}{{ project.name }}</option>
           </select>
         </div>
 
@@ -587,6 +724,11 @@ onBeforeUnmount(() => {
             :title="s.title" @click="activeSession?.id === s.id ? selectTab('console') : selectSession(s)"
           >
             <span class="session-title">{{ s.title }}</span>
+            <span
+              v-if="attention?.sessions[s.id]?.needs_attention" class="attention-dot" role="img"
+              :aria-label="'Needs attention: ' + attentionSummary(attention.sessions[s.id])"
+              :title="attentionSummary(attention.sessions[s.id])"
+            />
             <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
           </button>
         </div>
@@ -662,7 +804,16 @@ onBeforeUnmount(() => {
 .navigation button.active svg { color: var(--primary); }
 .nav-count { margin-left: auto; color: var(--amber); font-size: 11px; }
 .sessions { align-content: start; border-top: 1px solid var(--border); padding-top: 7px; }
-.session-btn { min-width: 0; display: grid; gap: 0; color: var(--text-muted); padding: 6px 8px; }
+.session-btn { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; gap: 0; color: var(--text-muted); padding: 6px 8px; }
+.session-btn .session-agent { grid-column: 1; }
+.attention-dot { grid-column: 2; grid-row: 1 / span 2; align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+.topbar-actions { min-width: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.attention-button {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 9px;
+  color: var(--text-muted); background: transparent; border: 1px solid var(--border); border-radius: 999px; font-size: 12px;
+}
+.attention-button.flagged { color: var(--amber); background: var(--amber-bg); border-color: transparent; font-weight: 650; }
+.notify-toggle[aria-pressed="true"] { color: var(--primary); }
 .session-title, .sidebar-foot span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-title { font-size: 13px; }
 .session-agent { color: var(--text-muted); font-size: 11px; }
