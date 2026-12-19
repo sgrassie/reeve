@@ -155,3 +155,49 @@ func TestTemplateRender(t *testing.T) {
 		t.Fatalf("unset fields should be left out:\n%s", plain)
 	}
 }
+
+func TestStartupProjectTemplatesDoNotLeakIntoOtherProjects(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeFile(t, GlobalConfigPath(), globalTemplates)
+	startup := t.TempDir()
+	writeFile(t, projectConfigPath(startup), `
+[templates.codex-review]
+agent = "claude"
+prompt = "Startup project's own review."
+
+[templates.startup-only]
+agent = "claude"
+prompt = "Only for the startup project."
+`)
+	cfg, err := Load(startup) // as reeved does with its working directory
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	other, err := cfg.TemplatesForProject(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := other["startup-only"]; leaked {
+		t.Fatalf("startup project template leaked: %+v", other)
+	}
+	if other["codex-review"].Agent != "codex" {
+		t.Fatalf("global template overridden for another project: %+v", other["codex-review"])
+	}
+	global, err := cfg.TemplatesForProject("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, leaked := global["startup-only"]; leaked {
+		t.Fatalf("startup project template in the global list: %+v", global)
+	}
+
+	own, err := cfg.TemplatesForProject(startup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if own["codex-review"].Agent != "claude" || own["startup-only"].Agent != "claude" {
+		t.Fatalf("startup project should still see its templates: %+v", own)
+	}
+}

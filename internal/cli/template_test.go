@@ -79,6 +79,7 @@ func TestTemplateUsageErrors(t *testing.T) {
 		{"template", "run"},
 		{"template", "run", "review"},
 		{"template", "bogus"},
+		{"template", "list", "stray"},
 	} {
 		if err := f.app.Run(context.Background(), args); exitCode(err) != ExitUsage {
 			t.Errorf("%v: exit %d (err %v), want usage error", args, exitCode(err), err)

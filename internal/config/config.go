@@ -258,6 +258,10 @@ func Load(projectRoot string) (*Config, error) {
 		if err := cfg.Validate(); err != nil {
 			return nil, err
 		}
+		// Report a broken project template at load time, as before.
+		if _, err := cfg.TemplatesForProject(projectRoot); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
@@ -347,10 +351,11 @@ func overlayProjectFile(dst *Config, path string) error {
 // .reeve/config.toml. Fields that control binaries, arguments, environment
 // variables, safety tiers, daemon paths/listeners, or model endpoints/secrets
 // are ignored. require_merge_approval may only tighten (enable) approval.
+//
+// Templates are not merged here: Config.Templates stays global-only, and each
+// project's templates are resolved with TemplatesForProject, so the repository
+// a daemon starts in cannot leak its templates into other projects.
 func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
-	if len(src.Templates) > 0 {
-		dst.Templates = projectTemplates(dst.Templates, src.Templates)
-	}
 	if src.Daemon.DefaultOrchestrator != "" {
 		if _, ok := dst.Agents[src.Daemon.DefaultOrchestrator]; ok {
 			dst.Daemon.DefaultOrchestrator = src.Daemon.DefaultOrchestrator

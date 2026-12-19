@@ -30,8 +30,12 @@ func (a *App) template(ctx context.Context, args []string) error {
 func (a *App) templateList(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("template list", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "print JSON")
-	if _, err := parseFlags(fs, args); err != nil {
+	positional, err := parseFlags(fs, args)
+	if err != nil {
 		return err
+	}
+	if len(positional) > 0 {
+		return usageError("usage: reeve template list [--json]")
 	}
 	// Templates from the current project's .reeve/config.toml apply too.
 	projectID := ""

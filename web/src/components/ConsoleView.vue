@@ -110,13 +110,18 @@ async function applyTemplate(ev: Event) {
   const name = select.value
   select.value = ''
   if (!name || !props.project) return
+  const projectId = props.project.id
+  const sessionId = props.session?.id
   applyingTemplate.value = true
   try {
-    const rendered = await api.renderTemplate(name, props.project.id)
+    const rendered = await api.renderTemplate(name, projectId)
+    // Drop the result if the user moved to another project or session meanwhile.
+    if (props.project?.id !== projectId || props.session?.id !== sessionId) return
     prompt.value = insertTemplatePrompt(prompt.value, rendered)
     await nextTick()
     promptField.value?.focus()
   } catch (err) {
+    if (props.project?.id !== projectId) return
     emit('notify', `Could not use template ${name}: ${(err as Error).message}`, 'error')
   } finally {
     applyingTemplate.value = false
