@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { api, subscribeEvents } from './api'
-import { isRunning, readPreference, savePreference } from './chat'
+import { isRunning, readPreference, rendersInThread, savePreference } from './chat'
 import {
   attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, setNotificationsEnabled, shouldNotify,
   type AttentionSnapshot,
@@ -51,7 +51,6 @@ const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
 const eventSeqSeen = new Map<string, Set<number>>()
-const NON_RENDERED_EVENTS = new Set(['run.thought', 'run.usage', 'run.rate_limit'])
 let eventFlushRAF: number | undefined
 const connected = ref(false)
 const loading = ref(true)
@@ -151,7 +150,7 @@ function addRunEvent(env: SSEEnvelope) {
   }
   if (seen.has(env.seq)) return
   seen.add(env.seq)
-  if (NON_RENDERED_EVENTS.has(env.type)) return
+  if (!rendersInThread(env.type)) return
   const map = runEvents.value[env.run_id] ||= new Map()
   // Every rendered event is kept: the thread is rebuilt from the full sequence,
   // so dropping early ones would cut the start off a long run.

@@ -1,24 +1,29 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { after, before, test } from 'node:test'
 import vue from '@vitejs/plugin-vue'
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 import { createServer } from 'vite'
 
-async function renderActivity(part) {
-  const server = await createServer({
+let server
+
+before(async () => {
+  server = await createServer({
     configFile: false,
     plugins: [vue()],
     server: { middlewareMode: true, hmr: false, ws: false, watch: null },
     appType: 'custom',
     optimizeDeps: { noDiscovery: true },
   })
-  try {
-    const { default: ChatActivity } = await server.ssrLoadModule('/src/components/ChatActivity.vue')
-    return (await renderToString(createSSRApp(ChatActivity, { part }))).replace(/<!--.*?-->/g, '')
-  } finally {
-    await server.close()
-  }
+})
+
+after(async () => {
+  await server?.close()
+})
+
+async function renderActivity(part) {
+  const { default: ChatActivity } = await server.ssrLoadModule('/src/components/ChatActivity.vue')
+  return (await renderToString(createSSRApp(ChatActivity, { part }))).replace(/<!--.*?-->/g, '')
 }
 
 test('renders a collapsed thinking rollup with nested thoughts and tools', async () => {
@@ -53,6 +58,7 @@ test('renders an active thinking indicator with pulse and latest tool name', asy
   })
   assert.match(html, /class="thinking active"/)
   assert.match(html, /class="thinking-dot"/)
+  assert.match(html, /<span[^>]*class="thinking-title"[^>]*role="status"[^>]*>Thinking…<\/span>|<span[^>]*role="status"[^>]*class="thinking-title"[^>]*>Thinking…<\/span>/)
   assert.match(html, /Thinking…/)
   assert.match(html, /2 tool calls · Read/)
 })

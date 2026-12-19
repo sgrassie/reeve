@@ -68,7 +68,7 @@ export interface ChatRun extends Run {
 
 export type ThinkingItem =
   | { kind: 'thought'; id: string; text: string }
-  | { kind: 'tool'; id: string; label: string; detail: string; isResult?: boolean }
+  | { kind: 'tool'; id: string; label: string; detail: string; isResult?: boolean; isHandoff?: boolean }
 
 export type ChatPart =
   | { kind: 'text'; id: string; text: string }
@@ -76,7 +76,8 @@ export type ChatPart =
   | { kind: 'child'; id: string; run: ChatRun }
 
 export function thinkingMeta(part: Extract<ChatPart, { kind: 'thinking' }>): string {
-  const tools = part.items.filter((item): item is Extract<ThinkingItem, { kind: 'tool' }> => item.kind === 'tool')
+  // A workspace handoff is reported alongside tools but is not a tool call.
+  const tools = part.items.filter((item): item is Extract<ThinkingItem, { kind: 'tool' }> => item.kind === 'tool' && !item.isHandoff)
   if (!tools.length) return ''
   const calls = tools.filter(item => !item.isResult)
   const counted = calls.length ? calls : tools
@@ -86,6 +87,13 @@ export function thinkingMeta(part: Extract<ChatPart, { kind: 'thinking' }>): str
     if (latest) return counted.length === 1 ? latest : `${count} · ${latest}`
   }
   return count
+}
+
+// Usage and rate-limit events feed the quota views, not the conversation thread.
+const NON_THREAD_EVENTS = new Set(['run.usage', 'run.rate_limit'])
+
+export function rendersInThread(type: string): boolean {
+  return !NON_THREAD_EVENTS.has(type)
 }
 
 const textValue = (value: unknown) => typeof value === 'string' ? value : ''
@@ -121,7 +129,7 @@ function toolItem(event: SSEEnvelope, id: string): Extract<ThinkingItem, { kind:
       return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: cachedToolDetail(event, p.tool_result ?? p.text), isResult: true }
     case 'run.handoff':
       return {
-        kind: 'tool', id, label: 'Workspace handoff',
+        kind: 'tool', id, label: 'Workspace handoff', isHandoff: true,
         detail: [p.workspace, p.to_agent, p.checkpoint_id].filter(Boolean).join(' / '),
       }
   }
@@ -153,6 +161,9 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
       }
     }
 
+    // Ids follow block order within the run, so a late event joining a block keeps its key
+    // and Vue does not remount (and collapse) a block the user expanded.
+    let thinkingBlocks = 0
     const appendThinking = (item: ThinkingItem, mergeThoughtDelta = false) => {
       const last = parts.at(-1)
       if (last?.kind === 'thinking') {
@@ -163,7 +174,7 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
           last.items.push(item)
         }
       } else {
-        parts.push({ kind: 'thinking', id: `thinking-${item.id}`, items: [item], active: false })
+        parts.push({ kind: 'thinking', id: `thinking-${run.id}-${thinkingBlocks++}`, items: [item], active: false })
       }
     }
 
