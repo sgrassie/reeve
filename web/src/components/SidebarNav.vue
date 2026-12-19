@@ -72,22 +72,20 @@ function createIn(project: Project) {
 
 <template>
   <aside id="workspace-nav" class="sidebar" aria-label="Workspace navigation">
-    <button
-      type="button" class="primary new-conversation" :disabled="!canCreate || creating"
-      @click="emit('new-conversation')"
-    >
-      <AppIcon name="plus" :size="17" /><span>New conversation</span>
-    </button>
-
-    <nav class="navigation" aria-label="Views">
-      <button
-        v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }"
-        :aria-current="activeTab === tab.id ? 'page' : undefined" @click="emit('select-tab', tab.id)"
-      >
-        <AppIcon :name="tab.icon" :size="17" /><span>{{ tab.name }}</span>
-        <span v-if="tab.id === 'worktrees' && pendingMerges" class="nav-count">{{ pendingMerges }}</span>
+    <div class="navigation">
+      <button type="button" :disabled="!canCreate || creating" @click="emit('new-conversation')">
+        <AppIcon name="plus" :size="17" /><span>New conversation</span>
       </button>
-    </nav>
+      <nav class="navigation" aria-label="Views">
+        <button
+          v-for="tab in tabs" :key="tab.id" type="button" :class="{ active: activeTab === tab.id }"
+          :aria-current="activeTab === tab.id ? 'page' : undefined" @click="emit('select-tab', tab.id)"
+        >
+          <AppIcon :name="tab.icon" :size="17" /><span>{{ tab.name }}</span>
+          <span v-if="tab.id === 'worktrees' && pendingMerges" class="nav-count">{{ pendingMerges }}</span>
+        </button>
+      </nav>
+    </div>
 
     <div class="navigation">
       <button type="button" @click="emit('new-project')">
@@ -153,7 +151,6 @@ function createIn(project: Project) {
 
 <style scoped>
 .sidebar { display: flex; flex-direction: column; gap: 10px; padding: 10px; background: var(--bg-elev); border-right: 1px solid var(--border); overflow-y: auto; overflow-x: hidden; min-height: 0; overscroll-behavior: contain; }
-.new-conversation { display: flex; align-items: center; justify-content: center; gap: 7px; flex-shrink: 0; padding: 8px 10px; font-weight: 600; }
 .navigation { display: grid; gap: 2px; flex-shrink: 0; }
 .navigation button, .session-btn, .project-toggle { width: 100%; background: transparent; border-color: transparent; text-align: left; }
 .navigation button { display: flex; align-items: center; gap: 8px; color: var(--text-muted); padding: 7px 8px; font-size: 13px; }

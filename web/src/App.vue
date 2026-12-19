@@ -28,7 +28,6 @@ import type {
 
 type Tab = 'console' | 'worktrees' | 'memory' | 'quotas'
 const tabs: { id: Tab; name: string; icon: string }[] = [
-  { id: 'console', name: 'Conversation', icon: 'chat' },
   { id: 'worktrees', name: 'Worktrees & diffs', icon: 'branch' },
   { id: 'memory', name: 'Shared memory', icon: 'memory' },
   { id: 'quotas', name: 'Quotas & fleet', icon: 'gauge' },
