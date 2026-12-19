@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildThread, delegationLabel, endpointKind, thinkingMeta } from '../src/chat.ts'
+import { buildThread, delegationLabel, endpointKind, rendersInThread, thinkingMeta } from '../src/chat.ts'
 
 const time = n => new Date(Date.UTC(2026, 11, 17, 10, 0, n)).toISOString()
 const makeRun = (id, fields) => ({
@@ -193,4 +193,12 @@ test('thinkingMeta omits counts for pure thoughts and avoids double-counting too
     active: true,
     items: [{ kind: 'tool', id: '1', label: 'Grep', detail: '{}' }],
   }), 'Grep')
+})
+
+test('keeps thoughts in the thread event stream but skips usage and rate limits', () => {
+  assert.equal(rendersInThread('run.thought'), true)
+  assert.equal(rendersInThread('run.text'), true)
+  assert.equal(rendersInThread('run.tool_call'), true)
+  assert.equal(rendersInThread('run.usage'), false)
+  assert.equal(rendersInThread('run.rate_limit'), false)
 })

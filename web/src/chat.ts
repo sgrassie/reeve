@@ -88,6 +88,13 @@ export function thinkingMeta(part: Extract<ChatPart, { kind: 'thinking' }>): str
   return count
 }
 
+// Usage and rate-limit events feed the quota views, not the conversation thread.
+const NON_THREAD_EVENTS = new Set(['run.usage', 'run.rate_limit'])
+
+export function rendersInThread(type: string): boolean {
+  return !NON_THREAD_EVENTS.has(type)
+}
+
 const textValue = (value: unknown) => typeof value === 'string' ? value : ''
 
 const toolDetailCache = new WeakMap<SSEEnvelope, string>()
