@@ -835,6 +835,9 @@
       },
       "PromptRequest": {
         "properties": {
+          "async": {
+            "type": "boolean"
+          },
           "prompt": {
             "type": "string"
           }
@@ -1150,6 +1153,20 @@
         ],
         "type": "object"
       },
+      "RunListResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
       "RunResponse": {
         "properties": {
           "run": {
@@ -1270,6 +1287,45 @@
         "required": [
           "active_project_id",
           "project"
+        ],
+        "type": "object"
+      },
+      "Snapshot": {
+        "properties": {
+          "projects": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          },
+          "sessions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "sessions",
+          "projects"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "needs_attention": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "needs_attention",
+          "reasons"
         ],
         "type": "object"
       },
@@ -1487,6 +1543,34 @@
           }
         },
         "summary": "Prepare to resume a session's or worker run's conversation interactively"
+      }
+    },
+    "/api/v1/attention": {
+      "get": {
+        "operationId": "getApiV1Attention",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Which sessions and projects need the user now"
       }
     },
     "/api/v1/bootstrap": {
@@ -2148,6 +2232,45 @@
           }
         },
         "summary": "Set a quota window's reset time"
+      }
+    },
+    "/api/v1/runs": {
+      "get": {
+        "operationId": "getApiV1Runs",
+        "parameters": [
+          {
+            "description": "Must be active (queued or running)",
+            "in": "query",
+            "name": "status",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active runs across all sessions"
       }
     },
     "/api/v1/runs/{id}": {

@@ -85,6 +85,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// handleAttention returns which sessions and projects need the user. The
+// same snapshot is pushed as an "attention.changed" SSE event when it changes.
+func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.coord.Attention(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
 func spaHandler(distFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(distFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +403,11 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
 		return
 	}
-	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
+	send := s.coord.SendPrompt
+	if body.Async {
+		send = s.coord.StartPrompt
+	}
+	run, err := send(r.Context(), id, body.Prompt)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err)
@@ -424,6 +439,21 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
+}
+
+// handleListRuns lists runs across all sessions. Only status=active (queued or
+// running) is supported, so the listing stays small.
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	if status := r.URL.Query().Get("status"); status != "active" {
+		writeErr(w, http.StatusBadRequest, errors.New("status=active is required"))
+		return
+	}
+	runs, err := s.coord.Store().ListActiveRuns(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RunListResponse{Runs: nonNil(runs)})
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {

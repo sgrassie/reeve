@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/stuart/reeve/internal/attention"
 	"net/http"
 	"reflect"
 	"sync"
@@ -55,6 +56,7 @@ func (s *Server) apiRoutes() []route {
 		// Health, bootstrap, fleet and schema.
 		r("GET", "/api/v1/bootstrap", "Defaults the web UI starts from", nil, typeOf[BootstrapResponse](), s.handleBootstrap),
 		r("GET", "/api/v1/health", "Daemon status and the agent fleet", nil, typeOf[HealthResponse](), s.handleHealth),
+		r("GET", "/api/v1/attention", "Which sessions and projects need the user now", nil, typeOf[attention.Snapshot](), s.handleAttention),
 		r("GET", "/api/v1/schema", "This OpenAPI document", nil, typeOf[map[string]any](), s.handleSchema),
 
 		// Projects and sessions.
@@ -71,6 +73,8 @@ func (s *Server) apiRoutes() []route {
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 
 		// Runs.
+		r("GET", "/api/v1/runs", "List active runs across all sessions", nil, typeOf[RunListResponse](), s.handleListRuns,
+			query(required("status", "Must be active (queued or running)"))),
 		r("GET", "/api/v1/runs/{id}", "Get a run", nil, typeOf[RunResponse](), s.handleGetRun),
 		r("GET", "/api/v1/runs/{id}/events", "List a run's stored events", nil, typeOf[RunEventListResponse](), s.handleGetRunEvents),
 		r("POST", "/api/v1/runs/{id}/cancel", "Cancel a run", nil, typeOf[CancelRunResponse](), s.handleCancelRun),

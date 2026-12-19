@@ -254,6 +254,7 @@ export interface PromoteMemoryRequest {
 
 export interface PromptRequest {
   prompt: string
+  async?: boolean
 }
 
 export interface PutMemoryRequest {
@@ -343,6 +344,10 @@ export interface RunEventListResponse {
   events: RunEvent[]
 }
 
+export interface RunListResponse {
+  runs: Run[]
+}
+
 export interface RunResponse {
   run: Run
 }
@@ -379,6 +384,16 @@ export interface SetActiveProjectRequest {
 export interface SetActiveProjectResponse {
   active_project_id: string
   project: Project
+}
+
+export interface Snapshot {
+  sessions: Record<string, Status>
+  projects: Record<string, Status>
+}
+
+export interface Status {
+  needs_attention: boolean
+  reasons: string[]
 }
 
 export interface SwitchOrchestratorRequest {

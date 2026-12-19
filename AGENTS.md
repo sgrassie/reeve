@@ -10,7 +10,8 @@ A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quot
 
 ## Repository layout
 
-- `cmd/reeve/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`, `attach`). `worktree shell` and `attach` hold an interactive lease (`store.InteractiveLease`): a worktree write lock, or a busy session, that is checkpointed and released on exit.
+- `cmd/reeve/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`, `attach`, plus the scriptable `ls`, `events`, `prompt`, `run read` and `wait`). `worktree shell` and `attach` hold an interactive lease (`store.InteractiveLease`): a worktree write lock, or a busy session, that is checkpointed and released on exit.
+- `internal/cli/` - Scriptable subcommands that drive a running `reeved` through `internal/client`.
 - `internal/config/` - TOML config loading (`~/.config/reeve/config.toml` + `.reeve/config.toml`).
 - `internal/store/` - Pure-Go SQLite (`modernc.org/sqlite`) schema, migrations, and FTS5 memory queries.
 - `internal/gitwt/` - Git worktree lifecycle, write locks, checkpoint refs, diffs, rollbacks, and merges.
@@ -20,6 +21,7 @@ A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quot
 - `internal/adapter/` - `AgentAdapter` interface plus `claude`, `opencode`, `agy`, `codex`, and `mock` adapters.
 - `internal/models/` - OpenAI-compatible completion client and `llama-server` (`/props`, `/slots`) telemetry.
 - `internal/coordinator/` - Session orchestration, worker delegation, and cross-agent handoff packets.
+- `internal/attention/` - Pure derivation of needs-attention state for sessions and projects.
 - `internal/api/` - Daemon HTTP/JSON + SSE API and `//go:embed` handler for the compiled Vue 3 bundle. Endpoints are declared once in `routes.go` with typed bodies from `types.go`; never write a `map[string]any` response.
 - `internal/apischema/` - Builds the OpenAPI document and TypeScript types from the Go API types.
 - `internal/tui/` - Bubble Tea terminal interface.

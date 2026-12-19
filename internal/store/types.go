@@ -209,3 +209,8 @@ type InteractiveLease struct {
 	Model      string `json:"model,omitempty"`
 	ExternalID string `json:"external_id,omitempty"`
 }
+
+// IsTerminalRunStatus reports whether a run with this status has finished.
+func IsTerminalRunStatus(status string) bool {
+	return status == RunCompleted || status == RunFailed || status == RunCancelled
+}

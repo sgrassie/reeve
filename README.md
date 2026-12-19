@@ -97,6 +97,41 @@ reeve attach sess_123456789abc          # Resume the orchestrator's conversation
 reeve attach run_123456789abc           # Resume a worker's conversation in its worktree
 ```
 
+### Scripting Reeve from the shell
+
+These commands drive a running `reeved` over its HTTP/SSE API, so they suit shell scripts, git hooks and other automation. They never start a daemon: run `reeve daemon` (or `reeve web`) first. Each one accepts `--json` for stable, machine-readable output.
+
+```sh
+# Sessions, active runs, locked worktrees and pending merges for the current project (--all for every project)
+reeve ls --json
+
+# Stream live events until interrupted; --json prints one event envelope per line
+reeve events --session ses_123 --json
+
+# Send a prompt and print the run ID, or wait for the turn and print its final output
+reeve prompt --session ses_123 "Run the tests and summarise failures"
+reeve prompt --session ses_123 --wait --timeout 10m "Fix the failing test"
+
+# Read a finished run's output or its structured events
+reeve run read run_123
+reeve run read run_123 --events --json
+
+# Block until a run finishes
+reeve wait run_123 --timeout 5m
+```
+
+| `--json` output | Shape |
+| --- | --- |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}` |
+| `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
+| `prompt` | The run object; with `--wait`, the finished run |
+| `run read` | The run object; with `--events`, an array of `run_events` rows |
+| `wait` | The finished run object |
+
+Exit codes: `0` success, `1` error, `2` the run failed, `3` the run was cancelled, `64` usage error, `124` `--timeout` passed. Set `REEVE_DAEMON_URL` and `REEVE_DAEMON_TOKEN` to reach a daemon other than the one in your configuration.
+
+The daemon API supports them with two options: `POST /api/v1/sessions/{id}/prompt` accepts `"async": true` to return the running run at once, and `GET /api/v1/runs?status=active` lists queued and running runs across sessions.
+
 ### Taking over by hand
 
 Reeve runs coding CLIs headlessly. When a run gets stuck, or you want to fix something yourself, step in from your own terminal:
@@ -116,6 +151,8 @@ In the switcher, select an agent and press Enter to edit its model. Press Tab to
 In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
+
+The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
 
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
 
