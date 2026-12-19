@@ -6,7 +6,7 @@ import (
 )
 
 func TestCheckoutBranchArgsWorkOnOlderGit(t *testing.T) {
-	// git before 2.44 reads --end-of-options after checkout as a pathspec, so
+	// older git (seen with 2.43) reads --end-of-options after checkout as a pathspec, so
 	// the branch must be passed plainly and option-like names refused.
 	args, err := checkoutBranchArgs("main")
 	if err != nil || !slices.Equal(args, []string{"checkout", "main"}) {

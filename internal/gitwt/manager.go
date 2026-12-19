@@ -520,7 +520,7 @@ func sanitizeSlug(name string) string {
 	return s
 }
 
-// checkoutBranchArgs builds `git checkout <branch>`. git before 2.44 treats
+// checkoutBranchArgs builds `git checkout <branch>`. older git (seen with 2.43) treats
 // --end-of-options after checkout as a pathspec, so instead of that guard a
 // name that git could read as an option is refused. Valid branch names never
 // start with "-".
