@@ -26,7 +26,7 @@ const ESCAPABLE = /[\\`*_{}[\]()#+\-.!|~<>"']/
 
 // ---------------------------------------------------------------- inline
 
-export function parseInline(input: string): MdInline[] {
+export function parseInline(input: string, allowLinks = true): MdInline[] {
   const out: MdInline[] = []
   let buffer = ''
   const flush = () => {
@@ -80,11 +80,12 @@ export function parseInline(input: string): MdInline[] {
       continue
     }
 
-    if (ch === '[') {
+    if (ch === '[' && allowLinks) {
       const link = linkAt(input, i)
       if (link) {
         flush()
-        const children = parseInline(link.label)
+        // A link's label never contains another link.
+        const children = parseInline(link.label, false)
         if (SAFE_LINK.test(link.href)) out.push({ kind: 'link', href: link.href, children })
         else for (const child of children) push(out, child)
         i = link.end
@@ -95,7 +96,10 @@ export function parseInline(input: string): MdInline[] {
     const delimited = delimitedAt(input, i)
     if (delimited) {
       flush()
-      out.push({ kind: delimited.kind, children: parseInline(delimited.inner) })
+      const children = parseInline(delimited.inner, allowLinks)
+      out.push(delimited.kind === 'strong-em'
+        ? { kind: 'strong', children: [{ kind: 'em', children }] }
+        : { kind: delimited.kind, children })
       i = delimited.end
       continue
     }
@@ -142,57 +146,101 @@ function linkAt(input: string, start: number): { label: string; href: string; en
     else if (c === ']' && --depth === 0) { close = j; break }
   }
   if (close < 0 || input[close + 1] !== '(') return undefined
+  // Destination: balanced parentheses, no spaces.
+  const hrefStart = close + 2
+  let j = hrefStart
   depth = 0
-  for (let j = close + 1; j < input.length; j++) {
+  for (; j < input.length; j++) {
     const c = input[j]
-    if (c === '\n' || (c === ' ' && depth === 1)) return undefined
+    if (c === '\n') return undefined
+    if (c === ' ') break
     if (c === '(') depth++
-    else if (c === ')' && --depth === 0) {
-      return { label: input.slice(start + 1, close), href: input.slice(close + 2, j), end: j + 1 }
+    else if (c === ')') {
+      if (depth === 0) break
+      depth--
     }
   }
-  return undefined
+  const href = input.slice(hrefStart, j)
+  // Optional title: [label](href "title"), 'title' or (title). It is not shown.
+  if (input[j] === ' ') {
+    while (input[j] === ' ') j++
+    const open = input[j]
+    const closer = open === '"' ? '"' : open === "'" ? "'" : open === '(' ? ')' : ''
+    if (!closer) return undefined
+    j++
+    while (j < input.length && input[j] !== closer) {
+      if (input[j] === '\n' && input[j + 1] === '\n') return undefined
+      if (input[j] === '\\') j++
+      j++
+    }
+    if (j >= input.length) return undefined
+    j++
+    while (input[j] === ' ') j++
+  }
+  if (input[j] !== ')') return undefined
+  return { label: input.slice(start + 1, close), href, end: j + 1 }
 }
 
-type DelimitedKind = 'strong' | 'em' | 'del'
+type DelimitedKind = 'strong' | 'em' | 'del' | 'strong-em'
+
+function runLength(input: string, at: number, ch: string): number {
+  let n = 0
+  while (input[at + n] === ch) n++
+  return n
+}
 
 function delimitedAt(input: string, start: number): { kind: DelimitedKind; inner: string; end: number } | undefined {
   const ch = input[start]
-  let delim: string
-  let kind: DelimitedKind
-  if (ch === '~' && input[start + 1] === '~') { delim = '~~'; kind = 'del' }
-  else if ((ch === '*' || ch === '_') && input[start + 1] === ch) { delim = ch + ch; kind = 'strong' }
-  else if (ch === '*' || ch === '_') { delim = ch; kind = 'em' }
-  else return undefined
+  if (ch === '~') {
+    return input[start + 1] === '~' ? closeDelimited(input, start, '~~', 'del') : undefined
+  }
+  if (ch !== '*' && ch !== '_') return undefined
+  const open = runLength(input, start, ch)
+  if (open >= 3) {
+    const both = closeDelimited(input, start, ch.repeat(3), 'strong-em')
+    if (both) return both
+  }
+  return open >= 2
+    ? closeDelimited(input, start, ch + ch, 'strong')
+    : closeDelimited(input, start, ch, 'em')
+}
 
-  const afterOpen = input[start + delim.length]
+// closeDelimited finds the closer for delim opened at start. For * and _,
+// a closing run longer than the delimiter closes on its last characters, so
+// "**a *b***" ends the strong after the inner em.
+function closeDelimited(input: string, start: number, delim: string, kind: DelimitedKind): { kind: DelimitedKind; inner: string; end: number } | undefined {
+  const ch = delim[0]
+  const emphasis = ch === '*' || ch === '_'
+  const innerStart = start + delim.length
+  const afterOpen = input[innerStart]
   if (afterOpen === undefined || /\s/.test(afterOpen)) return undefined
   // Underscores inside words (snake_case) are never emphasis.
   if (ch === '_' && start > 0 && /[\p{L}\p{N}]/u.test(input[start - 1])) return undefined
 
-  let j = start + delim.length
+  let j = innerStart
   while (j < input.length) {
     if (input[j] === '\\') { j += 2; continue }
     if (input[j] === '`') {
       const span = codeSpan(input, j)
       if (span) { j = span.end; continue }
     }
-    if (input.startsWith(delim, j)) {
-      // A single delimiter must not match half of a double one.
-      if (delim.length === 1 && input[j + 1] === ch) {
-        j += 2
-        while (input[j] === ch) j++
-        continue
-      }
-      const before = input[j - 1]
-      const after = input[j + delim.length]
-      const closes = j > start + delim.length && !/\s/.test(before) &&
-        !(ch === '_' && after !== undefined && /[\p{L}\p{N}]/u.test(after))
-      if (closes) return { kind, inner: input.slice(start + delim.length, j), end: j + delim.length }
-      j += delim.length
+    if (input[j] !== ch) { j++; continue }
+    const n = emphasis ? runLength(input, j, ch) : (input.startsWith(delim, j) ? delim.length : 0)
+    if (n < delim.length) {
+      // Too short to close (or a lone ~); skip the run.
+      j += Math.max(n, 1)
       continue
     }
-    j++
+    // A run of exactly 2 never closes a single delimiter: it belongs to a
+    // strong pair inside.
+    if (emphasis && delim.length === 1 && n === 2) { j += 2; continue }
+    const close = emphasis ? j + n - delim.length : j
+    const before = input[close - 1]
+    const after = input[close + delim.length]
+    const closes = close > innerStart && !/\s/.test(before) &&
+      !(ch === '_' && after !== undefined && /[\p{L}\p{N}]/u.test(after))
+    if (closes) return { kind, inner: input.slice(innerStart, close), end: close + delim.length }
+    j += emphasis ? n : delim.length
   }
   return undefined
 }
@@ -243,22 +291,25 @@ function parseBlocks(lines: string[]): MdBlock[] {
       continue
     }
 
-    if (line.includes('|') && i + 1 < lines.length && TABLE_DELIMITER.test(lines[i + 1])) {
-      const table = parseTable(lines, i)
-      if (table) {
-        blocks.push(table.block)
-        i = table.end
-        continue
-      }
+    if (startsTable(lines, i)) {
+      const table = parseTable(lines, i)!
+      blocks.push(table.block)
+      i = table.end
+      continue
     }
 
     const paragraph: string[] = []
-    while (i < lines.length && !BLANK.test(lines[i]) && (paragraph.length === 0 || !interrupts(lines[i]))) {
+    while (i < lines.length && !BLANK.test(lines[i]) && (paragraph.length === 0 || !(interrupts(lines[i]) || startsTable(lines, i)))) {
       paragraph.push(lines[i++].replace(/^[ \t]+/, ''))
     }
     blocks.push({ kind: 'paragraph', children: parseInline(paragraph.join('\n').replace(/[ \t]+$/, '')) })
   }
   return blocks
+}
+
+function startsTable(lines: string[], i: number): boolean {
+  return lines[i].includes('|') && i + 1 < lines.length && TABLE_DELIMITER.test(lines[i + 1]) &&
+    parseTable(lines, i) !== undefined
 }
 
 function interrupts(line: string): boolean {
@@ -334,12 +385,18 @@ function splitRow(line: string): string[] {
   if (row.endsWith('|') && !row.endsWith('\\|')) row = row.slice(0, -1)
   const cells: string[] = []
   let cell = ''
-  let inCode = false
   for (let j = 0; j < row.length; j++) {
     const c = row[j]
     if (c === '\\' && row[j + 1] === '|') { cell += '|'; j++; continue }
-    if (c === '`') inCode = !inCode
-    if (c === '|' && !inCode) { cells.push(cell.trim()); cell = ''; continue }
+    if (c === '`') {
+      // Keep a whole code span, pipes included, in this cell.
+      const span = codeSpan(row, j)
+      const end = span ? span.end : j + /^`+/.exec(row.slice(j))![0].length
+      cell += row.slice(j, end)
+      j = end - 1
+      continue
+    }
+    if (c === '|') { cells.push(cell.trim()); cell = ''; continue }
     cell += c
   }
   cells.push(cell.trim())

@@ -116,3 +116,43 @@ test('does not interpret HTML', () => {
     { kind: 'paragraph', children: [text('<script>alert(1)</script>')] },
   ])
 })
+
+test('parses bold italic triple delimiters and trailing nested emphasis', () => {
+  const boldItalic = [{ kind: 'strong', children: [{ kind: 'em', children: [text('bold italic')] }] }]
+  assert.deepEqual(parseInline('***bold italic***'), boldItalic)
+  assert.deepEqual(parseInline('___bold italic___'), boldItalic)
+  assert.deepEqual(parseInline('**a *b***'), [
+    { kind: 'strong', children: [text('a '), { kind: 'em', children: [text('b')] }] },
+  ])
+  assert.deepEqual(parseInline('*a **b***'), [
+    { kind: 'em', children: [text('a '), { kind: 'strong', children: [text('b')] }] },
+  ])
+})
+
+test('never nests links', () => {
+  assert.deepEqual(parseInline('[outer [inner](https://a.com)](https://b.com)'), [
+    { kind: 'link', href: 'https://b.com', children: [text('outer [inner](https://a.com)')] },
+  ])
+})
+
+test('accepts a link title', () => {
+  assert.deepEqual(parseInline('[docs](https://example.com "Docs") and [b](https://b.com \'B\')'), [
+    { kind: 'link', href: 'https://example.com', children: [text('docs')] },
+    text(' and '),
+    { kind: 'link', href: 'https://b.com', children: [text('b')] },
+  ])
+  assert.deepEqual(parseInline('[x](https://a.com b)'), [text('[x](https://a.com b)')])
+})
+
+test('a table may follow a paragraph line directly', () => {
+  const blocks = parseMarkdown('Summary:\n| File | Lines |\n|---|---|\n| a.go | 10 |')
+  assert.equal(blocks.length, 2)
+  assert.deepEqual(blocks[0], { kind: 'paragraph', children: [text('Summary:')] })
+  assert.equal(blocks[1].kind, 'table')
+  assert.deepEqual(blocks[1].rows, [[[text('a.go')], [text('10')]]])
+})
+
+test('table cells keep pipes inside multi-backtick code spans', () => {
+  const [table] = parseMarkdown('| a | b |\n|---|---|\n| ``x | y`` | c |')
+  assert.deepEqual(table.rows, [[[{ kind: 'code', text: 'x | y' }], [text('c')]]])
+})
