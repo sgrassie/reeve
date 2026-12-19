@@ -1,3 +1,4 @@
+import type { AttentionSnapshot } from './attention'
 import { connection } from './connection'
 import type {
   AddProjectRequest,
@@ -101,6 +102,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   bootstrap: () => req<BootstrapResponse>('/api/v1/bootstrap'),
   health: () => req<HealthResponse>('/api/v1/health'),
+  attention: () => req<AttentionSnapshot>('/api/v1/attention'),
   browseFS: (path = '', showHidden = false) => {
     const params = new URLSearchParams()
     if (path) params.set('path', path)
@@ -270,6 +272,7 @@ export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers
     'run.status',
     'run.error',
     'quota.updated',
+    'attention.changed',
     'merge.pending',
     'workspace.merged',
     'merge.rejected',

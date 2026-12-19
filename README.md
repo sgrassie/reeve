@@ -127,13 +127,15 @@ Exit codes: `0` success, `1` error, `2` the run failed, `3` the run was cancelle
 
 The daemon API supports them with two options: `POST /api/v1/sessions/{id}/prompt` accepts `"async": true` to return the running run at once, and `GET /api/v1/runs?status=active` lists queued and running runs across sessions.
 
-Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
+Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists the sessions that need attention and why (the header shows `⚑ n` while any do), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 
 In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
+
+In the Web UI, a dot marks each session that needs attention and the flag button in the top bar counts them. Click it or press `Alt+A` (`Option+A`) to jump to the next one, moving to another project when this one has none left. The bell button turns on browser notifications, which fire when a session newly needs attention or a turn finishes, unless you are already looking at that session. The browser remembers the choice.
 
 The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
 
@@ -194,6 +196,9 @@ Reeve loads built-in defaults, overlays `~/.config/reeve/config.toml` if present
 listen = "127.0.0.1:7420"
 default_orchestrator = "claude"
 require_merge_approval = true   # set false to allow orchestrator auto-merges
+
+[tui]
+notify = "off"   # "bell" rings the terminal bell, "osc9" sends a desktop notification (iTerm2, WezTerm, kitty, Windows Terminal) when another session needs attention
 
 [pools.claude-sub]
 display_name = "Claude Subscription"
