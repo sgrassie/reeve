@@ -528,5 +528,7 @@ func checkoutBranchArgs(branch string) ([]string, error) {
 	if branch == "" || strings.HasPrefix(branch, "-") {
 		return nil, fmt.Errorf("invalid branch name %q", branch)
 	}
-	return []string{"checkout", branch}, nil
+	// "--" ends the revision, so a file named like the branch is never read
+	// as a pathspec.
+	return []string{"checkout", branch, "--"}, nil
 }
