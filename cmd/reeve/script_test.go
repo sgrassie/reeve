@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/stuart/reeve/internal/cli"
@@ -43,6 +44,20 @@ func TestScriptCommandsFailClearlyWithoutADaemon(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	err := cmdScript(cfg, t.TempDir(), []string{"ls"})
 	if err == nil || exitCodeFor(err) != 1 {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestScriptUsageErrorsDoNotNeedADaemon(t *testing.T) {
+	cfg := config.Default()
+	cfg.Daemon.DBPath = t.TempDir() + "/reeve.db"
+	t.Setenv("REEVE_DAEMON_URL", "http://127.0.0.1:1")
+	err := cmdScript(cfg, t.TempDir(), []string{"wait"})
+	if got := exitCodeFor(err); got != cli.ExitUsage {
+		t.Fatalf("exit %d (err %v), want usage", got, err)
+	}
+	err = cmdScript(cfg, t.TempDir(), []string{"ls", "--all"})
+	if err == nil || !strings.Contains(err.Error(), "not reachable") {
 		t.Fatalf("err = %v", err)
 	}
 }

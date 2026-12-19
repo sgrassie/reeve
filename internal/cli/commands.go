@@ -36,8 +36,10 @@ func (a *App) ls(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
 	all := fs.Bool("all", false, "list every project, not only the one containing the current directory")
 	asJSON := fs.Bool("json", false, "print JSON")
-	if _, err := parseFlags(fs, args); err != nil {
+	if positional, err := parseFlags(fs, args); err != nil {
 		return err
+	} else if len(positional) != 0 {
+		return usageError("usage: reeve ls [--all] [--json]")
 	}
 	projects, err := a.Daemon.ListProjects(ctx)
 	if err != nil {
@@ -106,6 +108,7 @@ func projectForDir(projects []*store.Project, dir string) *store.Project {
 		dir = resolved
 	}
 	var best *store.Project
+	bestLen := -1
 	for _, p := range projects {
 		root := filepath.Clean(p.RootPath)
 		if resolved, err := filepath.EvalSymlinks(root); err == nil {
@@ -115,8 +118,8 @@ func projectForDir(projects []*store.Project, dir string) *store.Project {
 		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
 		}
-		if best == nil || len(root) > len(best.RootPath) {
-			best = p
+		if len(root) > bestLen {
+			best, bestLen = p, len(root)
 		}
 	}
 	return best
@@ -170,8 +173,10 @@ func (a *App) events(ctx context.Context, args []string) error {
 	session := fs.String("session", "", "only events for this session")
 	run := fs.String("run", "", "only events for this run")
 	asJSON := fs.Bool("json", false, "print one JSON envelope per line")
-	if _, err := parseFlags(fs, args); err != nil {
+	if positional, err := parseFlags(fs, args); err != nil {
 		return err
+	} else if len(positional) != 0 {
+		return usageError("usage: reeve events [--session <id>] [--run <id>] [--json]")
 	}
 	ch, err := a.Daemon.StreamEvents(ctx, *session)
 	if err != nil {
@@ -250,7 +255,7 @@ func (a *App) prompt(ctx context.Context, args []string) error {
 		return err
 	}
 	message := strings.TrimSpace(strings.Join(positional, " "))
-	if *session == "" || message == "" {
+	if *session == "" || message == "" || *timeout < 0 {
 		return usageError(`usage: reeve prompt --session <id> [--wait] [--timeout 5m] [--json] "<message>"`)
 	}
 	return a.sendPrompt(ctx, *session, message, *wait, *timeout, *asJSON)
@@ -348,7 +353,7 @@ func (a *App) wait(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if len(positional) != 1 {
+	if len(positional) != 1 || *timeout < 0 {
 		return usageError("usage: reeve wait <run_id> [--timeout 5m] [--json]")
 	}
 	return a.finish(ctx, positional[0], *timeout, *asJSON)

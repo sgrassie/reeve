@@ -228,6 +228,9 @@ func (c *Client) ListActiveRuns(ctx context.Context) ([]*store.Run, error) {
 // WaitRun polls a run every interval until it reaches a terminal status or
 // ctx ends, and returns the final run.
 func (c *Client) WaitRun(ctx context.Context, runID string, interval time.Duration) (*store.Run, error) {
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {

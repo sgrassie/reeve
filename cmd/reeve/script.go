@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/stuart/reeve/internal/cli"
 	"github.com/stuart/reeve/internal/client"
@@ -46,14 +46,15 @@ func cmdScript(cfg *config.Config, cwd string, args []string) error {
 	}
 	base := daemonURL(cfg)
 	cl := client.New(base).WithToken(token)
-	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	_, err = cl.Health(probeCtx)
-	cancel()
-	if err != nil {
+	app := &cli.App{Daemon: cl, Out: os.Stdout, Cwd: cwd}
+	// Usage errors are reported before any request, so only a failed
+	// connection needs explaining here.
+	err = app.Run(ctx, args)
+	var netErr *url.Error
+	if errors.As(err, &netErr) && ctx.Err() == nil {
 		return fmt.Errorf("reeved is not reachable at %s (start it with `reeve daemon`): %w", base, err)
 	}
-	app := &cli.App{Daemon: cl, Out: os.Stdout, Cwd: cwd}
-	return app.Run(ctx, args)
+	return err
 }
 
 // exitCodeFor maps a command error to the process exit code.
