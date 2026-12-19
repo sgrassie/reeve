@@ -15,6 +15,7 @@ import type {
   Session,
   SSEEnvelope,
   Workspace,
+  WorkflowTemplate,
 } from './types'
 
 /** Error raised for a non-2xx API response; status is 0 for network failures. */
@@ -108,6 +109,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ prompt }),
     }).then((r) => r.run),
+  listTemplates: (projectId: string) =>
+    req<{ templates: WorkflowTemplate[] }>(`/api/v1/templates?project_id=${encodeURIComponent(projectId)}`)
+      .then((r) => r.templates || []),
+  renderTemplate: (name: string, projectId: string, extra = '') =>
+    req<{ prompt: string }>(`/api/v1/templates/${encodeURIComponent(name)}/render`, {
+      method: 'POST',
+      body: JSON.stringify({ project_id: projectId, extra }),
+    }).then((r) => r.prompt),
   recommendAgent: (sessionId: string, prompt: string) =>
     req<RouteRecommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
       method: 'POST',

@@ -81,6 +81,8 @@ func (s *Server) routes() {
 	// Health, bootstrap & fleet overview.
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/templates", s.handleListTemplates)
+	s.mux.HandleFunc("POST /api/v1/templates/{name}/render", s.handleRenderTemplate)
 
 	// Projects & sessions.
 	s.mux.HandleFunc("GET /api/v1/fs/browse", s.handleBrowseFS)
@@ -142,6 +144,32 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"require_merge_approval": cfg.Daemon.MergeApprovalRequired(),
 		"last_active_project_id": lastActiveProjectID,
 	})
+}
+
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	templates, err := s.coord.Templates(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"templates": templates})
+}
+
+func (s *Server) handleRenderTemplate(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID     string `json:"project_id"`
+		Extra         string `json:"extra"`
+		WorkspaceName string `json:"workspace_name"`
+	}
+	if !decodeJSON(w, r, &body, true) {
+		return
+	}
+	prompt, err := s.coord.RenderTemplate(r.Context(), body.ProjectID, r.PathValue("name"), body.Extra, body.WorkspaceName)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"prompt": prompt})
 }
 
 func spaHandler(distFS fs.FS) http.Handler {

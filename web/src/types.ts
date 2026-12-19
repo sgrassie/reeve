@@ -200,3 +200,13 @@ export interface BrowseResponse {
   is_git_repo: boolean
   entries: BrowseEntry[]
 }
+
+export interface WorkflowTemplate {
+  name: string
+  description?: string
+  agent: string
+  model?: string
+  workspace_mode?: string
+  safety_tier?: string
+  prompt: string
+}

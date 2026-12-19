@@ -710,6 +710,9 @@ Scriptable commands (need a running reeved; all accept --json):
                                              Send a prompt; print the run ID, or with --wait its output
   reeve run read <run_id> [--events]        Print a run's final output or its events
   reeve wait <run_id> [--timeout 5m]        Block until a run finishes
+  reeve template list                       List workflow templates ([templates.<name>] in config)
+  reeve template run <name> --session <id> [--worktree <name>] [--wait] [extra instructions...]
+                                             Ask the orchestrator to run a template
 
   REEVE_DAEMON_URL and REEVE_DAEMON_TOKEN override the daemon address and token.
   Exit codes: 0 success, 1 error, 2 run failed, 3 run cancelled, 64 usage, 124 timeout.`)

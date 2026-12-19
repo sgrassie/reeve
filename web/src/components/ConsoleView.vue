@@ -2,7 +2,10 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
-import type { AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope } from '../types'
+import { insertTemplatePrompt, templateLabel } from '../templates'
+import type {
+  AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope, WorkflowTemplate,
+} from '../types'
 import { askConfirm } from '../composables/useConfirm'
 import AppIcon from './AppIcon.vue'
 import ChatActivity from './ChatActivity.vue'
@@ -85,6 +88,39 @@ async function recommendAgent() {
 function isCurrentRoute(candidate: RouteCandidate) {
   return props.session?.orchestrator_agent === candidate.agent_id &&
     (props.session?.orchestrator_model || '') === candidate.model
+}
+
+// Workflow templates for this project; choosing one fills the composer with
+// its orchestrator prompt for review before sending.
+const templates = ref<WorkflowTemplate[]>([])
+const applyingTemplate = ref(false)
+watch(() => props.project?.id, async (id) => {
+  templates.value = []
+  if (!id) return
+  try {
+    const list = await api.listTemplates(id)
+    if (props.project?.id === id) templates.value = list
+  } catch (err) {
+    emit('notify', `Could not load templates: ${(err as Error).message}`, 'error')
+  }
+}, { immediate: true })
+
+async function applyTemplate(ev: Event) {
+  const select = ev.target as HTMLSelectElement
+  const name = select.value
+  select.value = ''
+  if (!name || !props.project) return
+  applyingTemplate.value = true
+  try {
+    const rendered = await api.renderTemplate(name, props.project.id)
+    prompt.value = insertTemplatePrompt(prompt.value, rendered)
+    await nextTick()
+    promptField.value?.focus()
+  } catch (err) {
+    emit('notify', `Could not use template ${name}: ${(err as Error).message}`, 'error')
+  } finally {
+    applyingTemplate.value = false
+  }
 }
 
 const turns = computed(() => buildThread(props.runs, props.runEvents))
@@ -352,6 +388,13 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
             >
               Recommend agent
             </button>
+            <select
+              v-if="templates.length" class="template-picker" aria-label="Use a workflow template"
+              :disabled="!session || applyingTemplate || Boolean(submission) || loading" @change="applyTemplate"
+            >
+              <option value="">Template…</option>
+              <option v-for="t in templates" :key="t.name" :value="t.name" :title="t.description">{{ templateLabel(t) }}</option>
+            </select>
             <span class="shortcut" aria-hidden="true">{{ /Mac/.test(userPlatform) ? '⌘' : 'Ctrl' }} + ↵</span>
             <button class="primary send" type="button" :disabled="!canSend" aria-label="Send message" @click="submitPrompt">
               <span>Send</span><AppIcon name="arrowUp" :size="16" />
@@ -527,6 +570,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .composer:focus-within { border-color: var(--primary); }
 .composer textarea { background: transparent; border: 0; display: block; width: 100%; resize: vertical; min-height: 58px; max-height: 32vh; padding: 12px 13px 3px; }
 .compose-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; padding: 6px 9px 8px; }
+.template-picker { max-width: 220px; min-height: 32px; font-size: 12px; }
 .recommend-button { font-size: 12px; white-space: nowrap; }
 .recommend-message, .agent-recommendation { border-top: 1px solid var(--border); padding: 9px 12px; font-size: 12px; }
 .recommend-message { color: var(--text-muted); }

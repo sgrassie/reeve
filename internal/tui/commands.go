@@ -73,6 +73,47 @@ func (m Model) sendPromptCmd(prompt string) tea.Cmd {
 	}
 }
 
+// templateRenderedMsg carries a template's orchestrator prompt.
+type templateRenderedMsg struct {
+	prompt string
+	err    error
+}
+
+func (m Model) renderTemplateCmd(name, extra string) tea.Cmd {
+	return func() tea.Msg {
+		prompt, err := m.cl.RenderTemplate(m.ctx, m.project.ID, name, extra, "")
+		if err != nil {
+			return templateRenderedMsg{err: fmt.Errorf("template %s: %w", name, err)}
+		}
+		return templateRenderedMsg{prompt: prompt}
+	}
+}
+
+func (m Model) listTemplatesCmd() tea.Cmd {
+	return func() tea.Msg {
+		templates, err := m.cl.ListTemplates(m.ctx, m.project.ID)
+		if err != nil {
+			return actionResultMsg{err: fmt.Errorf("list templates: %w", err)}
+		}
+		if len(templates) == 0 {
+			return actionResultMsg{notice: "No templates configured. Add [templates.<name>] to your config."}
+		}
+		lines := []string{"Templates (run with /template <name> [extra instructions]):"}
+		for _, t := range templates {
+			agent := t.Agent
+			if t.Model != "" {
+				agent += "/" + t.Model
+			}
+			line := fmt.Sprintf("  %-20s %s", t.Name, agent)
+			if t.Description != "" {
+				line += "  " + t.Description
+			}
+			lines = append(lines, line)
+		}
+		return actionResultMsg{notice: strings.Join(lines, "\n")}
+	}
+}
+
 func (m Model) cancelRunCmd(runID string) tea.Cmd {
 	return func() tea.Msg {
 		if err := m.cl.CancelRun(m.ctx, runID); err != nil {
@@ -183,11 +224,24 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /memory promote <id> [canonical|archived]          Promote or archive memory entry",
 				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
 				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
+				"  /template [<name> [extra instructions...]]         List templates, or ask the orchestrator to run one",
 				"  /refresh                                           Reload state from daemon",
 			}, "\n"),
 			Created: time.Now(),
 		})
 		return m, nil
+
+	case "/template", "/tpl":
+		if len(fields) < 2 {
+			return m, m.listTemplatesCmd()
+		}
+		if m.busy {
+			m.statusMsg = "Orchestrator is still running..."
+			return m, nil
+		}
+		name := fields[1]
+		extra := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0])), name))
+		return m, m.renderTemplateCmd(name, extra)
 
 	case "/refresh":
 		m.statusMsg = "Refreshing state..."

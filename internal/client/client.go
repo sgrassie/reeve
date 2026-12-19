@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/models"
 	"github.com/stuart/reeve/internal/quota"
@@ -152,6 +153,35 @@ func (c *Client) StartPrompt(ctx context.Context, sessionID, prompt string) (*st
 		return nil, err
 	}
 	return out.Run, nil
+}
+
+// ListTemplates lists the workflow templates for a project, or the global
+// ones when projectID is empty.
+func (c *Client) ListTemplates(ctx context.Context, projectID string) ([]config.NamedTemplate, error) {
+	var out struct {
+		Templates []config.NamedTemplate `json:"templates"`
+	}
+	path := "/api/v1/templates"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Templates, nil
+}
+
+// RenderTemplate builds the orchestrator prompt for a template.
+func (c *Client) RenderTemplate(ctx context.Context, projectID, name, extra, workspaceName string) (string, error) {
+	var out struct {
+		Prompt string `json:"prompt"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/templates/"+url.PathEscape(name)+"/render", map[string]any{
+		"project_id":     projectID,
+		"extra":          extra,
+		"workspace_name": workspaceName,
+	}, &out)
+	return out.Prompt, err
 }
 
 func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {

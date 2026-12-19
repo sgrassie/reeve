@@ -31,6 +31,8 @@ type Config struct {
 	Pools  map[string]PoolConfig  `toml:"pools"`
 	Agents map[string]AgentConfig `toml:"agents"`
 	Models map[string]ModelConfig `toml:"models"`
+	// Templates are named, reusable delegations ([templates.<name>]).
+	Templates map[string]TemplateConfig `toml:"templates"`
 }
 
 type DaemonConfig struct {
@@ -346,6 +348,9 @@ func overlayProjectFile(dst *Config, path string) error {
 // variables, safety tiers, daemon paths/listeners, or model endpoints/secrets
 // are ignored. require_merge_approval may only tighten (enable) approval.
 func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
+	if len(src.Templates) > 0 {
+		dst.Templates = projectTemplates(dst.Templates, src.Templates)
+	}
 	if src.Daemon.DefaultOrchestrator != "" {
 		if _, ok := dst.Agents[src.Daemon.DefaultOrchestrator]; ok {
 			dst.Daemon.DefaultOrchestrator = src.Daemon.DefaultOrchestrator
@@ -389,6 +394,12 @@ func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
 }
 
 func mergeConfig(dst, src *Config, metadata toml.MetaData) {
+	for name, t := range src.Templates {
+		if dst.Templates == nil {
+			dst.Templates = map[string]TemplateConfig{}
+		}
+		dst.Templates[name] = t
+	}
 	if src.Daemon.Listen != "" {
 		dst.Daemon.Listen = src.Daemon.Listen
 	}
@@ -518,6 +529,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Daemon.DBPath == "" {
 		return fmt.Errorf("daemon.db_path must not be empty")
+	}
+	if err := c.validateTemplates(c.Templates); err != nil {
+		return err
 	}
 	if c.Daemon.MaxConcurrentRuns < 0 {
 		return fmt.Errorf("daemon.max_concurrent_runs must not be negative")

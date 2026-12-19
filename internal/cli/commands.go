@@ -253,18 +253,23 @@ func (a *App) prompt(ctx context.Context, args []string) error {
 	if *session == "" || message == "" {
 		return usageError(`usage: reeve prompt --session <id> [--wait] [--timeout 5m] [--json] "<message>"`)
 	}
-	run, err := a.Daemon.StartPrompt(ctx, *session, message)
+	return a.sendPrompt(ctx, *session, message, *wait, *timeout, *asJSON)
+}
+
+// sendPrompt starts a turn and prints its run ID, or with wait its outcome.
+func (a *App) sendPrompt(ctx context.Context, sessionID, message string, wait bool, timeout time.Duration, asJSON bool) error {
+	run, err := a.Daemon.StartPrompt(ctx, sessionID, message)
 	if err != nil {
 		return err
 	}
-	if !*wait {
-		if *asJSON {
+	if !wait {
+		if asJSON {
 			return writeJSON(a.Out, run)
 		}
 		_, err := fmt.Fprintln(a.Out, run.ID)
 		return err
 	}
-	return a.finish(ctx, run.ID, *timeout, *asJSON)
+	return a.finish(ctx, run.ID, timeout, asJSON)
 }
 
 // finish waits for a run, prints it and returns its exit outcome.
