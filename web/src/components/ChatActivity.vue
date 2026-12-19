@@ -12,7 +12,7 @@ defineProps<{ part: ChatPart }>()
     <summary>
       <AppIcon class="activity-arrow" name="right" :size="13" />
       <span v-if="part.active" class="thinking-dot" aria-hidden="true" />
-      <span class="thinking-title">{{ part.active ? 'Thinking…' : 'Thought' }}</span>
+      <span class="thinking-title" role="status">{{ part.active ? 'Thinking…' : 'Thought' }}</span>
       <span v-if="thinkingMeta(part)" class="thinking-meta">· {{ thinkingMeta(part) }}</span>
     </summary>
     <div class="thinking-body">

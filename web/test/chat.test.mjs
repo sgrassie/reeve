@@ -111,7 +111,7 @@ test('rolls up consecutive thoughts and tool calls but keeps delegated workers o
   })
 
   assert.deepEqual(turn.parts.map(part => part.kind), ['thinking', 'child', 'thinking', 'text'])
-  assert.equal(turn.parts[0].id, 'thinking-parent-1')
+  assert.equal(turn.parts[0].id, 'thinking-parent-0')
   assert.deepEqual(turn.parts[0].items.map(item => item.kind === 'thought' ? item.text : item.label), [
     'Let me inspect the repository.',
     'Grep',
@@ -201,4 +201,39 @@ test('keeps thoughts in the thread event stream but skips usage and rate limits'
   assert.equal(rendersInThread('run.tool_call'), true)
   assert.equal(rendersInThread('run.usage'), false)
   assert.equal(rendersInThread('run.rate_limit'), false)
+})
+
+test('does not count workspace handoffs as tool calls', () => {
+  const [turn] = buildThread([makeRun('h1')], {
+    h1: events(event('handoff', 1, { workspace: 'wt-1', to_agent: 'codex' })),
+  })
+  assert.deepEqual(turn.parts[0].items.map(item => item.label), ['Workspace handoff'])
+  assert.equal(thinkingMeta(turn.parts[0]), '')
+
+  const [mixed] = buildThread([makeRun('h2')], {
+    h2: events(
+      event('tool_call', 1, { tool_name: 'Read', tool_args: '{}' }),
+      event('handoff', 2, { workspace: 'wt-1' }),
+    ),
+  })
+  assert.equal(thinkingMeta(mixed.parts[0]), '1 tool call')
+})
+
+test('keeps a thinking block id stable when an earlier event arrives late', () => {
+  const run = makeRun('late')
+  const [before] = buildThread([run], {
+    late: events(
+      event('tool_call', 2, { tool_name: 'Grep', tool_args: '{}' }),
+      event('tool_call', 3, { tool_name: 'Read', tool_args: '{}' }),
+    ),
+  })
+  const [after] = buildThread([run], {
+    late: events(
+      event('thought', 1, { text: 'Planning.' }),
+      event('tool_call', 2, { tool_name: 'Grep', tool_args: '{}' }),
+      event('tool_call', 3, { tool_name: 'Read', tool_args: '{}' }),
+    ),
+  })
+  assert.equal(after.parts.length, 1)
+  assert.equal(after.parts[0].id, before.parts[0].id)
 })
