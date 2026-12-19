@@ -9,7 +9,8 @@ import (
 )
 
 // CheckpointIfChanged checkpoints the worktree only when its files differ
-// from the latest checkpoint (or from HEAD when there is none). It returns a
+// from the latest checkpoint, or from the worktree's base commit when there
+// is none (not HEAD, which moves if the user commits by hand). It returns a
 // nil checkpoint when nothing changed.
 func (m *Manager) CheckpointIfChanged(ctx context.Context, ws *store.Workspace, runID, summary string) (*store.Checkpoint, error) {
 	current, err := writeSnapshotTree(ctx, ws.Path)
@@ -17,6 +18,9 @@ func (m *Manager) CheckpointIfChanged(ctx context.Context, ws *store.Workspace, 
 		return nil, fmt.Errorf("snapshot worktree tree: %w", err)
 	}
 	base := "HEAD"
+	if ws.BaseCommit != "" {
+		base = ws.BaseCommit
+	}
 	if prev, err := m.store.LatestCheckpoint(ctx, ws.ID); err == nil && prev.CommitSHA != "" {
 		base = prev.CommitSHA
 	}

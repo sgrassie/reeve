@@ -50,6 +50,39 @@ func TestCheckpointIfChangedSkipsAnUnchangedTree(t *testing.T) {
 	}
 }
 
+func TestCheckpointIfChangedCatchesACommitMadeInTheShell(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	mgr := NewManager(st, t.TempDir())
+	proj, _, err := mgr.EnsureProject(ctx, initTestRepo(t), "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := mgr.CreateWorktree(ctx, proj, "wt/commit")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// No checkpoint yet; the user edits and commits by hand, so HEAD moves
+	// and the tree matches HEAD again.
+	if err := os.WriteFile(filepath.Join(ws.Path, "hand.txt"), []byte("committed by hand\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"add", "hand.txt"}, {"-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "by hand"}} {
+		if _, err := runGit(ctx, ws.Path, nil, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp, err := mgr.CheckpointIfChanged(ctx, ws, "lease", "interactive shell")
+	if err != nil || cp == nil {
+		t.Fatalf("commit made in the shell was not checkpointed: cp=%v err=%v", cp, err)
+	}
+}
+
 // Commands run inside a Reeve worktree (for example from `reeve worktree
 // shell`) belong to the worktree's project, not a new one.
 func TestEnsureProjectFromInsideAWorktreeFindsItsProject(t *testing.T) {
