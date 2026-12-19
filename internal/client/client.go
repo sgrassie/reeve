@@ -84,6 +84,30 @@ func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 	return &out, nil
 }
 
+// BootstrapResponse is the daemon's starting state for a UI.
+type BootstrapResponse struct {
+	DefaultProjectDir    string `json:"default_project_dir"`
+	DefaultOrchestrator  string `json:"default_orchestrator"`
+	RequireMergeApproval bool   `json:"require_merge_approval"`
+	LastActiveProjectID  string `json:"last_active_project_id"`
+}
+
+func (c *Client) Bootstrap(ctx context.Context) (*BootstrapResponse, error) {
+	var out BootstrapResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/bootstrap", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {
+	var out struct {
+		Projects []*store.Project `json:"projects"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, &out)
+	return out.Projects, err
+}
+
 func (c *Client) CreateSession(ctx context.Context, projectDir, title, orchestrator, model string) (*store.Project, *store.Session, error) {
 	var out struct {
 		Project *store.Project `json:"project"`

@@ -64,8 +64,13 @@ func run(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	if subcmd == "tui" {
+	switch subcmd {
+	case "tui":
 		return cmdTUI(cfg, cwd, subArgs)
+	case "connect":
+		return cmdConnect(subArgs)
+	case "token":
+		return cmdToken(os.Stdout, cfg)
 	}
 
 	// A daemon (`daemon`, or `web` when none is running) holds the database
@@ -688,6 +693,8 @@ Usage:
   reeve [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
   reeve web [--no-open]                     Serve and open the embedded Vue 3 Web UI
   reeve daemon                              Start reeved (Web UI, HTTP/SSE, and scoped MCP server)
+  reeve connect <ssh-target> [--web]        Drive a remote reeved through an SSH tunnel (see README)
+  reeve token                               Print this host's daemon API token (used by connect)
   reeve status                              Show agent health, models, and quota pools
   reeve recommend <task>                    Suggest agents and models for a task
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers

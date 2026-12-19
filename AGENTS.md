@@ -22,6 +22,7 @@ A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quot
 - `internal/coordinator/` - Session orchestration, worker delegation, and cross-agent handoff packets.
 - `internal/api/` - Daemon HTTP/JSON + SSE API and `//go:embed` handler for the compiled Vue 3 bundle.
 - `internal/tui/` - Bubble Tea terminal interface.
+- `internal/tunnel/` - SSH port forward to a remote reeved for `reeve connect`. One ssh process forwards the port and reads the token via `reeve token`; its stdin is a pipe so it cannot outlive reeve.
 - `web/` - Vue 3 + TypeScript + Vite SPA built into `web/dist`.
 
 ## Non-negotiable invariants
