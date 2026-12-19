@@ -22,6 +22,10 @@ func TestAttentionNotificationSequences(t *testing.T) {
 	if got := attentionNotification(config.TUINotifyOSC9, "Fix\x07 bug\x1b]"); got != "\x1b]9;Reeve: Fix bug]\x07" {
 		t.Fatalf("osc9 = %q", got)
 	}
+	// C1 controls (8-bit ST and OSC) are stripped too.
+	if got := attentionNotification(config.TUINotifyOSC9, "a\u009cb\u009dc"); got != "\x1b]9;Reeve: abc\x07" {
+		t.Fatalf("osc9 with C1 = %q", got)
+	}
 }
 
 func attentionEvent(snap attention.Snapshot) events.Envelope {

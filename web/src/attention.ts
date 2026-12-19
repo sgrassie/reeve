@@ -61,6 +61,34 @@ export function nextAttentionTarget(
   return null
 }
 
+export interface AttentionBadge {
+  flagged: boolean
+  sessions: number
+  projects: number
+  label: string
+}
+
+function countFlagged(statuses: Record<string, AttentionStatus> | undefined): number {
+  return Object.values(statuses ?? {}).filter(s => s.needs_attention).length
+}
+
+function plural(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? ' needs' : 's need'} attention`
+}
+
+// attentionBadge summarises the snapshot for the top-bar button. Project
+// state includes project-only reasons (draft memory, unattributed merges),
+// so the button is flagged when anything is; the label counts sessions when
+// there are any, and projects otherwise.
+export function attentionBadge(snapshot: AttentionSnapshot | undefined): AttentionBadge {
+  const sessions = countFlagged(snapshot?.sessions)
+  const projects = countFlagged(snapshot?.projects)
+  const label = sessions > 0 ? plural(sessions, 'session')
+    : projects > 0 ? plural(projects, 'project')
+      : 'Nothing needs your attention'
+  return { flagged: sessions + projects > 0, sessions, projects, label }
+}
+
 // newlyFlagged lists sessions that need attention now but did not before.
 export function newlyFlagged(before: AttentionSnapshot | undefined, after: AttentionSnapshot): string[] {
   if (!before) return []
@@ -87,8 +115,13 @@ export function shouldNotify(ctx: NotifyContext): boolean {
 
 const storageKey = 'reeve.notifications'
 
-export function notificationsEnabled(storage: Pick<Storage, 'getItem'> = localStorage): boolean {
-  return storage.getItem(storageKey) === 'on'
+// notificationsEnabled is true when the user turned notifications on and the
+// browser still grants permission, so a revoked permission shows as off.
+export function notificationsEnabled(
+  storage: Pick<Storage, 'getItem'> = localStorage,
+  permission: NotificationPermission | 'unsupported' = typeof Notification === 'undefined' ? 'unsupported' : Notification.permission,
+): boolean {
+  return permission === 'granted' && storage.getItem(storageKey) === 'on'
 }
 
 export function setNotificationsEnabled(on: boolean, storage: Pick<Storage, 'setItem'> = localStorage) {

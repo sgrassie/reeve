@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  attentionSummary, newlyFlagged, nextAttentionTarget, reasonLabel, shouldNotify,
+  attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, reasonLabel, shouldNotify,
 } from '../src/attention.ts'
 
 const flag = (...reasons) => ({ needs_attention: reasons.length > 0, reasons })
@@ -52,4 +52,22 @@ test('notifies only when enabled and not already looking at that session', () =>
   assert.equal(shouldNotify({ ...base, sessionId: 'a', visible: false }), true)
   assert.equal(shouldNotify({ ...base, sessionId: 'b', enabled: false }), false)
   assert.equal(shouldNotify({ ...base, sessionId: 'b', permission: 'denied' }), false)
+})
+
+test('counts project-only attention in the badge', () => {
+  const quiet = { needs_attention: false, reasons: [] }
+  assert.deepEqual(attentionBadge(undefined), { flagged: false, sessions: 0, projects: 0, label: 'Nothing needs your attention' })
+  const projectOnly = { sessions: { a: quiet }, projects: { p1: flag('draft_memory'), p2: quiet } }
+  assert.deepEqual(attentionBadge(projectOnly), { flagged: true, sessions: 0, projects: 1, label: '1 project needs attention' })
+  const both = { sessions: { a: flag('run_failed'), b: flag('pending_merge') }, projects: { p1: flag('run_failed'), p2: flag('draft_memory') } }
+  assert.deepEqual(attentionBadge(both), { flagged: true, sessions: 2, projects: 2, label: '2 sessions need attention' })
+})
+
+test('notifications are only on while the browser still grants permission', () => {
+  const on = { getItem: () => 'on' }
+  assert.equal(notificationsEnabled(on, 'granted'), true)
+  assert.equal(notificationsEnabled(on, 'denied'), false, 'revoked in the browser')
+  assert.equal(notificationsEnabled(on, 'default'), false)
+  assert.equal(notificationsEnabled(on, 'unsupported'), false)
+  assert.equal(notificationsEnabled({ getItem: () => 'off' }, 'granted'), false)
 })

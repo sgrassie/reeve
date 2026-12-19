@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vu
 import { api, subscribeEvents } from './api'
 import { agentName, isRunning, readPreference, savePreference } from './chat'
 import {
-  attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, setNotificationsEnabled, shouldNotify,
+  attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, setNotificationsEnabled, shouldNotify,
   type AttentionSnapshot,
 } from './attention'
 import { connection } from './connection'
@@ -60,8 +60,7 @@ const memory = ref<MemoryEntry[]>([])
 const attention = ref<AttentionSnapshot>()
 const notifyOn = ref(notificationsEnabled())
 const notifySupported = typeof Notification !== 'undefined'
-const attentionCount = computed(() =>
-  Object.values(attention.value?.sessions ?? {}).filter(s => s.needs_attention).length)
+const badge = computed(() => attentionBadge(attention.value))
 
 const toast = ref<{ kind: 'info' | 'error'; text: string } | null>(null)
 let stopSSE: (() => void) | null = null
@@ -558,10 +557,29 @@ function showNotification(sessionId: string, title: string, body: string) {
   const n = new Notification(title, { body, tag: `reeve-${sessionId}` })
   n.onclick = () => {
     window.focus()
-    const target = sessions.value.find(s => s.id === sessionId)
-    if (target) void selectSession(target)
+    void openSession(sessionId)
     n.close()
   }
+}
+
+// openSession opens a session on the console tab, switching project first
+// when it belongs to one that is not open.
+async function openSession(sessionId: string) {
+  let target = sessions.value.find(s => s.id === sessionId)
+  if (!target) {
+    try {
+      const { session } = await api.getSession(sessionId)
+      const project = projects.value.find(p => p.id === session.project_id)
+      if (!project) return
+      await selectProject(project)
+      target = sessions.value.find(s => s.id === sessionId)
+    } catch (err) {
+      report(err)
+      return
+    }
+  }
+  if (target) await selectSession(target)
+  activeTab.value = 'console'
 }
 
 async function toggleNotifications() {
@@ -588,9 +606,7 @@ async function jumpToAttention() {
     return
   }
   if (target.kind === 'session') {
-    const s = sessions.value.find(x => x.id === target.id)
-    if (s) await selectSession(s)
-    activeTab.value = 'console'
+    await openSession(target.id)
     return
   }
   const project = projects.value.find(p => p.id === target.id)
@@ -598,6 +614,7 @@ async function jumpToAttention() {
   await selectProject(project)
   const flagged = sessions.value.find(s => attention.value?.sessions[s.id]?.needs_attention)
   if (flagged) await selectSession(flagged)
+  activeTab.value = 'console'
 }
 
 function onKeydown(ev: KeyboardEvent) {
@@ -642,11 +659,11 @@ onBeforeUnmount(() => {
       </div>
       <div class="topbar-actions">
         <button
-          type="button" class="attention-button" :class="{ flagged: attentionCount > 0 }"
-          :title="attentionCount ? 'Jump to the next session that needs attention (Alt+A)' : 'Nothing needs your attention'"
-          :aria-label="attentionCount ? `${attentionCount} ${attentionCount === 1 ? 'session needs' : 'sessions need'} attention. Jump to the next (Alt+A)` : 'Nothing needs your attention'"
+          type="button" class="attention-button" :class="{ flagged: badge.flagged }"
+          :title="badge.flagged ? `${badge.label}. Jump to the next (Alt+A)` : badge.label"
+          :aria-label="badge.flagged ? `${badge.label}. Jump to the next (Alt+A)` : badge.label"
           @click="jumpToAttention"
-        ><AppIcon name="flag" :size="16" /><span v-if="attentionCount">{{ attentionCount }}</span></button>
+        ><AppIcon name="flag" :size="16" /><span v-if="badge.flagged">{{ badge.sessions || badge.projects }}</span></button>
         <button
           v-if="notifySupported" type="button" class="icon-button notify-toggle" :aria-pressed="notifyOn"
           :title="notifyOn ? 'Turn off browser notifications' : 'Turn on browser notifications'"

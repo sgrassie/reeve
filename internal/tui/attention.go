@@ -6,6 +6,7 @@ import (
 	"io"
 	"sort"
 	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stuart/reeve/internal/attention"
@@ -51,7 +52,7 @@ func attentionNotification(mode, text string) string {
 		return "\a"
 	case config.TUINotifyOSC9:
 		clean := strings.Map(func(r rune) rune {
-			if r < 0x20 || r == 0x7f {
+			if unicode.IsControl(r) {
 				return -1
 			}
 			return r
