@@ -286,6 +286,14 @@
         ],
         "type": "object"
       },
+      "EndInteractiveResponse": {
+        "properties": {
+          "checkpoint": {
+            "$ref": "#/components/schemas/Checkpoint"
+          }
+        },
+        "type": "object"
+      },
       "Envelope": {
         "properties": {
           "payload": {},
@@ -456,6 +464,52 @@
         ],
         "type": "object"
       },
+      "InteractiveLease": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id",
+          "workspace_id",
+          "workspace_name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "InteractiveLeaseResponse": {
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/InteractiveLease"
+          }
+        },
+        "required": [
+          "lease"
+        ],
+        "type": "object"
+      },
       "MemoryEntry": {
         "properties": {
           "author_agent": {
@@ -610,6 +664,37 @@
         },
         "required": [
           "meta"
+        ],
+        "type": "object"
+      },
+      "NamedTemplate": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "safety_tier": {
+            "type": "string"
+          },
+          "workspace_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "agent",
+          "prompt"
         ],
         "type": "object"
       },
@@ -781,6 +866,9 @@
       },
       "PromptRequest": {
         "properties": {
+          "async": {
+            "type": "boolean"
+          },
           "prompt": {
             "type": "string"
           }
@@ -965,6 +1053,31 @@
         ],
         "type": "object"
       },
+      "RenderTemplateRequest": {
+        "properties": {
+          "extra": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RenderTemplateResponse": {
+        "properties": {
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
       "RollbackRequest": {
         "properties": {
           "checkpoint_id": {
@@ -1096,6 +1209,20 @@
         ],
         "type": "object"
       },
+      "RunListResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "runs"
+        ],
+        "type": "object"
+      },
       "RunResponse": {
         "properties": {
           "run": {
@@ -1219,6 +1346,45 @@
         ],
         "type": "object"
       },
+      "Snapshot": {
+        "properties": {
+          "projects": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          },
+          "sessions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "sessions",
+          "projects"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "needs_attention": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "needs_attention",
+          "reasons"
+        ],
+        "type": "object"
+      },
       "SwitchOrchestratorRequest": {
         "properties": {
           "agent": {
@@ -1230,6 +1396,20 @@
         },
         "required": [
           "agent"
+        ],
+        "type": "object"
+      },
+      "TemplateListResponse": {
+        "properties": {
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/NamedTemplate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
         ],
         "type": "object"
       },
@@ -1397,6 +1577,72 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/attach/{id}": {
+      "post": {
+        "operationId": "postApiV1AttachId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractiveLeaseResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Prepare to resume a session's or worker run's conversation interactively"
+      }
+    },
+    "/api/v1/attention": {
+      "get": {
+        "operationId": "getApiV1Attention",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Which sessions and projects need the user now"
+      }
+    },
     "/api/v1/bootstrap": {
       "get": {
         "operationId": "getApiV1Bootstrap",
@@ -2058,6 +2304,45 @@
         "summary": "Set a quota window's reset time"
       }
     },
+    "/api/v1/runs": {
+      "get": {
+        "operationId": "getApiV1Runs",
+        "parameters": [
+          {
+            "description": "Must be active (queued or running)",
+            "in": "query",
+            "name": "status",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List active runs across all sessions"
+      }
+    },
     "/api/v1/runs/{id}": {
       "get": {
         "operationId": "getApiV1RunsId",
@@ -2458,6 +2743,93 @@
         "summary": "Recommend agents for a task"
       }
     },
+    "/api/v1/templates": {
+      "get": {
+        "operationId": "getApiV1Templates",
+        "parameters": [
+          {
+            "description": "Project ID; omit for the global templates",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the workflow templates for a project, or the global ones"
+      }
+    },
+    "/api/v1/templates/{name}/render": {
+      "post": {
+        "operationId": "postApiV1TemplatesNameRender",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderTemplateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenderTemplateResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a template into an orchestrator prompt"
+      }
+    },
     "/api/v1/workspaces": {
       "get": {
         "operationId": "getApiV1Workspaces",
@@ -2730,6 +3102,90 @@
           }
         },
         "summary": "Hand a workspace to another agent"
+      }
+    },
+    "/api/v1/workspaces/{id}/interactive": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdInteractive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractiveLeaseResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Lock a worktree for working in it by hand"
+      }
+    },
+    "/api/v1/workspaces/{id}/interactive/{lease}/end": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdInteractiveLeaseEnd",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndInteractiveResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Checkpoint hand-made changes and release an interactive lease"
       }
     },
     "/api/v1/workspaces/{id}/rollback": {

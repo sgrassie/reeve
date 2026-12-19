@@ -126,7 +126,7 @@ func remoteProjectDir(ctx context.Context, cl *client.Client, flagDir string) (s
 // cmdConnect tunnels to a remote reeved over ssh and drives it from the
 // local TUI, or the browser with --web. The tunnel is closed on exit and on
 // SIGINT, SIGTERM and SIGHUP.
-func cmdConnect(args []string) error {
+func cmdConnect(cfg *config.Config, args []string) error {
 	c, err := parseConnectArgs(args)
 	if err != nil {
 		return err
@@ -167,7 +167,7 @@ func cmdConnect(args []string) error {
 	}
 	// A SIGTERM or SIGHUP cancels ctx: the TUI restores the terminal and
 	// returns, then the deferred Close ends the tunnel.
-	if err := tui.RunContext(ctx, cl, proj, sess); err != nil {
+	if err := tui.RunContext(ctx, cl, proj, sess, tui.Options{Notify: cfg.TUI.Notify}); err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("disconnected from %s: interrupted", c.opts.Target)
 		}

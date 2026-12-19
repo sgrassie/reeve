@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +20,26 @@ const timeFormat = "2006-01-02T15:04:05.000000000Z"
 
 type Store struct {
 	db *sql.DB
+
+	observerMu     sync.RWMutex
+	memoryObserver func(projectID string)
+}
+
+// SetMemoryObserver registers fn to be called with the project ID after each
+// successful memory write or status change. Pass nil to stop observing.
+func (s *Store) SetMemoryObserver(fn func(projectID string)) {
+	s.observerMu.Lock()
+	defer s.observerMu.Unlock()
+	s.memoryObserver = fn
+}
+
+func (s *Store) notifyMemory(projectID string) {
+	s.observerMu.RLock()
+	fn := s.memoryObserver
+	s.observerMu.RUnlock()
+	if fn != nil {
+		fn(projectID)
+	}
 }
 
 func sqliteDSN(path string) string {
@@ -312,6 +333,14 @@ func (s *Store) GetWorkspaceByName(ctx context.Context, projectID, name string) 
 	return scanWorkspace(row)
 }
 
+// GetWorkspaceByPath finds the workspace whose root is path.
+func (s *Store) GetWorkspaceByPath(ctx context.Context, path string) (*Workspace, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at
+		 FROM workspaces WHERE path = ?`, path)
+	return scanWorkspace(row)
+}
+
 func (s *Store) ListWorkspaces(ctx context.Context, projectID string) ([]*Workspace, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at
@@ -602,6 +631,15 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) (*Run, error) {
 	return r, nil
 }
 
+// SetRunModelIfEmpty records the model a CLI reported for a run started
+// without an explicit model. A model the user or orchestrator chose is kept.
+func (s *Store) SetRunModelIfEmpty(ctx context.Context, runID, model string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET model = ? WHERE id = ? AND model = ''`, model, runID); err != nil {
+		return fmt.Errorf("set run model: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
@@ -618,6 +656,55 @@ func (s *Store) ListRunsBySession(ctx context.Context, sessionID string) ([]*Run
 	}
 	defer rows.Close()
 	var out []*Run
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListRunMetaBySession lists a session's runs oldest first without their
+// prompt, output and error text, for callers that only need run state.
+func (s *Store) ListRunMetaBySession(ctx context.Context, sessionID string) ([]*Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, status, started_at, ended_at
+		 FROM runs WHERE session_id = ? ORDER BY started_at ASC, rowid ASC`, sessionID)
+	if err != nil {
+		return nil, fmt.Errorf("list run metadata by session: %w", err)
+	}
+	defer rows.Close()
+	var out []*Run
+	for rows.Next() {
+		var run Run
+		var parent, ended sql.NullString
+		var started string
+		if err := rows.Scan(&run.ID, &run.SessionID, &run.WorkspaceID, &parent, &run.AgentID, &run.Model, &run.Role, &run.Status, &started, &ended); err != nil {
+			return nil, fmt.Errorf("scan run metadata: %w", err)
+		}
+		run.ParentRunID = parent.String
+		run.StartedAt = parseTime(started)
+		if ended.Valid && ended.String != "" {
+			t := parseTime(ended.String)
+			run.EndedAt = &t
+		}
+		out = append(out, &run)
+	}
+	return out, rows.Err()
+}
+
+// ListActiveRuns returns every queued or running run, oldest first.
+func (s *Store) ListActiveRuns(ctx context.Context) ([]*Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE status IN (?, ?) ORDER BY started_at ASC, rowid ASC`, RunQueued, RunRunning)
+	if err != nil {
+		return nil, fmt.Errorf("list active runs: %w", err)
+	}
+	defer rows.Close()
+	out := []*Run{}
 	for rows.Next() {
 		r, err := scanRun(rows)
 		if err != nil {

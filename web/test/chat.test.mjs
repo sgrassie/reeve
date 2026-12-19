@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildThread, endpointKind } from '../src/chat.ts'
+import { buildThread, delegationLabel, endpointKind } from '../src/chat.ts'
 
 const time = n => new Date(Date.UTC(2026, 11, 17, 10, 0, n)).toISOString()
 const makeRun = (id, fields) => ({
@@ -64,4 +64,25 @@ test('distinguishes exact loopback and remote model hostnames', () => {
   assert.equal(endpointKind('http://[::1]:8080'), 'Local')
   assert.equal(endpointKind('https://localhost.example.com'), 'Remote')
   assert.equal(endpointKind('https://127.0.0.1.example.com'), 'Remote')
+})
+
+test('fills a worker model from the CLI-reported model event', () => {
+  const parent = makeRun('parent')
+  const worker = makeRun('worker', { parent_run_id: 'parent', role: 'worker', agent_id: 'claude', started_at: time(2) })
+  const [turn] = buildThread([parent, worker], {
+    worker: events(event('model', 1, { kind: 'model', model: 'claude-sonnet-5-5' })),
+  })
+  assert.equal(turn.parts[0].run.model, 'claude-sonnet-5-5')
+})
+
+test('keeps a chosen worker model over the CLI-reported one', () => {
+  const worker = makeRun('worker', { role: 'worker', model: 'opus' })
+  const [turn] = buildThread([worker], { worker: events(event('model', 1, { model: 'claude-opus-5-5' })) })
+  assert.equal(turn.model, 'opus')
+})
+
+test('labels delegated runs with their model', () => {
+  assert.equal(delegationLabel({ role: 'worker', model: 'claude-fable-5-2' }), 'Worker · Claude Fable 5.2')
+  assert.equal(delegationLabel({ role: 'worker' }), 'Worker')
+  assert.equal(delegationLabel({ role: 'model_call', model: 'qwen3-coder' }), 'Model call · qwen3-coder')
 })

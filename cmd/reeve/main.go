@@ -22,6 +22,7 @@ import (
 
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/api"
+	"github.com/stuart/reeve/internal/cli"
 	"github.com/stuart/reeve/internal/client"
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/coordinator"
@@ -41,7 +42,7 @@ func main() {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintf(os.Stderr, "reeve: %v\n", err)
-		os.Exit(1)
+		os.Exit(exitCodeFor(err))
 	}
 }
 
@@ -72,9 +73,12 @@ func run(args []string) error {
 	case "tui":
 		return cmdTUI(cfg, cwd, subArgs)
 	case "connect":
-		return cmdConnect(subArgs)
+		return cmdConnect(cfg, subArgs)
 	case "token":
 		return cmdToken(os.Stdout, cfg)
+	}
+	if cli.Handles(subcmd) {
+		return cmdScript(cfg, cwd, args)
 	}
 
 	// A daemon (`daemon`, or `web` when none is running) holds the database
@@ -117,6 +121,8 @@ func run(args []string) error {
 		return cmdMemory(ctx, coord, gitMgr, cwd, subArgs)
 	case "worktree":
 		return cmdWorktree(ctx, coord, gitMgr, cwd, subArgs)
+	case "attach":
+		return cmdAttach(ctx, coord, subArgs)
 	default:
 		printUsage()
 		return fmt.Errorf("unknown command %q", subcmd)
@@ -209,6 +215,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		coord.StartRetentionLoop(probeLoopCtx)
+		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
 		httpSrv := &http.Server{
 			Handler:           newAPIHandler(cfg, coord, cwd, token),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -251,7 +258,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 	if err != nil {
 		return fmt.Errorf("start session in %s: %w", cwd, err)
 	}
-	return tui.Run(cl, proj, sess)
+	return tui.Run(cl, proj, sess, tui.Options{Notify: cfg.TUI.Notify})
 }
 
 func newAPIHandler(cfg *config.Config, coord *coordinator.Coordinator, cwd, token string) http.Handler {
@@ -310,6 +317,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 
 	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
 	coord.StartRetentionLoop(ctx)
+	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -675,6 +683,15 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 		}
 		fmt.Print(patch)
 		return nil
+	case "shell":
+		if len(args) != 2 {
+			return errors.New("usage: reeve worktree shell <workspace_name>")
+		}
+		ws, err := coord.Store().GetWorkspaceByName(ctx, proj.ID, args[1])
+		if err != nil {
+			return err
+		}
+		return cmdWorktreeShell(ctx, coord, ws)
 	case "approve-merge":
 		if len(args) < 2 {
 			return errors.New("usage: reeve worktree approve-merge <merge_id>")
@@ -704,11 +721,31 @@ Usage:
   reeve recommend <task>                    Suggest agents and models for a task
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   reeve memory [list|search|put|promote]    Manage shared project memory
-  reeve worktree [list|diff|checkpoint|checkpoints|compare|approve-merge]
+  reeve attach <session_id|run_id>          Resume an orchestrator session or worker run in its
+                                             CLI's interactive mode (worker worktrees are locked
+                                             and checkpointed on exit)
+  reeve worktree [list|diff|shell|checkpoint|checkpoints|compare|approve-merge]
                                              Inspect and merge agent git worktrees
+  reeve worktree shell <workspace_name>     Open $SHELL in a worktree under its write lock;
+                                             changes are checkpointed when you exit
   reeve worktree checkpoint <workspace_name> [summary...]
   reeve worktree checkpoints <workspace_name>
-  reeve worktree compare <workspace_name> <from_id> [to_id]`)
+  reeve worktree compare <workspace_name> <from_id> [to_id]
+
+Scriptable commands (need a running reeved; all accept --json):
+  reeve ls [--all]                          Sessions, active runs, locked worktrees and pending merges
+  reeve events [--session <id>] [--run <id>]
+                                             Stream live events until interrupted
+  reeve prompt --session <id> [--wait] [--timeout 5m] "<message>"
+                                             Send a prompt; print the run ID, or with --wait its output
+  reeve run read <run_id> [--events]        Print a run's final output or its events
+  reeve wait <run_id> [--timeout 5m]        Block until a run finishes
+  reeve template list                       List workflow templates ([templates.<name>] in config)
+  reeve template run <name> --session <id> [--worktree <name>] [--wait] [extra instructions...]
+                                             Ask the orchestrator to run a template
+
+  REEVE_DAEMON_URL and REEVE_DAEMON_TOKEN override the daemon address and token.
+  Exit codes: 0 success, 1 error, 2 run failed, 3 run cancelled, 64 usage, 124 timeout.`)
 }
 
 // statusRecorder captures the response status for request logging.

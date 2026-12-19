@@ -85,6 +85,39 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	templates, err := s.coord.Templates(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, TemplateListResponse{Templates: nonNil(templates)})
+}
+
+func (s *Server) handleRenderTemplate(w http.ResponseWriter, r *http.Request) {
+	var body RenderTemplateRequest
+	if !decodeJSON(w, r, &body, true) {
+		return
+	}
+	prompt, err := s.coord.RenderTemplate(r.Context(), body.ProjectID, r.PathValue("name"), body.Extra, body.WorkspaceName)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RenderTemplateResponse{Prompt: prompt})
+}
+
+// handleAttention returns which sessions and projects need the user. The
+// same snapshot is pushed as an "attention.changed" SSE event when it changes.
+func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.coord.Attention(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
 func spaHandler(distFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(distFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +425,11 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
 		return
 	}
-	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
+	send := s.coord.SendPrompt
+	if body.Async {
+		send = s.coord.StartPrompt
+	}
+	run, err := send(r.Context(), id, body.Prompt)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err)
@@ -424,6 +461,21 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
+}
+
+// handleListRuns lists runs across all sessions. Only status=active (queued or
+// running) is supported, so the listing stays small.
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	if status := r.URL.Query().Get("status"); status != "active" {
+		writeErr(w, http.StatusBadRequest, errors.New("status=active is required"))
+		return
+	}
+	runs, err := s.coord.Store().ListActiveRuns(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RunListResponse{Runs: nonNil(runs)})
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
@@ -602,6 +654,41 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, RollbackResponse{RolledBack: true})
+}
+
+// handleBeginInteractive locks a worktree for a person working in it by hand.
+func (s *Server) handleBeginInteractive(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginInteractive(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, InteractiveLeaseResponse{Lease: lease})
+}
+
+// handleBeginAttach prepares to resume a session's or worker run's
+// conversation interactively; end it like an interactive lease.
+func (s *Server) handleBeginAttach(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginAttach(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, InteractiveLeaseResponse{Lease: lease})
+}
+
+// handleEndInteractive checkpoints changes made by hand and releases the lock.
+func (s *Server) handleEndInteractive(w http.ResponseWriter, r *http.Request) {
+	cp, err := s.coord.EndInteractive(r.Context(), r.PathValue("id"), r.PathValue("lease"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, EndInteractiveResponse{Checkpoint: cp})
 }
 
 func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {

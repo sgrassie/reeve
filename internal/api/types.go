@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/stuart/reeve/internal/config"
 	"time"
 
 	"github.com/stuart/reeve/internal/coordinator"
@@ -88,11 +89,18 @@ type SessionResponse struct {
 
 type PromptRequest struct {
 	Prompt string `json:"prompt"`
+	// Async returns the running run at once instead of holding the request
+	// open for the whole turn (prompt endpoint only).
+	Async bool `json:"async,omitempty"`
 }
 
 type SwitchOrchestratorRequest struct {
 	Agent string `json:"agent"`
 	Model string `json:"model,omitempty"`
+}
+
+type RunListResponse struct {
+	Runs []*store.Run `json:"runs"`
 }
 
 type RunResponse struct {
@@ -151,6 +159,16 @@ type CreateCheckpointRequest struct {
 
 type CheckpointResponse struct {
 	Checkpoint *store.Checkpoint `json:"checkpoint"`
+}
+
+type InteractiveLeaseResponse struct {
+	Lease *store.InteractiveLease `json:"lease"`
+}
+
+// EndInteractiveResponse carries the checkpoint saved for hand-made changes;
+// it is omitted when nothing changed.
+type EndInteractiveResponse struct {
+	Checkpoint *store.Checkpoint `json:"checkpoint,omitempty"`
 }
 
 type RollbackRequest struct {
@@ -220,4 +238,18 @@ type CalibrateQuotaResponse struct {
 
 type ModelProbeResponse struct {
 	Meta map[string]any `json:"meta"`
+}
+
+type TemplateListResponse struct {
+	Templates []config.NamedTemplate `json:"templates"`
+}
+
+type RenderTemplateRequest struct {
+	ProjectID     string `json:"project_id,omitempty"`
+	Extra         string `json:"extra,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+}
+
+type RenderTemplateResponse struct {
+	Prompt string `json:"prompt"`
 }

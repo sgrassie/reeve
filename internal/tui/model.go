@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/attention"
 	"github.com/stuart/reeve/internal/client"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/models"
@@ -40,6 +42,7 @@ const (
 	modalNone modalKind = iota
 	modalOrchestrator
 	modalHandoff
+	modalAttention
 )
 
 type transcriptItem struct {
@@ -52,6 +55,15 @@ type transcriptItem struct {
 type runIdentity struct {
 	Agent string `json:"agent"`
 	Role  string `json:"role"`
+	Model string `json:"model"`
+}
+
+// describe names the agent and, when known, the model a run uses.
+func (id runIdentity) describe() string {
+	if id.Model == "" {
+		return sanitizeText(id.Agent, false)
+	}
+	return sanitizeText(id.Agent, false) + " · " + sanitizeText(id.Model, false)
 }
 
 // --- Bubble Tea Messages ---
@@ -161,6 +173,12 @@ type Model struct {
 
 	sseCh      <-chan events.Envelope
 	sseBackoff time.Duration
+
+	attention     attention.Snapshot
+	haveAttention bool
+	sessionTitles map[string]string
+	notifyMode    string
+	notifyOut     io.Writer
 }
 
 func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
@@ -206,7 +224,7 @@ func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model
 		transcript: []transcriptItem{
 			{
 				Role:    "system",
-				Text:    fmt.Sprintf("Connected to %s (orchestrator: %s). Press Ctrl+O to switch orchestrator, Ctrl+B to toggle drawer, or type /help.", proj.Name, sess.OrchestratorAgent),
+				Text:    fmt.Sprintf("Connected to %s (orchestrator: %s). Press Ctrl+O to switch orchestrator, Ctrl+B to toggle drawer, Ctrl+G for sessions needing attention, or type /help.", proj.Name, sess.OrchestratorAgent),
 				Created: time.Now(),
 			},
 		},
@@ -220,6 +238,7 @@ func (m Model) Init() tea.Cmd {
 		textinput.Blink,
 		m.spinner.Tick,
 		m.fetchStateCmd(),
+		m.fetchAttentionCmd(),
 		m.connectSSECmd(),
 		tickCmd(),
 	)
@@ -276,9 +295,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sseBackoff = 0
 		return m, waitSSECmd(m.sseCh)
 
+	case attentionMsg:
+		if msg.err == nil {
+			m.sessionTitles = msg.titles
+			m.applyAttention(msg.snap)
+		}
+		return m, nil
+
 	case sseEventMsg:
 		m.handleSSEEvent(msg.env)
 		cmds = append(cmds, waitSSECmd(m.sseCh))
+		if msg.env.Type == "attention.changed" && m.missingAttentionTitles() {
+			cmds = append(cmds, m.fetchAttentionCmd())
+		}
 		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" {
 			cmds = append(cmds, m.fetchStateCmd())
 		}
@@ -321,7 +350,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Created: time.Now(),
 			})
 		} else if msg.run != nil && msg.run.FinalOutput != "" {
-			m.labelRun(msg.run.ID, runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role})
+			identity := runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role, Model: msg.run.Model}
+			if identity.Model == "" {
+				identity.Model = m.runLabels[msg.run.ID].Model
+			}
+			m.labelRun(msg.run.ID, identity)
 			// If SSE didn't already stream text for this run, append the final output.
 			if !m.hasRunText(msg.run.ID) {
 				m.appendTranscript(transcriptItem{
@@ -333,6 +366,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		return m, m.fetchStateCmd()
+
+	case templateRenderedMsg:
+		if msg.err != nil {
+			m.setErr(msg.err.Error())
+			m.appendTranscript(transcriptItem{Role: "error", Text: msg.err.Error(), Created: time.Now()})
+			return m, nil
+		}
+		if m.busy {
+			m.statusMsg = "Orchestrator is still running..."
+			return m, nil
+		}
+		return m.startPrompt(msg.prompt)
 
 	case actionResultMsg:
 		if msg.op && m.pendingOps > 0 {
@@ -424,6 +469,11 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.openOrchestratorModal()
 		return m, nil
 
+	case "ctrl+g":
+		m.modal = modalAttention
+		m.promptInput.Blur()
+		return m, nil
+
 	case "tab":
 		if m.drawerVisible() {
 			if m.focus == focusPrompt {
@@ -465,16 +515,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "Orchestrator is still running..."
 			return m, nil
 		}
-		m.busy = true
-		m.currentRunID = ""
-		m.lastErr = ""
-		m.pollErr = false
-		m.appendTranscript(transcriptItem{
-			Role:    "user",
-			Text:    raw,
-			Created: time.Now(),
-		})
-		return m, tea.Batch(m.spinner.Tick, m.sendPromptCmd(raw))
+		return m.startPrompt(raw)
 	}
 
 	var cmd tea.Cmd
@@ -632,6 +673,21 @@ func (m *Model) openHandoffModal(ws *store.Workspace) {
 	m.promptInput.Blur()
 }
 
+// startPrompt shows a prompt in the transcript and sends it to the
+// orchestrator.
+func (m Model) startPrompt(raw string) (tea.Model, tea.Cmd) {
+	m.busy = true
+	m.currentRunID = ""
+	m.lastErr = ""
+	m.pollErr = false
+	m.appendTranscript(transcriptItem{
+		Role:    "user",
+		Text:    raw,
+		Created: time.Now(),
+	})
+	return m, tea.Batch(m.spinner.Tick, m.sendPromptCmd(raw))
+}
+
 func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	key := msg.String()
 	if key == "esc" {
@@ -745,9 +801,15 @@ func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleSSEEvent(env events.Envelope) {
 	payloadBytes, _ := json.Marshal(env.Payload)
 	switch env.Type {
+	case "attention.changed":
+		m.handleAttentionEvent(payloadBytes)
+
 	case "run.status":
 		var identity runIdentity
 		if json.Unmarshal(payloadBytes, &identity) == nil && env.RunID != "" && identity.Agent != "" {
+			if identity.Model == "" {
+				identity.Model = m.runLabels[env.RunID].Model
+			}
 			m.labelRun(env.RunID, identity)
 		}
 		var p struct {
@@ -757,6 +819,15 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 		if m.busy && json.Unmarshal(payloadBytes, &p) == nil &&
 			p.Status == store.RunRunning && p.Role == store.RoleOrchestrator {
 			m.currentRunID = env.RunID
+		}
+
+	case "run.model":
+		var ev adapter.StreamEvent
+		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Model != "" && env.RunID != "" {
+			if identity := m.runLabels[env.RunID]; identity.Model == "" {
+				identity.Model = ev.Model
+				m.labelRun(env.RunID, identity)
+			}
 		}
 
 	case "run.text":

@@ -93,6 +93,10 @@ export interface DiffResponse {
   patch: string
 }
 
+export interface EndInteractiveResponse {
+  checkpoint?: Checkpoint
+}
+
 export interface Envelope {
   type: string
   session_id?: string
@@ -140,6 +144,21 @@ export interface HealthStatus {
   model_choices?: string[]
 }
 
+export interface InteractiveLease {
+  lease_id: string
+  workspace_id: string
+  workspace_name: string
+  path: string
+  session_id?: string
+  agent_id?: string
+  model?: string
+  external_id?: string
+}
+
+export interface InteractiveLeaseResponse {
+  lease: InteractiveLease
+}
+
 export interface MemoryEntry {
   id: string
   project_id: string
@@ -183,6 +202,16 @@ export interface ModelInfo {
 
 export interface ModelProbeResponse {
   meta: Record<string, unknown>
+}
+
+export interface NamedTemplate {
+  name: string
+  description?: string
+  agent: string
+  model?: string
+  workspace_mode?: string
+  safety_tier?: string
+  prompt: string
 }
 
 export interface OffloadSummary {
@@ -235,6 +264,7 @@ export interface PromoteMemoryRequest {
 
 export interface PromptRequest {
   prompt: string
+  async?: boolean
 }
 
 export interface PutMemoryRequest {
@@ -285,6 +315,16 @@ export interface RejectMergeResponse {
   rejected: boolean
 }
 
+export interface RenderTemplateRequest {
+  project_id?: string
+  extra?: string
+  workspace_name?: string
+}
+
+export interface RenderTemplateResponse {
+  prompt: string
+}
+
 export interface RollbackRequest {
   checkpoint_id: string
 }
@@ -322,6 +362,10 @@ export interface RunEvent {
 
 export interface RunEventListResponse {
   events: RunEvent[]
+}
+
+export interface RunListResponse {
+  runs: Run[]
 }
 
 export interface RunResponse {
@@ -362,9 +406,23 @@ export interface SetActiveProjectResponse {
   project: Project
 }
 
+export interface Snapshot {
+  sessions: Record<string, Status>
+  projects: Record<string, Status>
+}
+
+export interface Status {
+  needs_attention: boolean
+  reasons: string[]
+}
+
 export interface SwitchOrchestratorRequest {
   agent: string
   model?: string
+}
+
+export interface TemplateListResponse {
+  templates: NamedTemplate[]
 }
 
 export interface UsageTotals {

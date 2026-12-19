@@ -35,12 +35,40 @@ func NewManager(st *store.Store, worktreeRoot string) *Manager {
 
 // EnsureProject discovers the git repository containing dir, registers it in the store,
 // and ensures its "main" workspace entry exists.
+// projectOfWorktree reports the project when root is one of its Reeve-managed
+// worktrees, so commands run inside a worktree act on that project.
+func (m *Manager) projectOfWorktree(ctx context.Context, root string) (*store.Project, *store.Workspace, bool) {
+	candidates := []string{root}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil && resolved != root {
+		candidates = append(candidates, resolved)
+	}
+	for _, path := range candidates {
+		ws, err := m.store.GetWorkspaceByPath(ctx, path)
+		if err != nil || ws.IsMain {
+			continue
+		}
+		proj, err := m.store.GetProject(ctx, ws.ProjectID)
+		if err != nil {
+			return nil, nil, false
+		}
+		mainWS, err := m.store.GetWorkspaceByName(ctx, proj.ID, "main")
+		if err != nil {
+			return nil, nil, false
+		}
+		return proj, mainWS, true
+	}
+	return nil, nil, false
+}
+
 func (m *Manager) EnsureProject(ctx context.Context, dir, defaultOrch string) (*store.Project, *store.Workspace, error) {
 	top, err := runGit(ctx, dir, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return nil, nil, fmt.Errorf("not a git repository (%s): %w", dir, err)
 	}
 	rootPath := strings.TrimSpace(top)
+	if proj, mainWS, ok := m.projectOfWorktree(ctx, rootPath); ok {
+		return proj, mainWS, nil
+	}
 	if resolved, err := filepath.EvalSymlinks(rootPath); err == nil {
 		rootPath = resolved
 	}

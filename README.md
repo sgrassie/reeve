@@ -111,15 +111,71 @@ reeve worktree checkpoints wt/auth-refactor
 reeve worktree compare wt/auth-refactor chk_from chk_to
 reeve worktree compare wt/auth-refactor chk_from  # Compare with the live worktree
 reeve worktree approve-merge mrg_123456789abc
+
+# Take over by hand
+reeve worktree shell wt/auth-refactor   # $SHELL in the worktree, under its write lock
+reeve attach sess_123456789abc          # Resume the orchestrator's conversation interactively
+reeve attach run_123456789abc           # Resume a worker's conversation in its worktree
 ```
 
-Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
+### Scripting Reeve from the shell
+
+These commands drive a running `reeved` over its HTTP/SSE API, so they suit shell scripts, git hooks and other automation. They never start a daemon: run `reeve daemon` (or `reeve web`) first. Each one accepts `--json` for stable, machine-readable output.
+
+```sh
+# Sessions, active runs, locked worktrees and pending merges for the current project (--all for every project)
+reeve ls --json
+
+# Stream live events until interrupted; --json prints one event envelope per line
+reeve events --session ses_123 --json
+
+# Send a prompt and print the run ID, or wait for the turn and print its final output
+reeve prompt --session ses_123 "Run the tests and summarise failures"
+reeve prompt --session ses_123 --wait --timeout 10m "Fix the failing test"
+
+# Read a finished run's output or its structured events
+reeve run read run_123
+reeve run read run_123 --events --json
+
+# Block until a run finishes
+reeve wait run_123 --timeout 5m
+```
+
+| `--json` output | Shape |
+| --- | --- |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}` |
+| `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
+| `prompt` | The run object; with `--wait`, the finished run |
+| `run read` | The run object; with `--events`, an array of `run_events` rows |
+| `wait` | The finished run object |
+
+Exit codes: `0` success, `1` error, `2` the run failed, `3` the run was cancelled, `64` usage error, `124` `--timeout` passed. Set `REEVE_DAEMON_URL` and `REEVE_DAEMON_TOKEN` to reach a daemon other than the one in your configuration.
+
+The daemon API supports them with two options: `POST /api/v1/sessions/{id}/prompt` accepts `"async": true` to return the running run at once, and `GET /api/v1/runs?status=active` lists queued and running runs across sessions.
+
+### Taking over by hand
+
+Reeve runs coding CLIs headlessly. When a run gets stuck, or you want to fix something yourself, step in from your own terminal:
+
+- `reeve worktree shell <name>` opens `$SHELL` (or `/bin/sh`) in a worktree. It refuses to start while a run or another session holds the worktree's write lock, and holds the lock until you exit, so no worker writes there meanwhile. On exit, Reeve saves any changes as a checkpoint, so the next handoff packet includes them, and then releases the lock. The shell gets `REEVE_WORKSPACE` and `REEVE_INTERACTIVE_LEASE` in its environment.
+- `reeve attach <run_id>` resumes a finished worker's conversation in its CLI's interactive mode (`claude --resume`, `codex resume`, `opencode --session`, `agy --conversation`) inside its worktree, with the same lock and checkpoint guarantees.
+- `reeve attach <session_id>` resumes the orchestrator's conversation in your main checkout. The session is held busy until you exit, so no orchestrator turn runs alongside. The main checkout is your own working copy, so it is neither locked nor checkpointed.
+
+Ctrl-C goes to the shell or CLI, not to Reeve. If the terminal closes or Reeve receives `SIGTERM`, it ends the command and still checkpoints and releases. Interactive sessions run without Reeve's scoped MCP tools. When a daemon is running these commands go through it. Otherwise Reeve holds the database lock until you exit, so a daemon started meanwhile does not mistake the session for an interrupted run. If the daemon restarts while a session is open, its start-up recovery checkpoints and releases the worktree, as it does for any interrupted run. If `reeve` itself is killed before it can end the session (for example by `SIGKILL` or a crash), the worktree stays locked and an attached orchestrator session stays busy until `reeved` restarts. There is no command to force-release them yet, so restart the daemon to clear them.
+
+Commands run inside a Reeve worktree act on the worktree's project.
+
+Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists the sessions that need attention and why (the header shows `⚑ n` while any do), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 
 In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
+
+In the Web UI, a dot marks each session that needs attention and the flag button in the top bar counts them. Click it or press `Alt+A` (`Option+A`) to jump to the next one, moving to another project when this one has none left. The bell button turns on browser notifications, which fire when a session newly needs attention or a turn finishes, unless you are already looking at that session. The browser remembers the choice.
+
+The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
 
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
 
@@ -179,6 +235,9 @@ listen = "127.0.0.1:7420"
 default_orchestrator = "claude"
 require_merge_approval = true   # set false to allow orchestrator auto-merges
 
+[tui]
+notify = "off"   # "bell" rings the terminal bell, "osc9" sends a desktop notification (iTerm2, WezTerm, kitty, Windows Terminal) when another session needs attention
+
 [pools.claude-sub]
 display_name = "Claude Subscription"
 provider = "anthropic"
@@ -232,6 +291,27 @@ kind = "llama_server"
 ```
 
 When an adapter must write an MCP config inside a worktree (such as `.agents/mcp_config.json` for `agy`), Reeve registers that path in the repository's private `.git/info/exclude` and cleans up the injected file when the run exits, so tracked `.gitignore` files and worktree diffs stay clean.
+
+### Workflow templates
+
+Name a delegation you repeat and run it with one command or click:
+
+```toml
+[templates.codex-review]
+description = "Review current worktree changes with Codex"
+agent = "codex"
+model = "gpt-6.3-astra"
+workspace_mode = "reuse_worktree"   # new_worktree, reuse_worktree or read_only
+safety_tier = "read_only"           # read_only, worktree_auto or full
+prompt = "Review the diff in this worktree for bugs, missing edge cases, and test gaps."
+```
+
+Templates in `.reeve/config.toml` add to the global ones, and replace a global template of the same name. A repository's template cannot request `full` safety: that setting is dropped and the orchestrator chooses. A template asks the orchestrator to delegate with those settings, so the usual delegation rules and approvals still apply.
+
+- CLI: `reeve template list`, and `reeve template run codex-review --session ses_123 --worktree wt/auth --wait "Focus on the auth module"`.
+- TUI: `/template` lists templates; `/template codex-review focus on auth` sends one.
+- Web UI: the **Template…** menu under the prompt fills the composer for you to review before sending. Text you had typed becomes extra instructions.
+- API: `GET /api/v1/templates?project_id=…` and `POST /api/v1/templates/{name}/render` with `project_id`, `extra` and `workspace_name`.
 
 ### CLI models and endpoint models
 

@@ -21,6 +21,9 @@ const paths: Record<string, string> = {
   arrowDown: 'M12 5v14m-6-6 6 6 6-6',
   refresh: 'M20 11a8 8 0 1 0-2 6m2-12v6h-6',
   x: 'm6 6 12 12M18 6 6 18',
+  flag: 'M5 21V4h12l-2.5 4 2.5 4H5',
+  'notify-on': 'M6 17v-6a6 6 0 0 1 12 0v6l2 2H4zm4 3h4',
+  'notify-off': 'M6 17v-6a6 6 0 0 1 9-5.2M18 11v6l2 2H4m6 1h4M4 4l16 16',
 }
 </script>
 

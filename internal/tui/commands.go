@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -71,6 +72,47 @@ func (m Model) sendPromptCmd(prompt string) tea.Cmd {
 	return func() tea.Msg {
 		run, err := m.cl.SendPrompt(m.ctx, m.session.ID, prompt)
 		return promptDoneMsg{run: run, err: err}
+	}
+}
+
+// templateRenderedMsg carries a template's orchestrator prompt.
+type templateRenderedMsg struct {
+	prompt string
+	err    error
+}
+
+func (m Model) renderTemplateCmd(name, extra string) tea.Cmd {
+	return func() tea.Msg {
+		prompt, err := m.cl.RenderTemplate(m.ctx, m.project.ID, name, extra, "")
+		if err != nil {
+			return templateRenderedMsg{err: fmt.Errorf("template %s: %w", name, err)}
+		}
+		return templateRenderedMsg{prompt: prompt}
+	}
+}
+
+func (m Model) listTemplatesCmd() tea.Cmd {
+	return func() tea.Msg {
+		templates, err := m.cl.ListTemplates(m.ctx, m.project.ID)
+		if err != nil {
+			return actionResultMsg{err: fmt.Errorf("list templates: %w", err)}
+		}
+		if len(templates) == 0 {
+			return actionResultMsg{notice: "No templates configured. Add [templates.<name>] to your config."}
+		}
+		lines := []string{"Templates (run with /template <name> [extra instructions]):"}
+		for _, t := range templates {
+			agent := t.Agent
+			if t.Model != "" {
+				agent += "/" + t.Model
+			}
+			line := fmt.Sprintf("  %-20s %s", t.Name, agent)
+			if t.Description != "" {
+				line += "  " + t.Description
+			}
+			lines = append(lines, line)
+		}
+		return actionResultMsg{notice: strings.Join(lines, "\n")}
 	}
 }
 
@@ -184,11 +226,24 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /memory promote <id> [canonical|archived]          Promote or archive memory entry",
 				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
 				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
+				"  /template [<name> [extra instructions...]]         List templates, or ask the orchestrator to run one",
 				"  /refresh                                           Reload state from daemon",
 			}, "\n"),
 			Created: time.Now(),
 		})
 		return m, nil
+
+	case "/template", "/tpl":
+		if len(fields) < 2 {
+			return m, m.listTemplatesCmd()
+		}
+		if m.busy {
+			m.statusMsg = "Orchestrator is still running..."
+			return m, nil
+		}
+		name := fields[1]
+		extra := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0])), name))
+		return m, m.renderTemplateCmd(name, extra)
 
 	case "/refresh":
 		m.statusMsg = "Refreshing state..."
@@ -300,16 +355,27 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 	}
 }
 
+// Options configures the TUI.
+type Options struct {
+	// Notify is config.TUINotifyOff, TUINotifyBell or TUINotifyOSC9.
+	Notify string
+}
+
 // Run launches the full-screen Bubble Tea TUI program.
-func Run(cl *client.Client, proj *store.Project, sess *store.Session) error {
-	return RunContext(context.Background(), cl, proj, sess)
+func Run(cl *client.Client, proj *store.Project, sess *store.Session, opts Options) error {
+	return RunContext(context.Background(), cl, proj, sess, opts)
 }
 
 // RunContext runs the TUI until the user quits or ctx is cancelled. On
 // cancellation the terminal is restored and the error wraps
 // tea.ErrProgramKilled.
-func RunContext(ctx context.Context, cl *client.Client, proj *store.Project, sess *store.Session) error {
-	_, err := newProgram(ctx, NewModel(cl, proj, sess)).Run()
+func RunContext(ctx context.Context, cl *client.Client, proj *store.Project, sess *store.Session, opts Options) error {
+	m := NewModel(cl, proj, sess)
+	m.notifyMode = opts.Notify
+	// Notifications go to stderr, which is normally the same terminal, so
+	// they never interleave with the renderer's writes to stdout.
+	m.notifyOut = os.Stderr
+	_, err := newProgram(ctx, m).Run()
 	return err
 }
 
