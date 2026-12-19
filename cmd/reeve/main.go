@@ -58,6 +58,10 @@ func run(args []string) error {
 		subArgs = args[1:]
 	}
 
+	if subcmd == "schema" {
+		return cmdSchema(os.Stdout, subArgs)
+	}
+
 	cwd, _ := os.Getwd()
 	cfg, err := config.Load(cwd)
 	if err != nil {
@@ -689,6 +693,7 @@ Usage:
   reeve web [--no-open]                     Serve and open the embedded Vue 3 Web UI
   reeve daemon                              Start reeved (Web UI, HTTP/SSE, and scoped MCP server)
   reeve status                              Show agent health, models, and quota pools
+  reeve schema [--ts]                       Print the daemon API's OpenAPI document (or TypeScript types)
   reeve recommend <task>                    Suggest agents and models for a task
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   reeve memory [list|search|put|promote]    Manage shared project memory
