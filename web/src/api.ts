@@ -1,21 +1,52 @@
 import { connection } from './connection'
 import type {
-  OffloadWindows,
+  AddProjectRequest,
+  AddProjectResponse,
+  ApproveMergeResponse,
   BootstrapResponse,
   BrowseResponse,
-  Checkpoint,
+  CalibrateQuotaRequest,
+  CalibrateQuotaResponse,
+  CancelRunResponse,
+  CheckpointListResponse,
+  CheckpointResponse,
+  CreateCheckpointRequest,
+  CreateSessionRequest,
+  CreateSessionResponse,
+  DiffResponse,
+  HandoffRequest,
+  HandoffResponse,
   HealthResponse,
-  MemoryEntry,
-  PendingMerge,
-  PoolStatus,
-  Project,
-  RouteRecommendation,
-  Run,
-  RunEvent,
-  Session,
-  SSEEnvelope,
-  Workspace,
-} from './types'
+  MemoryEntryResponse,
+  MemoryListResponse,
+  MergeListResponse,
+  ProjectListResponse,
+  PromoteMemoryRequest,
+  PromptRequest,
+  PutMemoryRequest,
+  QuotaProbeResponse,
+  QuotaSummaryResponse,
+  Recommendation,
+  RejectMergeResponse,
+  RollbackRequest,
+  RollbackResponse,
+  RunEventListResponse,
+  RunResponse,
+  SessionDetailResponse,
+  SessionListResponse,
+  SessionResponse,
+  SetActiveProjectRequest,
+  SetActiveProjectResponse,
+  SwitchOrchestratorRequest,
+  WorkspaceDiffResponse,
+  WorkspaceListResponse,
+} from './api.generated'
+import type { MemoryStatus, SSEEnvelope } from './types'
+
+/** JSON-encodes a request body, checked against its generated type. */
+function body<T>(value: T): string {
+  return JSON.stringify(value)
+}
 
 /** Error raised for a non-2xx API response; status is 0 for network failures. */
 export class ApiError extends Error {
@@ -74,105 +105,100 @@ export const api = {
     const qs = params.toString()
     return req<BrowseResponse>(`/api/v1/fs/browse${qs ? '?' + qs : ''}`)
   },
-  listProjects: () => req<{ projects: Project[] }>('/api/v1/projects').then((r) => r.projects || []),
+  listProjects: () => req<ProjectListResponse>('/api/v1/projects').then((r) => r.projects || []),
   addProject: (rootPath: string, orchestrator = '') =>
-    req<{ project: Project; workspace: Workspace }>('/api/v1/projects', {
+    req<AddProjectResponse>('/api/v1/projects', {
       method: 'POST',
-      body: JSON.stringify({ root_path: rootPath, orchestrator }),
+      body: body<AddProjectRequest>({ root_path: rootPath, orchestrator }),
     }),
   setActiveProject: (projectId: string) =>
-    req<{ active_project_id: string; project: Project }>('/api/v1/projects/active', {
+    req<SetActiveProjectResponse>('/api/v1/projects/active', {
       method: 'PUT',
-      body: JSON.stringify({ project_id: projectId }),
+      body: body<SetActiveProjectRequest>({ project_id: projectId }),
     }),
   listSessions: (projectId: string) =>
-    req<{ sessions: Session[] }>(`/api/v1/sessions?project_id=${encodeURIComponent(projectId)}`).then(
+    req<SessionListResponse>(`/api/v1/sessions?project_id=${encodeURIComponent(projectId)}`).then(
       (r) => r.sessions || [],
     ),
-  createSession: (body: {
-    project_dir: string
-    title?: string
-    orchestrator?: string
-    model?: string
-  }) =>
-    req<{ project: Project; session: Session }>('/api/v1/sessions', {
+  createSession: (payload: CreateSessionRequest) =>
+    req<CreateSessionResponse>('/api/v1/sessions', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: body(payload),
     }),
   getSession: (sessionId: string) =>
-    req<{ session: Session; runs: Run[] }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`),
+    req<SessionDetailResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}`),
   runEvents: (runId: string) =>
-    req<{ events: RunEvent[] }>(`/api/v1/runs/${encodeURIComponent(runId)}/events`).then((r) => r.events || []),
+    req<RunEventListResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/events`).then((r) => r.events || []),
   sendPrompt: (sessionId: string, prompt: string) =>
-    req<{ run: Run }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+    req<RunResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prompt`, {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: body<PromptRequest>({ prompt }),
     }).then((r) => r.run),
   recommendAgent: (sessionId: string, prompt: string) =>
-    req<RouteRecommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
+    req<Recommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
       method: 'POST',
-      body: JSON.stringify({ prompt }),
+      body: body<PromptRequest>({ prompt }),
     }),
   switchOrchestrator: (sessionId: string, agent: string, model = '') =>
-    req<{ session: Session }>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/orchestrator`, {
+    req<SessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/orchestrator`, {
       method: 'POST',
-      body: JSON.stringify({ agent, model }),
+      body: body<SwitchOrchestratorRequest>({ agent, model }),
     }).then((r) => r.session),
   cancelRun: (runId: string) =>
-    req<{ cancelled: boolean }>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
+    req<CancelRunResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
 
   listWorkspaces: (projectId: string) =>
-    req<{ workspaces: Workspace[] }>(`/api/v1/workspaces?project_id=${encodeURIComponent(projectId)}`).then(
+    req<WorkspaceListResponse>(`/api/v1/workspaces?project_id=${encodeURIComponent(projectId)}`).then(
       (r) => r.workspaces || [],
     ),
   workspaceDiff: (workspaceId: string, against = 'base') =>
-    req<{ workspace: string; stat: string; patch: string }>(
+    req<WorkspaceDiffResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/diff?against=${encodeURIComponent(against)}`,
     ),
   handoffWorkspace: (
     workspaceId: string,
-    body: { session_id: string; to_agent: string; model?: string; instruction: string; async?: boolean },
+    payload: HandoffRequest,
   ) =>
-    req<Record<string, unknown>>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/handoff`, {
+    req<HandoffResponse>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/handoff`, {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: body(payload),
     }),
 
   listCheckpoints: (workspaceId: string) =>
-    req<{ checkpoints: Checkpoint[] }>(
+    req<CheckpointListResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`,
     ),
 
   saveCheckpoint: (workspaceId: string, summary: string) =>
-    req<{ checkpoint: Checkpoint }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`, {
+    req<CheckpointResponse>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints`, {
       method: 'POST',
-      body: JSON.stringify({ summary }),
+      body: body<CreateCheckpointRequest>({ summary }),
     }).then((res) => res.checkpoint),
 
   compareCheckpoints: (workspaceId: string, from: string, to?: string) => {
     const params = new URLSearchParams({ from })
     if (to) params.set('to', to)
-    return req<{ stat: string; patch: string }>(
+    return req<DiffResponse>(
       `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/checkpoints/diff?${params}`,
     )
   },
 
   rollbackWorkspace: (workspaceId: string, checkpointId: string) =>
-    req<{ rolled_back: boolean }>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/rollback`, {
+    req<RollbackResponse>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/rollback`, {
       method: 'POST',
-      body: JSON.stringify({ checkpoint_id: checkpointId }),
+      body: body<RollbackRequest>({ checkpoint_id: checkpointId }),
     }),
 
   listMerges: (projectId: string, status = 'pending') =>
-    req<{ merges: PendingMerge[] }>(
+    req<MergeListResponse>(
       `/api/v1/merges?project_id=${encodeURIComponent(projectId)}&status=${encodeURIComponent(status)}`,
     ).then((r) => r.merges || []),
   approveMerge: (mergeId: string) =>
-    req<{ approved: boolean; commit_sha: string }>(`/api/v1/merges/${encodeURIComponent(mergeId)}/approve`, {
+    req<ApproveMergeResponse>(`/api/v1/merges/${encodeURIComponent(mergeId)}/approve`, {
       method: 'POST',
     }),
   rejectMerge: (mergeId: string) =>
-    req<{ rejected: boolean }>(`/api/v1/merges/${encodeURIComponent(mergeId)}/reject`, {
+    req<RejectMergeResponse>(`/api/v1/merges/${encodeURIComponent(mergeId)}/reject`, {
       method: 'POST',
     }),
 
@@ -180,27 +206,27 @@ export const api = {
     const params = new URLSearchParams({ project_id: projectId })
     if (q.trim()) params.set('q', q.trim())
     if (status) params.set('status', status)
-    return req<{ entries: MemoryEntry[] }>(`/api/v1/memory?${params.toString()}`).then((r) => r.entries || [])
+    return req<MemoryListResponse>(`/api/v1/memory?${params.toString()}`).then((r) => r.entries || [])
   },
-  putMemory: (body: { project_id: string; topic_key: string; kind: string; content: string; tags?: string[] }) =>
-    req<{ entry: MemoryEntry }>('/api/v1/memory', {
+  putMemory: (payload: PutMemoryRequest) =>
+    req<MemoryEntryResponse>('/api/v1/memory', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: body(payload),
     }).then((r) => r.entry),
-  promoteMemory: (id: string, status: 'canonical' | 'archived' | 'draft') =>
-    req<{ entry: MemoryEntry }>(`/api/v1/memory/${encodeURIComponent(id)}/promote`, {
+  promoteMemory: (id: string, status: MemoryStatus) =>
+    req<MemoryEntryResponse>(`/api/v1/memory/${encodeURIComponent(id)}/promote`, {
       method: 'POST',
-      body: JSON.stringify({ status }),
+      body: body<PromoteMemoryRequest>({ status }),
     }).then((r) => r.entry),
 
-  quotaSummary: () => req<{ pools: PoolStatus[] }>('/api/v1/quota').then((r) => r.pools || []),
-  quotaOffload: () => req<{ offload?: OffloadWindows }>('/api/v1/quota').then((r) => r.offload),
+  quotaSummary: () => req<QuotaSummaryResponse>('/api/v1/quota').then((r) => r.pools || []),
+  quotaOffload: () => req<QuotaSummaryResponse>('/api/v1/quota').then((r) => r.offload),
   probeQuotas: () =>
-    req<{ results: unknown[]; pools: PoolStatus[] }>('/api/v1/quota/probe', { method: 'POST' }),
+    req<QuotaProbeResponse>('/api/v1/quota/probe', { method: 'POST' }),
   calibrateQuota: (poolId: string, windowKind: string, resetsIn: string) =>
-    req<{ pool_id: string; resets_at: string }>(`/api/v1/quota/${encodeURIComponent(poolId)}/calibrate`, {
+    req<CalibrateQuotaResponse>(`/api/v1/quota/${encodeURIComponent(poolId)}/calibrate`, {
       method: 'POST',
-      body: JSON.stringify({ window_kind: windowKind, resets_in: resetsIn }),
+      body: body<CalibrateQuotaRequest>({ window_kind: windowKind, resets_in: resetsIn }),
     }),
 }
 
