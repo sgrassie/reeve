@@ -2177,6 +2177,14 @@
         "operationId": "getApiV1Schema",
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
             "description": "Success"
           },
           "default": {

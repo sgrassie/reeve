@@ -221,3 +221,26 @@ func TestScalarPointersWithoutOmitemptyAreNullable(t *testing.T) {
 		t.Errorf("skipped type = %v", got)
 	}
 }
+
+type sampleBytes struct {
+	Blob   []byte  `json:"blob"`
+	Digest [4]byte `json:"digest"`
+}
+
+func TestByteSlicesAreBase64ButByteArraysAreIntegers(t *testing.T) {
+	// Matches encoding/json: only []byte is base64-encoded.
+	doc, err := Build("Test API", "1", []Route{{Method: "GET", Path: "/b", Summary: "Bytes", Response: reflect.TypeFor[sampleBytes]()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	props := map[string]Type{}
+	for _, f := range doc.Components["sampleBytes"].Fields {
+		props[f.Name] = f.Type
+	}
+	if props["blob"].Kind != KindString {
+		t.Errorf("blob = %+v, want base64 string", props["blob"])
+	}
+	if d := props["digest"]; d.Kind != KindArray || d.Items == nil || d.Items.Kind != KindInteger {
+		t.Errorf("digest = %+v, want integer[]", d)
+	}
+}

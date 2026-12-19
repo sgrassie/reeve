@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -67,10 +68,12 @@ func TestGeneratedSchemaFilesAreUpToDate(t *testing.T) {
 	}
 }
 
+var pathParam = regexp.MustCompile(`\{[^}]+\}`)
+
 func TestEveryRouteIsRegisteredWithItsPattern(t *testing.T) {
 	srv := NewServer(nil)
 	for _, r := range Routes() {
-		path := strings.NewReplacer("{id}", "x", "{pool}", "x", "{alias}", "x").Replace(r.Path)
+		path := pathParam.ReplaceAllString(r.Path, "x")
 		req := httptest.NewRequest(r.Method, path, nil)
 		_, pattern := srv.mux.Handler(req)
 		if want := r.Method + " " + r.Path; pattern != want {
@@ -103,6 +106,33 @@ func TestSchemaEndpointServesOpenAPI(t *testing.T) {
 		if _, ok := spec.Paths[r.Path][strings.ToLower(r.Method)]; !ok {
 			t.Errorf("schema is missing %s %s", r.Method, r.Path)
 		}
+	}
+	// The schema endpoint documents its own JSON body.
+	var self struct {
+		Responses map[string]struct {
+			Content map[string]any `json:"content"`
+		} `json:"responses"`
+	}
+	raw, _ := json.Marshal(spec.Paths["/api/v1/schema"]["get"])
+	if err := json.Unmarshal(raw, &self); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := self.Responses["200"].Content["application/json"]; !ok {
+		t.Errorf("GET /api/v1/schema declares no application/json body: %s", raw)
+	}
+}
+
+func TestSchemaBytesAreBuiltOnce(t *testing.T) {
+	a, err := openAPIBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := openAPIBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a) == 0 || &a[0] != &b[0] {
+		t.Fatal("the OpenAPI document should be rendered once and reused")
 	}
 }
 

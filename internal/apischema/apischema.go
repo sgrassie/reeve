@@ -129,7 +129,8 @@ func (d *Doc) typeOf(t reflect.Type) (Type, error) {
 	case reflect.Interface:
 		return Type{Kind: KindAny}, nil
 	case reflect.Slice, reflect.Array:
-		if t.Elem().Kind() == reflect.Uint8 {
+		// encoding/json base64-encodes []byte, but writes [N]byte as numbers.
+		if t.Kind() == reflect.Slice && t.Elem().Kind() == reflect.Uint8 {
 			return Type{Kind: KindString}, nil // base64
 		}
 		items, err := d.typeOf(t.Elem())

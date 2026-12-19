@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"reflect"
+	"sync"
 
 	"github.com/stuart/reeve/internal/apischema"
 	"github.com/stuart/reeve/internal/coordinator"
@@ -54,7 +55,7 @@ func (s *Server) apiRoutes() []route {
 		// Health, bootstrap, fleet and schema.
 		r("GET", "/api/v1/bootstrap", "Defaults the web UI starts from", nil, typeOf[BootstrapResponse](), s.handleBootstrap),
 		r("GET", "/api/v1/health", "Daemon status and the agent fleet", nil, typeOf[HealthResponse](), s.handleHealth),
-		r("GET", "/api/v1/schema", "This OpenAPI document", nil, nil, s.handleSchema),
+		r("GET", "/api/v1/schema", "This OpenAPI document", nil, typeOf[map[string]any](), s.handleSchema),
 
 		// Projects and sessions.
 		r("GET", "/api/v1/fs/browse", "List the directories in a folder", nil, typeOf[BrowseResponse](), s.handleBrowseFS,
@@ -133,13 +134,29 @@ func Schema() (*apischema.Doc, error) {
 	return apischema.Build("Reeve daemon API", SchemaVersion, Routes())
 }
 
+var (
+	openAPIOnce sync.Once
+	openAPIDoc  []byte
+	openAPIErr  error
+)
+
+// openAPIBytes renders the OpenAPI document once; routes and types are fixed
+// at build time. (A sync.OnceValues variable would form an initialisation
+// cycle through the route table, which refers to handleSchema.)
+func openAPIBytes() ([]byte, error) {
+	openAPIOnce.Do(func() {
+		doc, err := Schema()
+		if err != nil {
+			openAPIErr = err
+			return
+		}
+		openAPIDoc, openAPIErr = doc.OpenAPI()
+	})
+	return openAPIDoc, openAPIErr
+}
+
 func (s *Server) handleSchema(w http.ResponseWriter, r *http.Request) {
-	doc, err := Schema()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err)
-		return
-	}
-	b, err := doc.OpenAPI()
+	b, err := openAPIBytes()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
