@@ -294,6 +294,46 @@ func (c *Client) CreateCheckpoint(ctx context.Context, workspaceID, summary stri
 	return out.Checkpoint, err
 }
 
+// BeginInteractive locks a worktree for an interactive session.
+func (c *Client) BeginInteractive(ctx context.Context, workspaceID string) (*store.InteractiveLease, error) {
+	var out struct {
+		Lease *store.InteractiveLease `json:"lease"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/interactive", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Lease == nil {
+		return nil, fmt.Errorf("daemon returned no lease")
+	}
+	return out.Lease, nil
+}
+
+// BeginAttach prepares to resume a session's or worker run's conversation
+// interactively. End it with EndInteractive.
+func (c *Client) BeginAttach(ctx context.Context, id string) (*store.InteractiveLease, error) {
+	var out struct {
+		Lease *store.InteractiveLease `json:"lease"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/attach/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Lease == nil {
+		return nil, fmt.Errorf("daemon returned no lease")
+	}
+	return out.Lease, nil
+}
+
+// EndInteractive checkpoints any changes and releases the lease's lock. The
+// checkpoint is nil when nothing changed.
+func (c *Client) EndInteractive(ctx context.Context, workspaceID, leaseID string) (*store.Checkpoint, error) {
+	var out struct {
+		Checkpoint *store.Checkpoint `json:"checkpoint"`
+	}
+	path := "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/interactive/" + url.PathEscape(leaseID) + "/end"
+	err := c.doJSON(ctx, http.MethodPost, path, nil, &out)
+	return out.Checkpoint, err
+}
+
 func (c *Client) WorkspaceDiff(ctx context.Context, workspaceID, against string) (stat, patch string, err error) {
 	var out struct {
 		Stat  string `json:"stat"`

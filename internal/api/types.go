@@ -161,6 +161,16 @@ type CheckpointResponse struct {
 	Checkpoint *store.Checkpoint `json:"checkpoint"`
 }
 
+type InteractiveLeaseResponse struct {
+	Lease *store.InteractiveLease `json:"lease"`
+}
+
+// EndInteractiveResponse carries the checkpoint saved for hand-made changes;
+// it is omitted when nothing changed.
+type EndInteractiveResponse struct {
+	Checkpoint *store.Checkpoint `json:"checkpoint,omitempty"`
+}
+
 type RollbackRequest struct {
 	CheckpointID string `json:"checkpoint_id"`
 }

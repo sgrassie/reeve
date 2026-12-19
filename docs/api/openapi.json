@@ -286,6 +286,14 @@
         ],
         "type": "object"
       },
+      "EndInteractiveResponse": {
+        "properties": {
+          "checkpoint": {
+            "$ref": "#/components/schemas/Checkpoint"
+          }
+        },
+        "type": "object"
+      },
       "Envelope": {
         "properties": {
           "payload": {},
@@ -453,6 +461,52 @@
           "pool",
           "installed",
           "binary"
+        ],
+        "type": "object"
+      },
+      "InteractiveLease": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "lease_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "lease_id",
+          "workspace_id",
+          "workspace_name",
+          "path"
+        ],
+        "type": "object"
+      },
+      "InteractiveLeaseResponse": {
+        "properties": {
+          "lease": {
+            "$ref": "#/components/schemas/InteractiveLease"
+          }
+        },
+        "required": [
+          "lease"
         ],
         "type": "object"
       },
@@ -1523,6 +1577,44 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/attach/{id}": {
+      "post": {
+        "operationId": "postApiV1AttachId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractiveLeaseResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Prepare to resume a session's or worker run's conversation interactively"
+      }
+    },
     "/api/v1/attention": {
       "get": {
         "operationId": "getApiV1Attention",
@@ -3010,6 +3102,90 @@
           }
         },
         "summary": "Hand a workspace to another agent"
+      }
+    },
+    "/api/v1/workspaces/{id}/interactive": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdInteractive",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InteractiveLeaseResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Lock a worktree for working in it by hand"
+      }
+    },
+    "/api/v1/workspaces/{id}/interactive/{lease}/end": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdInteractiveLeaseEnd",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "lease",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EndInteractiveResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Checkpoint hand-made changes and release an interactive lease"
       }
     },
     "/api/v1/workspaces/{id}/rollback": {

@@ -93,6 +93,10 @@ export interface DiffResponse {
   patch: string
 }
 
+export interface EndInteractiveResponse {
+  checkpoint?: Checkpoint
+}
+
 export interface Envelope {
   type: string
   session_id?: string
@@ -138,6 +142,21 @@ export interface HealthStatus {
   error?: string
   default_model?: string
   model_choices?: string[]
+}
+
+export interface InteractiveLease {
+  lease_id: string
+  workspace_id: string
+  workspace_name: string
+  path: string
+  session_id?: string
+  agent_id?: string
+  model?: string
+  external_id?: string
+}
+
+export interface InteractiveLeaseResponse {
+  lease: InteractiveLease
 }
 
 export interface MemoryEntry {

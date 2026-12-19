@@ -656,6 +656,41 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, RollbackResponse{RolledBack: true})
 }
 
+// handleBeginInteractive locks a worktree for a person working in it by hand.
+func (s *Server) handleBeginInteractive(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginInteractive(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, InteractiveLeaseResponse{Lease: lease})
+}
+
+// handleBeginAttach prepares to resume a session's or worker run's
+// conversation interactively; end it like an interactive lease.
+func (s *Server) handleBeginAttach(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginAttach(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, InteractiveLeaseResponse{Lease: lease})
+}
+
+// handleEndInteractive checkpoints changes made by hand and releases the lock.
+func (s *Server) handleEndInteractive(w http.ResponseWriter, r *http.Request) {
+	cp, err := s.coord.EndInteractive(r.Context(), r.PathValue("id"), r.PathValue("lease"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, EndInteractiveResponse{Checkpoint: cp})
+}
+
 func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {
 	projectID := r.URL.Query().Get("project_id")
 	status := r.URL.Query().Get("status")

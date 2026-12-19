@@ -333,6 +333,14 @@ func (s *Store) GetWorkspaceByName(ctx context.Context, projectID, name string) 
 	return scanWorkspace(row)
 }
 
+// GetWorkspaceByPath finds the workspace whose root is path.
+func (s *Store) GetWorkspaceByPath(ctx context.Context, path string) (*Workspace, error) {
+	row := s.db.QueryRowContext(ctx,
+		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at
+		 FROM workspaces WHERE path = ?`, path)
+	return scanWorkspace(row)
+}
+
 func (s *Store) ListWorkspaces(ctx context.Context, projectID string) ([]*Workspace, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, project_id, name, path, branch, base_commit, is_main, lock_run_id, status, created_at

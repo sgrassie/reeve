@@ -116,6 +116,8 @@ func run(args []string) error {
 		return cmdMemory(ctx, coord, gitMgr, cwd, subArgs)
 	case "worktree":
 		return cmdWorktree(ctx, coord, gitMgr, cwd, subArgs)
+	case "attach":
+		return cmdAttach(ctx, coord, subArgs)
 	default:
 		printUsage()
 		return fmt.Errorf("unknown command %q", subcmd)
@@ -676,6 +678,15 @@ func cmdWorktree(ctx context.Context, coord *coordinator.Coordinator, gitMgr *gi
 		}
 		fmt.Print(patch)
 		return nil
+	case "shell":
+		if len(args) != 2 {
+			return errors.New("usage: reeve worktree shell <workspace_name>")
+		}
+		ws, err := coord.Store().GetWorkspaceByName(ctx, proj.ID, args[1])
+		if err != nil {
+			return err
+		}
+		return cmdWorktreeShell(ctx, coord, ws)
 	case "approve-merge":
 		if len(args) < 2 {
 			return errors.New("usage: reeve worktree approve-merge <merge_id>")
@@ -703,8 +714,13 @@ Usage:
   reeve recommend <task>                    Suggest agents and models for a task
   reeve quota [probe|calibrate ...]         View, probe, or calibrate subscription quota reset timers
   reeve memory [list|search|put|promote]    Manage shared project memory
-  reeve worktree [list|diff|checkpoint|checkpoints|compare|approve-merge]
+  reeve attach <session_id|run_id>          Resume an orchestrator session or worker run in its
+                                             CLI's interactive mode (worker worktrees are locked
+                                             and checkpointed on exit)
+  reeve worktree [list|diff|shell|checkpoint|checkpoints|compare|approve-merge]
                                              Inspect and merge agent git worktrees
+  reeve worktree shell <workspace_name>     Open $SHELL in a worktree under its write lock;
+                                             changes are checkpointed when you exit
   reeve worktree checkpoint <workspace_name> [summary...]
   reeve worktree checkpoints <workspace_name>
   reeve worktree compare <workspace_name> <from_id> [to_id]
