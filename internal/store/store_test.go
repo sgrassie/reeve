@@ -291,3 +291,38 @@ func TestIsTerminalRunStatus(t *testing.T) {
 		}
 	}
 }
+
+func TestSetRunModelIfEmpty(t *testing.T) {
+	ctx := t.Context()
+	st, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	proj, err := st.UpsertProject(ctx, "demo", t.TempDir(), "main", "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := st.CreateWorkspace(ctx, &Workspace{ProjectID: proj.ID, Name: "main", Path: t.TempDir(), Branch: "main", IsMain: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := st.CreateSession(ctx, proj.ID, "s", "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	blank, _ := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "claude", Role: RoleWorker})
+	chosen, _ := st.CreateRun(ctx, &Run{SessionID: sess.ID, WorkspaceID: ws.ID, AgentID: "claude", Model: "opus", Role: RoleWorker})
+
+	for _, id := range []string{blank.ID, chosen.ID} {
+		if err := st.SetRunModelIfEmpty(ctx, id, "claude-sonnet-5-5"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if r, _ := st.GetRun(ctx, blank.ID); r.Model != "claude-sonnet-5-5" {
+		t.Fatalf("blank run model = %q", r.Model)
+	}
+	if r, _ := st.GetRun(ctx, chosen.ID); r.Model != "opus" {
+		t.Fatalf("chosen run model = %q", r.Model)
+	}
+}

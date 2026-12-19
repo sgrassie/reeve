@@ -602,6 +602,15 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) (*Run, error) {
 	return r, nil
 }
 
+// SetRunModelIfEmpty records the model a CLI reported for a run started
+// without an explicit model. A model the user or orchestrator chose is kept.
+func (s *Store) SetRunModelIfEmpty(ctx context.Context, runID, model string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET model = ? WHERE id = ? AND model = ''`, model, runID); err != nil {
+		return fmt.Errorf("set run model: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at

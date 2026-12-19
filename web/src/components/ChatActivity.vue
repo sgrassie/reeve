@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { agentName, isRunning, type ChatPart } from '../chat'
+import { agentName, delegationLabel, isRunning, type ChatPart } from '../chat'
 import AppIcon from './AppIcon.vue'
 import ChatText from './ChatText.vue'
 
@@ -25,13 +25,12 @@ defineProps<{ part: ChatPart }>()
       <AppIcon class="activity-arrow" name="right" :size="13" />
       <AppIcon :name="part.run.role === 'model_call' ? 'chip' : 'branch'" :size="16" />
       <strong>{{ agentName(part.run.agent_id) }}</strong>
-      <span class="muted activity-kind">{{ part.run.role === 'model_call' ? 'Model call' : 'Worker' }}</span>
+      <span class="muted activity-kind" :title="part.run.model || undefined">{{ delegationLabel(part.run) }}</span>
       <span class="run-status" :data-status="part.run.status">{{ part.run.status }}</span>
     </summary>
     <div class="delegation-body">
-      <div v-if="part.run.workspace || part.run.model" class="delegation-meta">
-        <span v-if="part.run.workspace"><AppIcon name="folder" :size="13" /> {{ part.run.workspace }}</span>
-        <code v-if="part.run.model">{{ part.run.model }}</code>
+      <div v-if="part.run.workspace" class="delegation-meta">
+        <span><AppIcon name="folder" :size="13" /> {{ part.run.workspace }}</span>
       </div>
       <ChatText v-if="part.run.prompt" class="delegate-prompt" :text="part.run.prompt" />
       <ChatActivity v-for="item in part.run.parts" :key="item.id" :part="item" />
