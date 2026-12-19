@@ -387,6 +387,16 @@ export interface SetActiveProjectResponse {
   project: Project
 }
 
+export interface Snapshot {
+  sessions: Record<string, Status>
+  projects: Record<string, Status>
+}
+
+export interface Status {
+  needs_attention: boolean
+  reasons: string[]
+}
+
 export interface SwitchOrchestratorRequest {
   agent: string
   model?: string

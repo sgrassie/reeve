@@ -264,6 +264,7 @@ export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers
     'run.tool_call',
     'run.tool_result',
     'run.usage',
+    'run.model',
     'run.rate_limit',
     'run.handoff',
     'run.status',

@@ -208,6 +208,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		coord.StartRetentionLoop(probeLoopCtx)
+		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
 		httpSrv := &http.Server{
 			Handler:           newAPIHandler(cfg, coord, cwd, token),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -309,6 +310,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 
 	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
 	coord.StartRetentionLoop(ctx)
+	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
 
 	errCh := make(chan error, 1)
 	go func() {

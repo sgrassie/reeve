@@ -107,6 +107,17 @@ func (s *Server) handleRenderTemplate(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, RenderTemplateResponse{Prompt: prompt})
 }
 
+// handleAttention returns which sessions and projects need the user. The
+// same snapshot is pushed as an "attention.changed" SSE event when it changes.
+func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.coord.Attention(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
+}
+
 func spaHandler(distFS fs.FS) http.Handler {
 	fileServer := http.FileServer(http.FS(distFS))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
