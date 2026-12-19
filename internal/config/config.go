@@ -28,6 +28,7 @@ const (
 
 type Config struct {
 	Daemon DaemonConfig           `toml:"daemon"`
+	TUI    TUIConfig              `toml:"tui"`
 	Pools  map[string]PoolConfig  `toml:"pools"`
 	Agents map[string]AgentConfig `toml:"agents"`
 	Models map[string]ModelConfig `toml:"models"`
@@ -158,8 +159,24 @@ func boolPtr(v bool) *bool { return &v }
 
 // Default returns a ready-to-use configuration with sensible defaults for all
 // supported CLI agents and a local llama.cpp pool.
+// TUI notification modes for sessions that need attention.
+const (
+	TUINotifyOff  = "off"
+	TUINotifyBell = "bell" // terminal bell (BEL)
+	TUINotifyOSC9 = "osc9" // OSC 9 desktop notification (iTerm2, WezTerm, kitty, Windows Terminal…)
+)
+
+// TUIConfig holds terminal UI preferences. It is read from the global
+// config only.
+type TUIConfig struct {
+	// Notify is how the TUI signals that another session needs attention:
+	// off (default), bell or osc9.
+	Notify string `toml:"notify"`
+}
+
 func Default() *Config {
 	return &Config{
+		TUI: TUIConfig{Notify: TUINotifyOff},
 		Daemon: DaemonConfig{
 			Listen:               "127.0.0.1:7420",
 			DBPath:               "~/.local/share/reeve/reeve.db",
@@ -389,6 +406,9 @@ func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
 }
 
 func mergeConfig(dst, src *Config, metadata toml.MetaData) {
+	if src.TUI.Notify != "" {
+		dst.TUI.Notify = src.TUI.Notify
+	}
 	if src.Daemon.Listen != "" {
 		dst.Daemon.Listen = src.Daemon.Listen
 	}
@@ -518,6 +538,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Daemon.DBPath == "" {
 		return fmt.Errorf("daemon.db_path must not be empty")
+	}
+	switch c.TUI.Notify {
+	case "", TUINotifyOff, TUINotifyBell, TUINotifyOSC9:
+	default:
+		return fmt.Errorf("tui.notify must be off, bell or osc9, not %q", c.TUI.Notify)
 	}
 	if c.Daemon.MaxConcurrentRuns < 0 {
 		return fmt.Errorf("daemon.max_concurrent_runs must not be negative")

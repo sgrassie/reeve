@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -299,9 +300,19 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 	}
 }
 
+// Options configures the TUI.
+type Options struct {
+	// Notify is config.TUINotifyOff, TUINotifyBell or TUINotifyOSC9.
+	Notify string
+}
+
 // Run launches the full-screen Bubble Tea TUI program.
-func Run(cl *client.Client, proj *store.Project, sess *store.Session) error {
+func Run(cl *client.Client, proj *store.Project, sess *store.Session, opts Options) error {
 	m := NewModel(cl, proj, sess)
+	m.notifyMode = opts.Notify
+	// Notifications go to stderr, which is normally the same terminal, so
+	// they never interleave with the renderer's writes to stdout.
+	m.notifyOut = os.Stderr
 	// Mouse reporting is deliberately left off so the terminal's native text
 	// selection and copy keep working.
 	p := tea.NewProgram(m, tea.WithAltScreen())
