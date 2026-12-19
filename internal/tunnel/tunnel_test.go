@@ -25,6 +25,13 @@ func TestMain(m *testing.M) {
 }
 
 func fakeSSH(mode string, args []string) int {
+	if mode == "token-then-exit" {
+		// A token written just before exiting: it must be read before ssh is
+		// reaped, since Wait closes the stdout pipe.
+		fmt.Println(strings.Repeat("t", 64))
+		fmt.Fprintln(os.Stderr, "remote reeve exited")
+		return 1
+	}
 	if mode == "fail" {
 		fmt.Fprintln(os.Stderr, "ssh: connect to host nowhere port 22: Connection refused")
 		return 255
@@ -176,5 +183,29 @@ func TestOpenFailsWithoutAToken(t *testing.T) {
 	_, err := Open(context.Background(), fakeOptions(t, "ok", "", fakeDaemon(t, "x")))
 	if err == nil || !strings.Contains(err.Error(), "token") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestOpenReadsAllOutputBeforeReapingSSH(t *testing.T) {
+	o := fakeOptions(t, "token-then-exit", "", fakeDaemon(t, "x"))
+	for i := 0; i < 100; i++ {
+		_, err := Open(context.Background(), o)
+		if err == nil || !strings.Contains(err.Error(), "ssh to me@box ended: remote reeve exited") {
+			t.Fatalf("run %d: err = %v, want ssh's exit reported", i, err)
+		}
+	}
+}
+
+func TestOpenRejectsPortsOutOfRange(t *testing.T) {
+	for _, o := range []Options{
+		{Target: "box", RemotePort: -1},
+		{Target: "box", RemotePort: 65536},
+		{Target: "box", LocalPort: -5},
+		{Target: "box", LocalPort: 65536},
+	} {
+		o.SSH = "/nonexistent/ssh" // must fail before starting ssh
+		if _, err := Open(context.Background(), o); err == nil || !strings.Contains(err.Error(), "port") {
+			t.Errorf("%+v: err = %v, want a port error", o, err)
+		}
 	}
 }

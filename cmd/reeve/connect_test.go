@@ -63,7 +63,9 @@ func TestParseConnectArgs(t *testing.T) {
 	if err != nil || got.opts.Target != "box" || !got.web {
 		t.Fatalf("got %+v err %v", got, err)
 	}
-	for _, bad := range [][]string{nil, {"a", "b"}, {"--bogus", "box"}} {
+	for _, bad := range [][]string{nil, {"a", "b"}, {"--bogus", "box"},
+		{"box", "--remote-port", "0"}, {"box", "--remote-port", "-1"}, {"box", "--remote-port", "65536"},
+		{"box", "--local-port", "-1"}, {"box", "--local-port", "70000"}} {
 		if _, err := parseConnectArgs(bad); err == nil {
 			t.Errorf("%q should be rejected", bad)
 		}

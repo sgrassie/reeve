@@ -90,6 +90,18 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
+// validatePorts rejects ports ssh -L cannot use. LocalPort 0 means "pick
+// one"; RemotePort 0 has already become the default.
+func (o Options) validatePorts() error {
+	if o.RemotePort < 1 || o.RemotePort > 65535 {
+		return fmt.Errorf("remote port %d is out of range (1-65535)", o.RemotePort)
+	}
+	if o.LocalPort < 0 || o.LocalPort > 65535 {
+		return fmt.Errorf("local port %d is out of range (0-65535)", o.LocalPort)
+	}
+	return nil
+}
+
 // sshArgs builds the ssh command line for a forward from localPort.
 func (o Options) sshArgs(localPort int) []string {
 	args := []string{
@@ -117,6 +129,9 @@ func Open(ctx context.Context, o Options) (*Tunnel, error) {
 	o = o.withDefaults()
 	if o.Target == "" || strings.HasPrefix(o.Target, "-") {
 		return nil, fmt.Errorf("invalid ssh target %q", o.Target)
+	}
+	if err := o.validatePorts(); err != nil {
+		return nil, err
 	}
 	localPort := o.LocalPort
 	if localPort == 0 {
@@ -154,8 +169,9 @@ func Open(ctx context.Context, o Options) (*Tunnel, error) {
 		line, _ := r.ReadString('\n')
 		tokenCh <- strings.TrimSpace(line)
 		_, _ = io.Copy(io.Discard, r)
-	}()
-	go func() {
+		// Wait closes the stdout pipe, so it may only run once every read
+		// has finished (os/exec's StdoutPipe contract). ssh closes stdout
+		// when it exits, so the copy above ends then.
 		t.err = cmd.Wait()
 		close(t.done)
 	}()

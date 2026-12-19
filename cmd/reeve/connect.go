@@ -79,6 +79,12 @@ func parseConnectArgs(args []string) (connectArgs, error) {
 		return c, errors.New(connectUsage)
 	}
 	c.opts.Target = positional[0]
+	if c.opts.RemotePort < 1 || c.opts.RemotePort > 65535 {
+		return c, fmt.Errorf("--remote-port %d is out of range (1-65535)\n%s", c.opts.RemotePort, connectUsage)
+	}
+	if c.opts.LocalPort < 0 || c.opts.LocalPort > 65535 {
+		return c, fmt.Errorf("--local-port %d is out of range (0-65535)\n%s", c.opts.LocalPort, connectUsage)
+	}
 	if len(sshOpts) > 0 {
 		c.opts.SSHArgs = []string(sshOpts)
 	}
@@ -159,14 +165,13 @@ func cmdConnect(args []string) error {
 	if err != nil {
 		return fmt.Errorf("start a session in %s on %s: %w", dir, c.opts.Target, err)
 	}
-	// The TUI owns the terminal; a SIGTERM or SIGHUP still closes the tunnel.
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = tun.Close()
-			os.Exit(1)
-		case <-tun.Done():
+	// A SIGTERM or SIGHUP cancels ctx: the TUI restores the terminal and
+	// returns, then the deferred Close ends the tunnel.
+	if err := tui.RunContext(ctx, cl, proj, sess); err != nil {
+		if ctx.Err() != nil {
+			return fmt.Errorf("disconnected from %s: interrupted", c.opts.Target)
 		}
-	}()
-	return tui.Run(cl, proj, sess)
+		return err
+	}
+	return nil
 }
