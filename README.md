@@ -100,6 +100,8 @@ In the Web UI, use the picker below the prompt to select an orchestrator and a C
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
+The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
+
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
 
 ## Agent recommendations

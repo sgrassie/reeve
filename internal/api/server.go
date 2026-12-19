@@ -81,6 +81,7 @@ func (s *Server) routes() {
 	// Health, bootstrap & fleet overview.
 	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
 	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/v1/attention", s.handleAttention)
 
 	// Projects & sessions.
 	s.mux.HandleFunc("GET /api/v1/fs/browse", s.handleBrowseFS)
@@ -141,6 +142,17 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		"require_merge_approval": cfg.Daemon.MergeApprovalRequired(),
 		"last_active_project_id": lastActiveProjectID,
 	})
+}
+
+// handleAttention returns which sessions and projects need the user. The
+// same snapshot is pushed as an "attention.changed" SSE event when it changes.
+func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {
+	snap, err := s.coord.Attention(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func spaHandler(distFS fs.FS) http.Handler {
