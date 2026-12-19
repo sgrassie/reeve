@@ -8,9 +8,9 @@ Reeve is a single-binary tool for coordinating coding agents from your machine. 
 
 *Terminal demo — Claude delegates redirect tests to Codex, then takes the worktree back for review.*
 
-![Reeve web interface showing a delegated test review and the run inspector](docs/images/web.png)
+![Reeve web interface showing a delegated test review, collapsible thinking blocks and the run inspector](docs/images/web.png)
 
-*Web demo — the Run inspector shows Claude’s test review alongside the Codex session.*
+*Web demo — Codex’s thoughts and tool calls fold into collapsible thinking blocks, and the Run inspector shows Claude’s test review alongside the session.*
 
 ## Quick start
 
