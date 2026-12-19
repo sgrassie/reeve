@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
+	"github.com/stuart/reeve/internal/attention"
+	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/models"
 	"github.com/stuart/reeve/internal/quota"
@@ -84,6 +86,22 @@ func (c *Client) Health(ctx context.Context) (*HealthResponse, error) {
 	return &out, nil
 }
 
+// BootstrapResponse is the daemon's starting state for a UI.
+type BootstrapResponse struct {
+	DefaultProjectDir    string `json:"default_project_dir"`
+	DefaultOrchestrator  string `json:"default_orchestrator"`
+	RequireMergeApproval bool   `json:"require_merge_approval"`
+	LastActiveProjectID  string `json:"last_active_project_id"`
+}
+
+func (c *Client) Bootstrap(ctx context.Context) (*BootstrapResponse, error) {
+	var out BootstrapResponse
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/bootstrap", nil, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
 func (c *Client) CreateSession(ctx context.Context, projectDir, title, orchestrator, model string) (*store.Project, *store.Session, error) {
 	var out struct {
 		Project *store.Project `json:"project"`
@@ -138,6 +156,123 @@ func (c *Client) SendPrompt(ctx context.Context, sessionID, prompt string) (*sto
 	return out.Run, nil
 }
 
+// Attention returns which sessions and projects need the user.
+func (c *Client) Attention(ctx context.Context) (attention.Snapshot, error) {
+	var out attention.Snapshot
+	err := c.doJSON(ctx, http.MethodGet, "/api/v1/attention", nil, &out)
+	return out, err
+}
+
+// StartPrompt starts an orchestrator turn and returns the running run without
+// waiting for it to finish.
+func (c *Client) StartPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
+	var out struct {
+		Run *store.Run `json:"run"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prompt", map[string]any{
+		"prompt": prompt,
+		"async":  true,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Run, nil
+}
+
+// ListTemplates lists the workflow templates for a project, or the global
+// ones when projectID is empty.
+func (c *Client) ListTemplates(ctx context.Context, projectID string) ([]config.NamedTemplate, error) {
+	var out struct {
+		Templates []config.NamedTemplate `json:"templates"`
+	}
+	path := "/api/v1/templates"
+	if projectID != "" {
+		path += "?project_id=" + url.QueryEscape(projectID)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Templates, nil
+}
+
+// RenderTemplate builds the orchestrator prompt for a template.
+func (c *Client) RenderTemplate(ctx context.Context, projectID, name, extra, workspaceName string) (string, error) {
+	var out struct {
+		Prompt string `json:"prompt"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/templates/"+url.PathEscape(name)+"/render", map[string]any{
+		"project_id":     projectID,
+		"extra":          extra,
+		"workspace_name": workspaceName,
+	}, &out)
+	return out.Prompt, err
+}
+
+func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {
+	var out struct {
+		Projects []*store.Project `json:"projects"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Projects, nil
+}
+
+func (c *Client) GetRun(ctx context.Context, runID string) (*store.Run, error) {
+	var out struct {
+		Run *store.Run `json:"run"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Run, nil
+}
+
+func (c *Client) ListRunEvents(ctx context.Context, runID string) ([]*store.RunEvent, error) {
+	var out struct {
+		Events []*store.RunEvent `json:"events"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID)+"/events", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}
+
+// ListActiveRuns lists queued and running runs across every session.
+func (c *Client) ListActiveRuns(ctx context.Context) ([]*store.Run, error) {
+	var out struct {
+		Runs []*store.Run `json:"runs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs?status=active", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+// WaitRun polls a run every interval until it reaches a terminal status or
+// ctx ends, and returns the final run.
+func (c *Client) WaitRun(ctx context.Context, runID string, interval time.Duration) (*store.Run, error) {
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		run, err := c.GetRun(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		if store.IsTerminalRunStatus(run.Status) {
+			return run, nil
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model string) (*store.Session, error) {
 	var out struct {
 		Session *store.Session `json:"session"`
@@ -172,6 +307,46 @@ func (c *Client) CreateCheckpoint(ctx context.Context, workspaceID, summary stri
 		Checkpoint *store.Checkpoint `json:"checkpoint"`
 	}
 	err := c.doJSON(ctx, http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/checkpoints", map[string]string{"summary": summary}, &out)
+	return out.Checkpoint, err
+}
+
+// BeginInteractive locks a worktree for an interactive session.
+func (c *Client) BeginInteractive(ctx context.Context, workspaceID string) (*store.InteractiveLease, error) {
+	var out struct {
+		Lease *store.InteractiveLease `json:"lease"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/workspaces/"+url.PathEscape(workspaceID)+"/interactive", nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Lease == nil {
+		return nil, fmt.Errorf("daemon returned no lease")
+	}
+	return out.Lease, nil
+}
+
+// BeginAttach prepares to resume a session's or worker run's conversation
+// interactively. End it with EndInteractive.
+func (c *Client) BeginAttach(ctx context.Context, id string) (*store.InteractiveLease, error) {
+	var out struct {
+		Lease *store.InteractiveLease `json:"lease"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/attach/"+url.PathEscape(id), nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Lease == nil {
+		return nil, fmt.Errorf("daemon returned no lease")
+	}
+	return out.Lease, nil
+}
+
+// EndInteractive checkpoints any changes and releases the lease's lock. The
+// checkpoint is nil when nothing changed.
+func (c *Client) EndInteractive(ctx context.Context, workspaceID, leaseID string) (*store.Checkpoint, error) {
+	var out struct {
+		Checkpoint *store.Checkpoint `json:"checkpoint"`
+	}
+	path := "/api/v1/workspaces/" + url.PathEscape(workspaceID) + "/interactive/" + url.PathEscape(leaseID) + "/end"
+	err := c.doJSON(ctx, http.MethodPost, path, nil, &out)
 	return out.Checkpoint, err
 }
 

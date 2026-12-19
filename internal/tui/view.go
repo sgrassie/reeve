@@ -67,7 +67,12 @@ func (m Model) renderTopBar() string {
 		pendingBadge = quotaWarnStyle.Render(fmt.Sprintf("[%d pending merge]", len(m.merges)))
 	}
 
-	left := fmt.Sprintf("%s %s  %s %s", title, projName, orchBadge, pendingBadge)
+	attentionBadge := ""
+	if n := m.attentionCount(); n > 0 {
+		attentionBadge = quotaWarnStyle.Render(fmt.Sprintf("⚑ %d", n)) + mutedStyle.Render(" Ctrl+G")
+	}
+
+	left := fmt.Sprintf("%s %s  %s %s %s", title, projName, orchBadge, pendingBadge, attentionBadge)
 
 	var pills []string
 	for _, ps := range m.quotas {
@@ -142,11 +147,11 @@ func (m *Model) rebuildViewport() {
 			label := "Agent output"
 			switch identity.Role {
 			case store.RoleOrchestrator:
-				label = "Orchestrator (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Orchestrator (" + identity.describe() + ")"
 			case store.RoleWorker:
-				label = "Worker (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Worker (" + identity.describe() + ")"
 			case store.RoleModelCall:
-				label = "Model call (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Model call (" + identity.describe() + ")"
 			}
 			b.WriteString(orchStyle.Render(label) + "\n")
 			b.WriteString(wrapText(text, wrapW) + "\n\n")
@@ -396,6 +401,9 @@ func (m Model) renderModalOverlay(_ string) string {
 		}
 		content.WriteString("\n" + mutedStyle.Render("Enter to choose a model • Esc to cancel"))
 
+	case modalAttention:
+		m.renderAttentionModal(&content)
+
 	case modalHandoff:
 		wsName := ""
 		if m.handoffWS != nil {
@@ -450,7 +458,7 @@ func (m Model) renderFooter() string {
 		status = footerStyle.Render(truncateLine(m.statusMsg, w))
 	}
 
-	hints := "Ctrl+O switch orch │ Ctrl+B drawer │ Tab focus │ PgUp/PgDn scroll │ Ctrl+Q quit"
+	hints := "Ctrl+O switch orch │ Ctrl+G attention │ Ctrl+B drawer │ Tab focus │ PgUp/PgDn scroll │ Ctrl+Q quit"
 	if m.busy {
 		hints = "Esc/Ctrl+X cancel run │ " + hints
 	}

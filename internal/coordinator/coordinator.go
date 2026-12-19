@@ -38,7 +38,9 @@ type Coordinator struct {
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
-	projectMergeMu map[string]*sync.Mutex
+	// attachedSessions maps an attach lease ID to its session's release.
+	attachedSessions map[string]attachedSession
+	projectMergeMu   map[string]*sync.Mutex
 
 	// baseCtx is the parent of every run's cancellation; Shutdown cancels it.
 	// runs counts live run contexts. shuttingDown (guarded by mu) stops new
@@ -81,20 +83,26 @@ func New(
 	adapters map[string]adapter.AgentAdapter,
 ) *Coordinator {
 	c := &Coordinator{
-		cfg:            cfg,
-		store:          st,
-		git:            gitMgr,
-		bus:            bus,
-		quota:          qe,
-		prober:         quota.NewProber(cfg, qe, modelClient),
-		models:         modelClient,
-		adapters:       adapters,
-		mcpBaseURL:     "http://" + cfg.Daemon.Listen + "/mcp",
-		cancels:        make(map[string]context.CancelFunc),
-		activeSessions: make(map[string]struct{}),
-		projectMergeMu: make(map[string]*sync.Mutex),
+		cfg:              cfg,
+		store:            st,
+		git:              gitMgr,
+		bus:              bus,
+		quota:            qe,
+		prober:           quota.NewProber(cfg, qe, modelClient),
+		models:           modelClient,
+		adapters:         adapters,
+		mcpBaseURL:       "http://" + cfg.Daemon.Listen + "/mcp",
+		cancels:          make(map[string]context.CancelFunc),
+		activeSessions:   make(map[string]struct{}),
+		attachedSessions: make(map[string]attachedSession),
+		projectMergeMu:   make(map[string]*sync.Mutex),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
+	if st != nil && bus != nil {
+		st.SetMemoryObserver(func(projectID string) {
+			bus.Publish("memory.updated", "", map[string]string{"project_id": projectID})
+		})
+	}
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
 	if maxRuns <= 0 {
 		maxRuns = defaultMaxConcurrentRuns
@@ -317,29 +325,58 @@ func (c *Coordinator) acquireSession(sessionID string) (func(), error) {
 // The turn is owned by the daemon, not the caller: once the session is
 // acquired, cancelling ctx does not stop it. Use CancelRun or Shutdown instead.
 func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*store.Run, error) {
-	release, err := c.acquireSession(sessionID)
+	_, execute, err := c.preparePrompt(sessionID, prompt)
 	if err != nil {
 		return nil, err
 	}
-	defer release()
+	return execute()
+}
+
+// StartPrompt records an orchestrator turn and runs it in the background,
+// returning the running run at once. Follow it with GetRun, the run's events
+// or the SSE stream. Shutdown cancels and waits for it like any other run.
+func (c *Coordinator) StartPrompt(_ context.Context, sessionID, prompt string) (*store.Run, error) {
+	run, execute, err := c.preparePrompt(sessionID, prompt)
+	if err != nil {
+		return nil, err
+	}
+	started := *run
+	go func() { _, _ = execute() }()
+	return &started, nil
+}
+
+// preparePrompt acquires the session and records its orchestrator run. The
+// returned function executes the turn and releases the session; it must be
+// called exactly once.
+func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func() (*store.Run, error), error) {
+	release, err := c.acquireSession(sessionID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			release()
+		}
+	}()
 	// Bookkeeping must still be written after Shutdown cancels baseCtx, so only
 	// the run itself derives its cancellation from baseCtx (via runContext).
 	ctx := context.WithoutCancel(c.baseCtx)
 	sess, err := c.store.GetSession(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ad, err := c.getAdapter(sess.OrchestratorAgent)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mainWS, err := c.store.GetWorkspaceByName(ctx, sess.ProjectID, "main")
 	if err != nil {
-		return nil, fmt.Errorf("lookup main workspace: %w", err)
+		return nil, nil, fmt.Errorf("lookup main workspace: %w", err)
 	}
 
 	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionRunning, ""); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	model := sess.OrchestratorModel
 	if model == "" {
@@ -358,32 +395,48 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 	})
 	if err != nil {
 		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
-		return nil, err
+		return nil, nil, err
 	}
 
-	systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
+	// Register the run before returning so CancelRun and Shutdown see it even
+	// when it executes in the background.
 	runCtx, cleanup := c.runContext(c.baseCtx, run.ID)
-	defer cleanup()
-	result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
-	extID, output := adapterOutput(result)
-	runErr = c.finishRun(run, mainWS, extID, output, runErr)
+	ok = true
+	execute := func() (*store.Run, error) {
+		defer release()
+		defer cleanup()
+		systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
+		result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
+		extID, output := adapterOutput(result)
+		runErr = c.finishRun(run, mainWS, extID, output, runErr)
 
-	if runErr != nil {
-		_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
-		if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
-			return updated, runErr
+		if runErr != nil {
+			_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
+			if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
+				return updated, runErr
+			}
+			return run, runErr
 		}
-		return run, runErr
+		if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
+			return run, err
+		}
+		return c.store.GetRun(ctx, run.ID)
 	}
-	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
-		return run, err
-	}
-	return c.store.GetRun(ctx, run.ID)
+	return run, execute, nil
 }
 
 // --- mcpserver.ControlPlane implementation ---
 
-func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
+// Fleet is the agents, local models and quota pools the daemon knows about.
+type Fleet struct {
+	Agents []adapter.HealthStatus `json:"agents"`
+	Models []models.ModelInfo     `json:"models"`
+	Quotas []quota.PoolStatus     `json:"quotas"`
+}
+
+// Fleet reports adapter health, declared models and quota pools. A quota
+// summary failure is logged and leaves Quotas empty.
+func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
 	c.mu.RLock()
 	adapters := make([]adapter.AgentAdapter, 0, len(c.adapters))
 	for _, a := range c.adapters {
@@ -391,28 +444,32 @@ func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
 	}
 	c.mu.RUnlock()
 
-	health := make([]adapter.HealthStatus, 0, len(adapters))
+	fleet := Fleet{
+		Agents: make([]adapter.HealthStatus, 0, len(adapters)),
+		Models: c.ListModels(),
+		Quotas: []quota.PoolStatus{},
+	}
 	for _, a := range adapters {
 		status := a.Health(ctx)
 		settings := c.cfg.Agents[a.ID()]
 		status.DefaultModel = settings.DefaultModel
 		status.ModelChoices = settings.ModelChoices
-		health = append(health, status)
+		fleet.Agents = append(fleet.Agents, status)
 	}
-	var quotas any
 	if c.quota != nil {
 		q, err := c.quota.Summary(ctx)
 		if err != nil {
 			slog.Warn("list agents quota summary", "err", err)
-		} else {
-			quotas = q
+		} else if q != nil {
+			fleet.Quotas = q
 		}
 	}
-	return map[string]any{
-		"agents": health,
-		"models": c.ListModels(),
-		"quotas": quotas,
-	}, nil
+	return fleet, nil
+}
+
+// ListAgents implements mcpserver.ControlPlane.
+func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
+	return c.Fleet(ctx)
 }
 
 func (c *Coordinator) ListModels() []models.ModelInfo {
@@ -1235,6 +1292,9 @@ func (c *Coordinator) executeRun(
 		EnsureExclude:      c.git.EnsurePrivateExclude,
 		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
 	}, func(ev adapter.StreamEvent) {
+		if ev.Kind == "model" {
+			c.recordReportedModel(run, ev.Model)
+		}
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, ev.Kind, ev)
 		if ev.RateLimit != nil && pool != "" {
 			_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
@@ -1250,6 +1310,13 @@ func (c *Coordinator) executeRun(
 	})
 	durMS := time.Since(start).Milliseconds()
 
+	if res != nil && res.Model != "" && run.Model == "" {
+		// For adapters that report the model only with their result.
+		c.recordReportedModel(run, res.Model)
+		if run.Model == res.Model {
+			c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "model", adapter.StreamEvent{Kind: "model", Model: res.Model})
+		}
+	}
 	if res != nil {
 		if pool != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
 			_ = c.quota.RecordUsage(context.Background(), store.UsageEvent{
@@ -1285,6 +1352,19 @@ func (c *Coordinator) executeRun(
 		err = ctx.Err()
 	}
 	return res, err
+}
+
+// recordReportedModel fills in the model of a run started on the CLI's own
+// default, so the UI can show which model a worker actually used.
+func (c *Coordinator) recordReportedModel(run *store.Run, model string) {
+	if model == "" || run.Model != "" {
+		return
+	}
+	if err := c.store.SetRunModelIfEmpty(context.Background(), run.ID, model); err != nil {
+		slog.Warn("record reported model", "run", run.ID, "err", err)
+		return
+	}
+	run.Model = model
 }
 
 func adapterOutput(res *adapter.RunResult) (externalID, output string) {

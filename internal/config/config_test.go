@@ -235,3 +235,27 @@ func TestProjectOverlayCanTightenMergeApproval(t *testing.T) {
 		t.Fatalf("project config should be allowed to tighten require_merge_approval to true")
 	}
 }
+
+func TestTUINotifySetting(t *testing.T) {
+	if got := Default().TUI.Notify; got != TUINotifyOff {
+		t.Fatalf("default notify = %q", got)
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	if err := os.WriteFile(path, []byte("[tui]\nnotify = \"osc9\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TUI.Notify != TUINotifyOSC9 {
+		t.Fatalf("notify = %q", cfg.TUI.Notify)
+	}
+	if err := os.WriteFile(path, []byte("[tui]\nnotify = \"loud\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadFiles(path); err == nil {
+		t.Fatal("an unknown notify mode should be rejected")
+	}
+}

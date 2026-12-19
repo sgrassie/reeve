@@ -106,6 +106,16 @@ func (a *ClaudeAdapter) parseLine(line string, res *RunResult, textBuf *strings.
 	evType, _ := raw["type"].(string)
 
 	switch evType {
+	case "system":
+		if subtype, _ := raw["subtype"].(string); subtype != "init" {
+			return
+		}
+		if model, _ := raw["model"].(string); model != "" {
+			res.Model = model
+			if emit != nil {
+				emit(StreamEvent{Kind: "model", Model: model})
+			}
+		}
 	case "assistant":
 		msg, _ := raw["message"].(map[string]any)
 		blocks, _ := msg["content"].([]any)

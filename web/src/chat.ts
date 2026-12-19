@@ -18,6 +18,13 @@ export function modelName(id: string): string {
   return names[id] || id
 }
 
+// delegationLabel names what kind of delegated run this is and, when known,
+// which model it ran on.
+export function delegationLabel(run: Pick<Run, 'role' | 'model'>): string {
+  const kind = run.role === 'model_call' ? 'Model call' : 'Worker'
+  return run.model ? `${kind} · ${modelName(run.model)}` : kind
+}
+
 export function isRunning(status?: string): boolean {
   return status === 'running' || status === 'queued'
 }
@@ -120,6 +127,7 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
     const delegated = (children.get(run.id) || []).slice().sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))
     const parts: ChatPart[] = []
     let workspace: string | undefined
+    let model = run.model
     let error = run.error_text
     const appendChildrenThrough = (time: string) => {
       while (nextChild < delegated.length && Date.parse(delegated[nextChild].started_at) <= Date.parse(time)) {
@@ -136,6 +144,9 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
         const last = parts.at(-1)
         if (last?.kind === 'text' && (p.delta === true || run.agent_id === 'agy')) last.text += p.text
         else parts.push({ kind: 'text', id, text: p.text })
+      } else if (event.type === 'run.model') {
+        // The CLI reports the model it resolved to when none was chosen.
+        if (!model && typeof p.model === 'string') model = p.model
       } else if (event.type === 'run.status' && typeof p.workspace === 'string') {
         workspace = p.workspace
       } else if (event.type === 'run.error' && !error) {
@@ -166,7 +177,7 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
         else parts.push({ kind: 'text', id: run.id + '-final', text: final })
       }
     }
-    return { ...run, parts, workspace, error_text: error }
+    return { ...run, model, parts, workspace, error_text: error }
   }
 
   return runs.filter(run => !run.parent_run_id || !runIds.has(run.parent_run_id)).map(project)

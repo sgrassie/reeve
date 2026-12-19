@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { agentName, readPreference, savePreference } from '../chat'
 import { isProjectExpanded, parseExpanded, pruneExpanded } from '../sidebarTree'
+import { attentionSummary, type AttentionSnapshot } from '../attention'
 import type { Project, Session } from '../types'
 import AppIcon from './AppIcon.vue'
 
@@ -20,6 +21,7 @@ const props = defineProps<{
   activeSessionId: string | undefined
   creating: boolean
   canCreate: boolean
+  attention?: AttentionSnapshot
 }>()
 
 const emit = defineEmits<{
@@ -106,6 +108,10 @@ function createIn(project: Project) {
               <AppIcon :name="expanded(project) ? 'down' : 'right'" :size="13" class="chevron" />
               <AppIcon name="folder" :size="16" class="folder" />
               <span class="project-name">{{ project.name }}</span>
+              <span
+                v-if="attention?.projects[project.id]?.needs_attention" class="attention-dot project-dot" role="img"
+                aria-label="Needs attention" title="A conversation here needs attention"
+              />
               <span v-if="project.id === activeProjectId" class="sr-only"> (current project)</span>
             </button>
             <button
@@ -130,6 +136,11 @@ function createIn(project: Project) {
                 @click="emit('select-conversation', s)"
               >
                 <span class="session-title">{{ s.title }}</span>
+                <span
+                  v-if="attention?.sessions[s.id]?.needs_attention" class="attention-dot" role="img"
+                  :aria-label="'Needs attention: ' + attentionSummary(attention.sessions[s.id])"
+                  :title="attentionSummary(attention.sessions[s.id])"
+                />
                 <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
               </button>
             </li>
@@ -168,7 +179,11 @@ function createIn(project: Project) {
 /* Last, and as specific as the reveal rules, so a disabled button stays dimmed on hover and focus. */
 .project-row .add:disabled { opacity: 0.5; }
 .conversations { display: grid; gap: 1px; margin: 1px 0 4px 13px; padding-left: 7px; border-left: 1px solid var(--border); }
-.session-btn { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; color: var(--text-muted); padding: 5px 8px; }
+.session-btn { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; gap: 0; color: var(--text-muted); padding: 5px 8px; }
+.session-btn .session-agent { grid-column: 1; }
+.attention-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
+.session-btn .attention-dot { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.project-dot { margin-left: auto; }
 .session-title { font-size: 13px; }
 .session-agent { color: var(--text-muted); font-size: 11px; }
 .empty { margin: 0; padding: 3px 8px; color: var(--text-muted); font-size: 12px; }

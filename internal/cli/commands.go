@@ -1,0 +1,360 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/store"
+)
+
+// Listing is the `reeve ls --json` output. Every list is present, empty or not.
+type Listing struct {
+	Sessions        []*store.Session      `json:"sessions"`
+	ActiveRuns      []*store.Run          `json:"active_runs"`
+	LockedWorktrees []*store.Workspace    `json:"locked_worktrees"`
+	PendingMerges   []*store.PendingMerge `json:"pending_merges"`
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// --- ls ---
+
+func (a *App) ls(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
+	all := fs.Bool("all", false, "list every project, not only the one containing the current directory")
+	asJSON := fs.Bool("json", false, "print JSON")
+	if positional, err := parseFlags(fs, args); err != nil {
+		return err
+	} else if len(positional) != 0 {
+		return usageError("usage: reeve ls [--all] [--json]")
+	}
+	projects, err := a.Daemon.ListProjects(ctx)
+	if err != nil {
+		return err
+	}
+	if !*all {
+		proj := projectForDir(projects, a.Cwd)
+		if proj == nil {
+			return fmt.Errorf("no Reeve project contains %s; use --all to list every project", a.Cwd)
+		}
+		projects = []*store.Project{proj}
+	}
+
+	listing := Listing{
+		Sessions:        []*store.Session{},
+		ActiveRuns:      []*store.Run{},
+		LockedWorktrees: []*store.Workspace{},
+		PendingMerges:   []*store.PendingMerge{},
+	}
+	inScope := map[string]bool{}
+	for _, proj := range projects {
+		sessions, err := a.Daemon.ListSessions(ctx, proj.ID)
+		if err != nil {
+			return err
+		}
+		for _, s := range sessions {
+			inScope[s.ID] = true
+		}
+		listing.Sessions = append(listing.Sessions, sessions...)
+		workspaces, err := a.Daemon.ListWorkspaces(ctx, proj.ID)
+		if err != nil {
+			return err
+		}
+		for _, ws := range workspaces {
+			if ws.LockRunID != "" {
+				listing.LockedWorktrees = append(listing.LockedWorktrees, ws)
+			}
+		}
+		merges, err := a.Daemon.ListMerges(ctx, proj.ID, "pending")
+		if err != nil {
+			return err
+		}
+		listing.PendingMerges = append(listing.PendingMerges, merges...)
+	}
+	runs, err := a.Daemon.ListActiveRuns(ctx)
+	if err != nil {
+		return err
+	}
+	for _, r := range runs {
+		if inScope[r.SessionID] {
+			listing.ActiveRuns = append(listing.ActiveRuns, r)
+		}
+	}
+
+	if *asJSON {
+		return writeJSON(a.Out, listing)
+	}
+	return writeListing(a.Out, listing)
+}
+
+// projectForDir returns the project whose root contains dir, preferring the
+// deepest root.
+func projectForDir(projects []*store.Project, dir string) *store.Project {
+	dir = filepath.Clean(dir)
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	var best *store.Project
+	bestLen := -1
+	for _, p := range projects {
+		root := filepath.Clean(p.RootPath)
+		if resolved, err := filepath.EvalSymlinks(root); err == nil {
+			root = resolved
+		}
+		rel, err := filepath.Rel(root, dir)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			best, bestLen = p, len(root)
+		}
+	}
+	return best
+}
+
+func writeListing(w io.Writer, l Listing) error {
+	tw := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(tw, "SESSIONS")
+	if len(l.Sessions) == 0 {
+		fmt.Fprintln(tw, "  (none)")
+	}
+	for _, s := range l.Sessions {
+		orch := s.OrchestratorAgent
+		if s.OrchestratorModel != "" {
+			orch += "/" + s.OrchestratorModel
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", s.ID, s.Status, orch, s.Title)
+	}
+	fmt.Fprintln(tw, "\nACTIVE RUNS")
+	if len(l.ActiveRuns) == 0 {
+		fmt.Fprintln(tw, "  (none)")
+	}
+	for _, r := range l.ActiveRuns {
+		agent := r.AgentID
+		if r.Model != "" {
+			agent += "/" + r.Model
+		}
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\tsession %s\n", r.ID, r.Status, r.Role, agent, r.SessionID)
+	}
+	fmt.Fprintln(tw, "\nLOCKED WORKTREES")
+	if len(l.LockedWorktrees) == 0 {
+		fmt.Fprintln(tw, "  (none)")
+	}
+	for _, ws := range l.LockedWorktrees {
+		fmt.Fprintf(tw, "  %s\t%s\tlocked by %s\n", ws.Name, ws.Branch, ws.LockRunID)
+	}
+	fmt.Fprintln(tw, "\nPENDING MERGES")
+	if len(l.PendingMerges) == 0 {
+		fmt.Fprintln(tw, "  (none)")
+	}
+	for _, m := range l.PendingMerges {
+		fmt.Fprintf(tw, "  %s\t%s\tworkspace %s\n", m.ID, m.Strategy, m.WorkspaceID)
+	}
+	return tw.Flush()
+}
+
+// --- events ---
+
+func (a *App) events(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("events", flag.ContinueOnError)
+	session := fs.String("session", "", "only events for this session")
+	run := fs.String("run", "", "only events for this run")
+	asJSON := fs.Bool("json", false, "print one JSON envelope per line")
+	if positional, err := parseFlags(fs, args); err != nil {
+		return err
+	} else if len(positional) != 0 {
+		return usageError("usage: reeve events [--session <id>] [--run <id>] [--json]")
+	}
+	ch, err := a.Daemon.StreamEvents(ctx, *session)
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(a.Out)
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case env, open := <-ch:
+			if !open {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return errors.New("event stream closed by the daemon")
+			}
+			if *run != "" && env.RunID != *run {
+				continue
+			}
+			if *asJSON {
+				if err := enc.Encode(env); err != nil {
+					return err
+				}
+				continue
+			}
+			if _, err := fmt.Fprintln(a.Out, formatEvent(env)); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func formatEvent(env events.Envelope) string {
+	line := env.Timestamp.Local().Format("15:04:05") + " " + env.Type
+	if env.RunID != "" {
+		line += " " + env.RunID
+	}
+	if summary := summarisePayload(env.Payload); summary != "" {
+		line += "  " + summary
+	}
+	return line
+}
+
+func summarisePayload(payload any) string {
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return ""
+	}
+	pick := func(keys ...string) string {
+		for _, k := range keys {
+			if s, ok := m[k].(string); ok && s != "" {
+				return s
+			}
+		}
+		return ""
+	}
+	text := pick("status", "tool_name", "text", "error", "model")
+	text = strings.Join(strings.Fields(text), " ")
+	if r := []rune(text); len(r) > 100 {
+		text = string(r[:99]) + "…"
+	}
+	return text
+}
+
+// --- prompt ---
+
+func (a *App) prompt(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("prompt", flag.ContinueOnError)
+	session := fs.String("session", "", "session to prompt (required)")
+	wait := fs.Bool("wait", false, "wait for the run to finish and print its output")
+	timeout := fs.Duration("timeout", 0, "with --wait, give up after this long (exit 124)")
+	asJSON := fs.Bool("json", false, "print JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	message := strings.TrimSpace(strings.Join(positional, " "))
+	if *session == "" || message == "" || *timeout < 0 {
+		return usageError(`usage: reeve prompt --session <id> [--wait] [--timeout 5m] [--json] "<message>"`)
+	}
+	return a.sendPrompt(ctx, *session, message, *wait, *timeout, *asJSON)
+}
+
+// sendPrompt starts a turn and prints its run ID, or with wait its outcome.
+func (a *App) sendPrompt(ctx context.Context, sessionID, message string, wait bool, timeout time.Duration, asJSON bool) error {
+	run, err := a.Daemon.StartPrompt(ctx, sessionID, message)
+	if err != nil {
+		return err
+	}
+	if !wait {
+		if asJSON {
+			return writeJSON(a.Out, run)
+		}
+		_, err := fmt.Fprintln(a.Out, run.ID)
+		return err
+	}
+	return a.finish(ctx, run.ID, timeout, asJSON)
+}
+
+// finish waits for a run, prints it and returns its exit outcome.
+func (a *App) finish(ctx context.Context, runID string, timeout time.Duration, asJSON bool) error {
+	run, err := a.waitForRun(ctx, runID, timeout)
+	if err != nil {
+		return err
+	}
+	if err := a.printRun(run, asJSON); err != nil {
+		return err
+	}
+	return runOutcome(run)
+}
+
+func (a *App) printRun(run *store.Run, asJSON bool) error {
+	if asJSON {
+		return writeJSON(a.Out, run)
+	}
+	if run.FinalOutput == "" {
+		return nil
+	}
+	_, err := fmt.Fprintln(a.Out, run.FinalOutput)
+	return err
+}
+
+// --- run read / wait ---
+
+func (a *App) runRead(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("run read", flag.ContinueOnError)
+	withEvents := fs.Bool("events", false, "print the run's structured events instead of its output")
+	asJSON := fs.Bool("json", false, "print JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return usageError("usage: reeve run read <run_id> [--events] [--json]")
+	}
+	runID := positional[0]
+	if *withEvents {
+		evs, err := a.Daemon.ListRunEvents(ctx, runID)
+		if err != nil {
+			return fmt.Errorf("run %s: %w", runID, err)
+		}
+		if evs == nil {
+			evs = []*store.RunEvent{}
+		}
+		if *asJSON {
+			return writeJSON(a.Out, evs)
+		}
+		for _, ev := range evs {
+			var payload any
+			_ = json.Unmarshal([]byte(ev.PayloadJSON), &payload)
+			line := fmt.Sprintf("%4d %s", ev.Seq, ev.Kind)
+			if s := summarisePayload(payload); s != "" {
+				line += "  " + s
+			}
+			if _, err := fmt.Fprintln(a.Out, line); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	run, err := a.Daemon.GetRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("run %s: %w", runID, err)
+	}
+	return a.printRun(run, *asJSON)
+}
+
+func (a *App) wait(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("wait", flag.ContinueOnError)
+	timeout := fs.Duration("timeout", 0, "give up after this long (exit 124); zero waits indefinitely")
+	asJSON := fs.Bool("json", false, "print JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 || *timeout < 0 {
+		return usageError("usage: reeve wait <run_id> [--timeout 5m] [--json]")
+	}
+	return a.finish(ctx, positional[0], *timeout, *asJSON)
+}
