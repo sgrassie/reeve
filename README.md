@@ -135,6 +135,8 @@ In the Web UI, use the picker below the prompt to select an orchestrator and a C
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
+The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
+
 You can hide the navigation and Run inspector independently. The browser remembers both choices. Simultaneous Antigravity runs require different worktrees because they share a workspace MCP config file.
 
 ## Agent recommendations
@@ -246,6 +248,27 @@ kind = "llama_server"
 ```
 
 When an adapter must write an MCP config inside a worktree (such as `.agents/mcp_config.json` for `agy`), Reeve registers that path in the repository's private `.git/info/exclude` and cleans up the injected file when the run exits, so tracked `.gitignore` files and worktree diffs stay clean.
+
+### Workflow templates
+
+Name a delegation you repeat and run it with one command or click:
+
+```toml
+[templates.codex-review]
+description = "Review current worktree changes with Codex"
+agent = "codex"
+model = "gpt-6.3-astra"
+workspace_mode = "reuse_worktree"   # new_worktree, reuse_worktree or read_only
+safety_tier = "read_only"           # read_only, worktree_auto or full
+prompt = "Review the diff in this worktree for bugs, missing edge cases, and test gaps."
+```
+
+Templates in `.reeve/config.toml` add to the global ones, and replace a global template of the same name. A repository's template cannot request `full` safety: that setting is dropped and the orchestrator chooses. A template asks the orchestrator to delegate with those settings, so the usual delegation rules and approvals still apply.
+
+- CLI: `reeve template list`, and `reeve template run codex-review --session ses_123 --worktree wt/auth --wait "Focus on the auth module"`.
+- TUI: `/template` lists templates; `/template codex-review focus on auth` sends one.
+- Web UI: the **Template…** menu under the prompt fills the composer for you to review before sending. Text you had typed becomes extra instructions.
+- API: `GET /api/v1/templates?project_id=…` and `POST /api/v1/templates/{name}/render` with `project_id`, `extra` and `workspace_name`.
 
 ### CLI models and endpoint models
 

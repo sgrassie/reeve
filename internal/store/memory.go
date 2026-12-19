@@ -49,6 +49,7 @@ func (s *Store) PutMemory(ctx context.Context, entry *MemoryEntry) (*MemoryEntry
 	if err != nil {
 		return nil, fmt.Errorf("insert memory entry: %w", err)
 	}
+	s.notifyMemory(entry.ProjectID)
 	return entry, nil
 }
 
@@ -196,7 +197,12 @@ func (s *Store) PromoteMemory(ctx context.Context, id, newStatus string) (*Memor
 	if n == 0 {
 		return nil, ErrNotFound
 	}
-	return s.GetMemory(ctx, id)
+	entry, err := s.GetMemory(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	s.notifyMemory(entry.ProjectID)
+	return entry, nil
 }
 
 // ProjectBrief renders a concise, byte-budgeted summary of canonical project memory

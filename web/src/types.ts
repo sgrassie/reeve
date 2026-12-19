@@ -47,6 +47,7 @@ export type {
 export type {
   HealthStatus as AgentHealth,
   Recommendation as RouteRecommendation,
+  NamedTemplate as WorkflowTemplate,
   RecommendationCandidate as RouteCandidate,
 } from './api.generated'
 
@@ -58,3 +59,4 @@ export type MemoryStatus = 'draft' | 'canonical' | 'archived'
 export interface SSEEnvelope extends Omit<Envelope, 'payload'> {
   payload: Record<string, unknown>
 }
+

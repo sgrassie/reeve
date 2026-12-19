@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/stuart/reeve/internal/attention"
 	"net/http"
 	"reflect"
 	"sync"
@@ -55,6 +56,7 @@ func (s *Server) apiRoutes() []route {
 		// Health, bootstrap, fleet and schema.
 		r("GET", "/api/v1/bootstrap", "Defaults the web UI starts from", nil, typeOf[BootstrapResponse](), s.handleBootstrap),
 		r("GET", "/api/v1/health", "Daemon status and the agent fleet", nil, typeOf[HealthResponse](), s.handleHealth),
+		r("GET", "/api/v1/attention", "Which sessions and projects need the user now", nil, typeOf[attention.Snapshot](), s.handleAttention),
 		r("GET", "/api/v1/schema", "This OpenAPI document", nil, typeOf[map[string]any](), s.handleSchema),
 
 		// Projects and sessions.
@@ -97,6 +99,11 @@ func (s *Server) apiRoutes() []route {
 			query(projectID, q("q", "Full-text search query"), q("kind", "Entry kind"), q("status", "draft, canonical or archived"))),
 		r("POST", "/api/v1/memory", "Write a canonical memory entry", typeOf[PutMemoryRequest](), typeOf[MemoryEntryResponse](), s.handlePutMemory, created),
 		r("POST", "/api/v1/memory/{id}/promote", "Change a memory entry's status", typeOf[PromoteMemoryRequest](), typeOf[MemoryEntryResponse](), s.handlePromoteMemory),
+
+		// Workflow templates.
+		r("GET", "/api/v1/templates", "List the workflow templates for a project, or the global ones", nil, typeOf[TemplateListResponse](), s.handleListTemplates,
+			query(q("project_id", "Project ID; omit for the global templates"))),
+		r("POST", "/api/v1/templates/{name}/render", "Render a template into an orchestrator prompt", typeOf[RenderTemplateRequest](), typeOf[RenderTemplateResponse](), s.handleRenderTemplate),
 
 		// Quotas and local model probes.
 		r("GET", "/api/v1/quota", "Quota pools and local offload", nil, typeOf[QuotaSummaryResponse](), s.handleQuotaSummary),
