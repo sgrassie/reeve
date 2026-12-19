@@ -146,6 +146,22 @@ func (c *Client) Attention(ctx context.Context) (attention.Snapshot, error) {
 	return out, err
 }
 
+// StartPrompt starts an orchestrator turn and returns the running run without
+// waiting for it to finish.
+func (c *Client) StartPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
+	var out struct {
+		Run *store.Run `json:"run"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prompt", map[string]any{
+		"prompt": prompt,
+		"async":  true,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Run, nil
+}
+
 func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {
 	var out struct {
 		Projects []*store.Project `json:"projects"`
@@ -154,6 +170,61 @@ func (c *Client) ListProjects(ctx context.Context) ([]*store.Project, error) {
 		return nil, err
 	}
 	return out.Projects, nil
+}
+
+func (c *Client) GetRun(ctx context.Context, runID string) (*store.Run, error) {
+	var out struct {
+		Run *store.Run `json:"run"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Run, nil
+}
+
+func (c *Client) ListRunEvents(ctx context.Context, runID string) ([]*store.RunEvent, error) {
+	var out struct {
+		Events []*store.RunEvent `json:"events"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID)+"/events", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Events, nil
+}
+
+// ListActiveRuns lists queued and running runs across every session.
+func (c *Client) ListActiveRuns(ctx context.Context) ([]*store.Run, error) {
+	var out struct {
+		Runs []*store.Run `json:"runs"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/runs?status=active", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Runs, nil
+}
+
+// WaitRun polls a run every interval until it reaches a terminal status or
+// ctx ends, and returns the final run.
+func (c *Client) WaitRun(ctx context.Context, runID string, interval time.Duration) (*store.Run, error) {
+	if interval <= 0 {
+		interval = 500 * time.Millisecond
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		run, err := c.GetRun(ctx, runID)
+		if err != nil {
+			return nil, err
+		}
+		if store.IsTerminalRunStatus(run.Status) {
+			return run, nil
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }
 
 func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model string) (*store.Session, error) {

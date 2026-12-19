@@ -92,6 +92,41 @@ reeve worktree compare wt/auth-refactor chk_from  # Compare with the live worktr
 reeve worktree approve-merge mrg_123456789abc
 ```
 
+### Scripting Reeve from the shell
+
+These commands drive a running `reeved` over its HTTP/SSE API, so they suit shell scripts, git hooks and other automation. They never start a daemon: run `reeve daemon` (or `reeve web`) first. Each one accepts `--json` for stable, machine-readable output.
+
+```sh
+# Sessions, active runs, locked worktrees and pending merges for the current project (--all for every project)
+reeve ls --json
+
+# Stream live events until interrupted; --json prints one event envelope per line
+reeve events --session ses_123 --json
+
+# Send a prompt and print the run ID, or wait for the turn and print its final output
+reeve prompt --session ses_123 "Run the tests and summarise failures"
+reeve prompt --session ses_123 --wait --timeout 10m "Fix the failing test"
+
+# Read a finished run's output or its structured events
+reeve run read run_123
+reeve run read run_123 --events --json
+
+# Block until a run finishes
+reeve wait run_123 --timeout 5m
+```
+
+| `--json` output | Shape |
+| --- | --- |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}` |
+| `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
+| `prompt` | The run object; with `--wait`, the finished run |
+| `run read` | The run object; with `--events`, an array of `run_events` rows |
+| `wait` | The finished run object |
+
+Exit codes: `0` success, `1` error, `2` the run failed, `3` the run was cancelled, `64` usage error, `124` `--timeout` passed. Set `REEVE_DAEMON_URL` and `REEVE_DAEMON_TOKEN` to reach a daemon other than the one in your configuration.
+
+The daemon API supports them with two options: `POST /api/v1/sessions/{id}/prompt` accepts `"async": true` to return the running run at once, and `GET /api/v1/runs?status=active` lists queued and running runs across sessions.
+
 Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists the sessions that need attention and why (the header shows `⚑ n` while any do), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.

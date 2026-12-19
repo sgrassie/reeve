@@ -191,3 +191,8 @@ type PendingMerge struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
 }
+
+// IsTerminalRunStatus reports whether a run with this status has finished.
+func IsTerminalRunStatus(status string) bool {
+	return status == RunCompleted || status == RunFailed || status == RunCancelled
+}
