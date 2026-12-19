@@ -1,0 +1,2789 @@
+{
+  "components": {
+    "schemas": {
+      "AddProjectRequest": {
+        "properties": {
+          "orchestrator": {
+            "type": "string"
+          },
+          "root_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "root_path"
+        ],
+        "type": "object"
+      },
+      "AddProjectResponse": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": [
+          "project",
+          "workspace"
+        ],
+        "type": "object"
+      },
+      "ApproveMergeResponse": {
+        "properties": {
+          "approved": {
+            "type": "boolean"
+          },
+          "commit_sha": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approved",
+          "commit_sha"
+        ],
+        "type": "object"
+      },
+      "BootstrapResponse": {
+        "properties": {
+          "default_orchestrator": {
+            "type": "string"
+          },
+          "default_project_dir": {
+            "type": "string"
+          },
+          "last_active_project_id": {
+            "type": "string"
+          },
+          "require_merge_approval": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "default_project_dir",
+          "default_orchestrator",
+          "require_merge_approval",
+          "last_active_project_id"
+        ],
+        "type": "object"
+      },
+      "BrowseEntry": {
+        "properties": {
+          "is_git_repo": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "path",
+          "is_git_repo"
+        ],
+        "type": "object"
+      },
+      "BrowseResponse": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/BrowseEntry"
+            },
+            "type": "array"
+          },
+          "home": {
+            "type": "string"
+          },
+          "is_git_repo": {
+            "type": "boolean"
+          },
+          "parent": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "parent",
+          "home",
+          "is_git_repo",
+          "entries"
+        ],
+        "type": "object"
+      },
+      "CalibrateQuotaRequest": {
+        "properties": {
+          "resets_at": {
+            "type": "string"
+          },
+          "resets_in": {
+            "type": "string"
+          },
+          "utilization_pct": {
+            "type": "number"
+          },
+          "window_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_kind"
+        ],
+        "type": "object"
+      },
+      "CalibrateQuotaResponse": {
+        "properties": {
+          "pool_id": {
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pool_id",
+          "resets_at"
+        ],
+        "type": "object"
+      },
+      "CancelRunResponse": {
+        "properties": {
+          "cancelled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cancelled"
+        ],
+        "type": "object"
+      },
+      "Checkpoint": {
+        "properties": {
+          "commit_sha": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "diff_stat": {
+            "type": "string"
+          },
+          "git_ref": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "workspace_id",
+          "git_ref",
+          "commit_sha",
+          "diff_stat",
+          "summary",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "CheckpointListResponse": {
+        "properties": {
+          "checkpoints": {
+            "items": {
+              "$ref": "#/components/schemas/Checkpoint"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "checkpoints"
+        ],
+        "type": "object"
+      },
+      "CheckpointResponse": {
+        "properties": {
+          "checkpoint": {
+            "$ref": "#/components/schemas/Checkpoint"
+          }
+        },
+        "required": [
+          "checkpoint"
+        ],
+        "type": "object"
+      },
+      "CreateCheckpointRequest": {
+        "properties": {
+          "summary": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "CreateSessionRequest": {
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "orchestrator": {
+            "type": "string"
+          },
+          "project_dir": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_dir"
+        ],
+        "type": "object"
+      },
+      "CreateSessionResponse": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          },
+          "session": {
+            "$ref": "#/components/schemas/Session"
+          }
+        },
+        "required": [
+          "project",
+          "session"
+        ],
+        "type": "object"
+      },
+      "DiffResponse": {
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "stat": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "stat",
+          "patch"
+        ],
+        "type": "object"
+      },
+      "Envelope": {
+        "properties": {
+          "payload": {},
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "payload",
+          "timestamp"
+        ],
+        "type": "object"
+      },
+      "Error": {
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "type": "object"
+      },
+      "Fleet": {
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/HealthStatus"
+            },
+            "type": "array"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelInfo"
+            },
+            "type": "array"
+          },
+          "quotas": {
+            "items": {
+              "$ref": "#/components/schemas/PoolStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agents",
+          "models",
+          "quotas"
+        ],
+        "type": "object"
+      },
+      "HandoffRequest": {
+        "properties": {
+          "async": {
+            "type": "boolean"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "to_agent": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "to_agent",
+          "instruction"
+        ],
+        "type": "object"
+      },
+      "HandoffResponse": {
+        "properties": {
+          "checkpoint_id": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "workspace_name",
+          "status",
+          "checkpoint_id"
+        ],
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "fleet": {
+            "$ref": "#/components/schemas/Fleet"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "fleet"
+        ],
+        "type": "object"
+      },
+      "HealthStatus": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "binary": {
+            "type": "string"
+          },
+          "default_model": {
+            "type": "string"
+          },
+          "error": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "model_choices": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "pool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "pool",
+          "installed",
+          "binary"
+        ],
+        "type": "object"
+      },
+      "MemoryEntry": {
+        "properties": {
+          "author_agent": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "topic_key": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "topic_key",
+          "kind",
+          "status",
+          "content",
+          "tags",
+          "author_agent",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "MemoryEntryResponse": {
+        "properties": {
+          "entry": {
+            "$ref": "#/components/schemas/MemoryEntry"
+          }
+        },
+        "required": [
+          "entry"
+        ],
+        "type": "object"
+      },
+      "MemoryListResponse": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/MemoryEntry"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "MergeListResponse": {
+        "properties": {
+          "merges": {
+            "items": {
+              "$ref": "#/components/schemas/PendingMerge"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "merges"
+        ],
+        "type": "object"
+      },
+      "ModelInfo": {
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "context_tokens": {
+            "type": "integer"
+          },
+          "free": {
+            "type": "boolean"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "max_parallel": {
+            "type": "integer"
+          },
+          "model": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "reachable": {
+            "type": "boolean"
+          },
+          "worker_agent": {
+            "type": "string"
+          },
+          "worker_model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "alias",
+          "model",
+          "base_url",
+          "pool",
+          "kind",
+          "context_tokens",
+          "free",
+          "max_parallel"
+        ],
+        "type": "object"
+      },
+      "ModelProbeResponse": {
+        "properties": {
+          "meta": {
+            "additionalProperties": {},
+            "type": "object"
+          }
+        },
+        "required": [
+          "meta"
+        ],
+        "type": "object"
+      },
+      "OffloadSummary": {
+        "properties": {
+          "local_generated": {
+            "type": "integer"
+          },
+          "local_share_pct": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "local_tokens": {
+            "type": "integer"
+          },
+          "paid_generated": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "local_tokens",
+          "local_generated",
+          "paid_generated",
+          "local_share_pct"
+        ],
+        "type": "object"
+      },
+      "PendingMerge": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "resolved_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "workspace_id",
+          "strategy",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "PoolStatus": {
+        "properties": {
+          "pool": {
+            "$ref": "#/components/schemas/QuotaPool"
+          },
+          "windows": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/WindowStatus"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "pool",
+          "windows"
+        ],
+        "type": "object"
+      },
+      "ProbeResult": {
+        "properties": {
+          "error": {
+            "type": "string"
+          },
+          "meta": {
+            "additionalProperties": {},
+            "type": "object"
+          },
+          "pool_id": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "pool_id",
+          "provider",
+          "updated"
+        ],
+        "type": "object"
+      },
+      "Project": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "default_branch": {
+            "type": "string"
+          },
+          "default_orchestrator": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "root_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "root_path",
+          "default_branch",
+          "default_orchestrator",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ProjectListResponse": {
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "type": "object"
+      },
+      "PromoteMemoryRequest": {
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "PromptRequest": {
+        "properties": {
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "PutMemoryRequest": {
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "tags": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "topic_key": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "topic_key",
+          "kind",
+          "content"
+        ],
+        "type": "object"
+      },
+      "QuotaPool": {
+        "properties": {
+          "config_json": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "plan_type": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "soft_limit_5h": {
+            "type": "integer"
+          },
+          "soft_limit_7d": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "provider",
+          "plan_type",
+          "soft_limit_5h",
+          "soft_limit_7d",
+          "config_json"
+        ],
+        "type": "object"
+      },
+      "QuotaProbeResponse": {
+        "properties": {
+          "pools": {
+            "items": {
+              "$ref": "#/components/schemas/PoolStatus"
+            },
+            "type": "array"
+          },
+          "results": {
+            "items": {
+              "$ref": "#/components/schemas/ProbeResult"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results",
+          "pools"
+        ],
+        "type": "object"
+      },
+      "QuotaSummaryResponse": {
+        "properties": {
+          "offload": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/OffloadSummary"
+            },
+            "type": "object"
+          },
+          "pools": {
+            "items": {
+              "$ref": "#/components/schemas/PoolStatus"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "pools",
+          "offload"
+        ],
+        "type": "object"
+      },
+      "Recommendation": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/RecommendationCandidate"
+            },
+            "type": "array"
+          },
+          "local_guidance": {
+            "type": "string"
+          },
+          "task_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_kind",
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "RecommendationCandidate": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "context_tokens": {
+            "type": "integer"
+          },
+          "free": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "pool": {
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "agent_id",
+          "model",
+          "pool",
+          "blocked",
+          "reasons",
+          "free"
+        ],
+        "type": "object"
+      },
+      "RejectMergeResponse": {
+        "properties": {
+          "rejected": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rejected"
+        ],
+        "type": "object"
+      },
+      "RollbackRequest": {
+        "properties": {
+          "checkpoint_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checkpoint_id"
+        ],
+        "type": "object"
+      },
+      "RollbackResponse": {
+        "properties": {
+          "rolled_back": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "rolled_back"
+        ],
+        "type": "object"
+      },
+      "Run": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "ended_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "error_text": {
+            "type": "string"
+          },
+          "external_id": {
+            "type": "string"
+          },
+          "final_output": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "parent_run_id": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "safety_tier": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "started_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "workspace_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "session_id",
+          "workspace_id",
+          "agent_id",
+          "role",
+          "safety_tier",
+          "status",
+          "prompt",
+          "started_at"
+        ],
+        "type": "object"
+      },
+      "RunEvent": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "integer"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "payload_json": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "run_id",
+          "seq",
+          "kind",
+          "payload_json",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "RunEventListResponse": {
+        "properties": {
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/RunEvent"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "events"
+        ],
+        "type": "object"
+      },
+      "RunResponse": {
+        "properties": {
+          "run": {
+            "$ref": "#/components/schemas/Run"
+          }
+        },
+        "required": [
+          "run"
+        ],
+        "type": "object"
+      },
+      "Session": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "orchestrator_agent": {
+            "type": "string"
+          },
+          "orchestrator_ext_id": {
+            "type": "string"
+          },
+          "orchestrator_model": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "title",
+          "orchestrator_agent",
+          "status",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "SessionDetailResponse": {
+        "properties": {
+          "runs": {
+            "items": {
+              "$ref": "#/components/schemas/Run"
+            },
+            "type": "array"
+          },
+          "session": {
+            "$ref": "#/components/schemas/Session"
+          }
+        },
+        "required": [
+          "session",
+          "runs"
+        ],
+        "type": "object"
+      },
+      "SessionListResponse": {
+        "properties": {
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/Session"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "type": "object"
+      },
+      "SessionResponse": {
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/Session"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "type": "object"
+      },
+      "SetActiveProjectRequest": {
+        "properties": {
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "type": "object"
+      },
+      "SetActiveProjectResponse": {
+        "properties": {
+          "active_project_id": {
+            "type": "string"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          }
+        },
+        "required": [
+          "active_project_id",
+          "project"
+        ],
+        "type": "object"
+      },
+      "SwitchOrchestratorRequest": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent"
+        ],
+        "type": "object"
+      },
+      "UsageTotals": {
+        "properties": {
+          "cache_read_tokens": {
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "type": "integer"
+          },
+          "event_count": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "thinking_tokens": {
+            "type": "integer"
+          },
+          "total_tokens": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_tokens",
+          "output_tokens",
+          "thinking_tokens",
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "total_tokens",
+          "event_count"
+        ],
+        "type": "object"
+      },
+      "WindowStatus": {
+        "properties": {
+          "raw_meta_json": {
+            "type": "string"
+          },
+          "resets_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "resets_in_sec": {
+            "type": "integer"
+          },
+          "soft_limit": {
+            "type": "integer"
+          },
+          "source": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/UsageTotals"
+          },
+          "utilization_pct": {
+            "type": "number"
+          },
+          "window_kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_kind",
+          "usage",
+          "source"
+        ],
+        "type": "object"
+      },
+      "Workspace": {
+        "properties": {
+          "base_commit": {
+            "type": "string"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "is_main": {
+            "type": "boolean"
+          },
+          "lock_run_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "name",
+          "path",
+          "branch",
+          "base_commit",
+          "is_main",
+          "status",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "WorkspaceDiffResponse": {
+        "properties": {
+          "patch": {
+            "type": "string"
+          },
+          "stat": {
+            "type": "string"
+          },
+          "workspace": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace",
+          "stat",
+          "patch"
+        ],
+        "type": "object"
+      },
+      "WorkspaceListResponse": {
+        "properties": {
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/Workspace"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces"
+        ],
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "scheme": "bearer",
+        "type": "http"
+      }
+    }
+  },
+  "info": {
+    "title": "Reeve daemon API",
+    "version": "1"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/bootstrap": {
+      "get": {
+        "operationId": "getApiV1Bootstrap",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BootstrapResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Defaults the web UI starts from"
+      }
+    },
+    "/api/v1/events": {
+      "get": {
+        "operationId": "getApiV1Events",
+        "parameters": [
+          {
+            "description": "Only events for this session, plus events with no session",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/Envelope"
+                }
+              }
+            },
+            "description": "Server-sent events; each data line is one JSON-encoded value"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stream live events (server-sent events)"
+      }
+    },
+    "/api/v1/fs/browse": {
+      "get": {
+        "operationId": "getApiV1FsBrowse",
+        "parameters": [
+          {
+            "description": "Folder to list; defaults to the parent of the daemon's project directory",
+            "in": "query",
+            "name": "path",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true to include dot directories",
+            "in": "query",
+            "name": "show_hidden",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BrowseResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the directories in a folder"
+      }
+    },
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getApiV1Health",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Daemon status and the agent fleet"
+      }
+    },
+    "/api/v1/memory": {
+      "get": {
+        "operationId": "getApiV1Memory",
+        "parameters": [
+          {
+            "description": "Project ID",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Full-text search query",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Entry kind",
+            "in": "query",
+            "name": "kind",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "draft, canonical or archived",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List or search project memory"
+      },
+      "post": {
+        "operationId": "postApiV1Memory",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Write a canonical memory entry"
+      }
+    },
+    "/api/v1/memory/{id}/promote": {
+      "post": {
+        "operationId": "postApiV1MemoryIdPromote",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteMemoryRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MemoryEntryResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Change a memory entry's status"
+      }
+    },
+    "/api/v1/merges": {
+      "get": {
+        "operationId": "getApiV1Merges",
+        "parameters": [
+          {
+            "description": "Project ID",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "pending, merged or rejected",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MergeListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List merges"
+      }
+    },
+    "/api/v1/merges/{id}/approve": {
+      "post": {
+        "operationId": "postApiV1MergesIdApprove",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApproveMergeResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Approve a pending merge"
+      }
+    },
+    "/api/v1/merges/{id}/reject": {
+      "post": {
+        "operationId": "postApiV1MergesIdReject",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RejectMergeResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Reject a pending merge"
+      }
+    },
+    "/api/v1/models/{alias}/probe": {
+      "post": {
+        "operationId": "postApiV1ModelsAliasProbe",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "alias",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelProbeResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Probe a local llama-server model"
+      }
+    },
+    "/api/v1/projects": {
+      "get": {
+        "operationId": "getApiV1Projects",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List projects"
+      },
+      "post": {
+        "operationId": "postApiV1Projects",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AddProjectResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Add a project"
+      }
+    },
+    "/api/v1/projects/active": {
+      "put": {
+        "operationId": "putApiV1ProjectsActive",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetActiveProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SetActiveProjectResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set the active project"
+      }
+    },
+    "/api/v1/quota": {
+      "get": {
+        "operationId": "getApiV1Quota",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaSummaryResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Quota pools and local offload"
+      }
+    },
+    "/api/v1/quota/probe": {
+      "post": {
+        "operationId": "postApiV1QuotaProbe",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuotaProbeResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Probe every quota pool"
+      }
+    },
+    "/api/v1/quota/{pool}/calibrate": {
+      "post": {
+        "operationId": "postApiV1QuotaPoolCalibrate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "pool",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CalibrateQuotaRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CalibrateQuotaResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Set a quota window's reset time"
+      }
+    },
+    "/api/v1/runs/{id}": {
+      "get": {
+        "operationId": "getApiV1RunsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a run"
+      }
+    },
+    "/api/v1/runs/{id}/cancel": {
+      "post": {
+        "operationId": "postApiV1RunsIdCancel",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelRunResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Cancel a run"
+      }
+    },
+    "/api/v1/runs/{id}/events": {
+      "get": {
+        "operationId": "getApiV1RunsIdEvents",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunEventListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a run's stored events"
+      }
+    },
+    "/api/v1/schema": {
+      "get": {
+        "operationId": "getApiV1Schema",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {},
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "This OpenAPI document"
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "getApiV1Sessions",
+        "parameters": [
+          {
+            "description": "Project ID",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a project's sessions"
+      },
+      "post": {
+        "operationId": "postApiV1Sessions",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateSessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Create a session"
+      }
+    },
+    "/api/v1/sessions/{id}": {
+      "get": {
+        "operationId": "getApiV1SessionsId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionDetailResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a session and its runs"
+      }
+    },
+    "/api/v1/sessions/{id}/orchestrator": {
+      "post": {
+        "operationId": "postApiV1SessionsIdOrchestrator",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchOrchestratorRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Switch a session's orchestrator"
+      }
+    },
+    "/api/v1/sessions/{id}/prompt": {
+      "post": {
+        "operationId": "postApiV1SessionsIdPrompt",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Send a prompt to the orchestrator and wait for the run"
+      }
+    },
+    "/api/v1/sessions/{id}/recommend": {
+      "post": {
+        "operationId": "postApiV1SessionsIdRecommend",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recommendation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Recommend agents for a task"
+      }
+    },
+    "/api/v1/workspaces": {
+      "get": {
+        "operationId": "getApiV1Workspaces",
+        "parameters": [
+          {
+            "description": "Project ID",
+            "in": "query",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a project's workspaces"
+      }
+    },
+    "/api/v1/workspaces/{id}/checkpoints": {
+      "get": {
+        "operationId": "getApiV1WorkspacesIdCheckpoints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List a workspace's checkpoints"
+      },
+      "post": {
+        "operationId": "postApiV1WorkspacesIdCheckpoints",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCheckpointRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckpointResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Save a checkpoint"
+      }
+    },
+    "/api/v1/workspaces/{id}/checkpoints/diff": {
+      "get": {
+        "operationId": "getApiV1WorkspacesIdCheckpointsDiff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Checkpoint ID",
+            "in": "query",
+            "name": "from",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Checkpoint ID; omit for the live workspace",
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiffResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Compare a checkpoint with another or with the live workspace"
+      }
+    },
+    "/api/v1/workspaces/{id}/diff": {
+      "get": {
+        "operationId": "getApiV1WorkspacesIdDiff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "base (default) or a ref to diff against",
+            "in": "query",
+            "name": "against",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceDiffResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Diff a workspace"
+      }
+    },
+    "/api/v1/workspaces/{id}/handoff": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdHandoff",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoffRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HandoffResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Hand a workspace to another agent"
+      }
+    },
+    "/api/v1/workspaces/{id}/rollback": {
+      "post": {
+        "operationId": "postApiV1WorkspacesIdRollback",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RollbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RollbackResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Roll a workspace back to a checkpoint"
+      }
+    }
+  },
+  "security": [
+    {
+      "bearer": []
+    }
+  ]
+}
