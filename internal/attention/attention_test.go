@@ -174,3 +174,46 @@ func TestSnapshotEqual(t *testing.T) {
 		t.Fatal("Equal should compare reasons only")
 	}
 }
+
+func TestLatestTurnTieBreaksOnTheLaterRun(t *testing.T) {
+	// Runs come ordered by start time, so with identical timestamps the
+	// later entry is the later turn.
+	recovered := Derive(Inputs{
+		Sessions: []*store.Session{session("s1", "p1", "claude")},
+		Runs: []*store.Run{
+			orchestratorRun("r1", "s1", store.RunFailed, 0, ended(1)),
+			orchestratorRun("r2", "s1", store.RunCompleted, 0, ended(1)),
+		},
+	})
+	if recovered.Sessions["s1"].NeedsAttention {
+		t.Fatalf("recovered = %+v", recovered.Sessions["s1"])
+	}
+	failed := Derive(Inputs{
+		Sessions: []*store.Session{session("s1", "p1", "claude")},
+		Runs: []*store.Run{
+			orchestratorRun("r1", "s1", store.RunCompleted, 0, ended(1)),
+			orchestratorRun("r2", "s1", store.RunFailed, 0, ended(1)),
+		},
+	})
+	if got := reasons(failed.Sessions["s1"]); !slices.Equal(got, []Reason{RunFailed}) {
+		t.Fatalf("failed reasons = %v", got)
+	}
+}
+
+func TestResolvedMergesAreIgnored(t *testing.T) {
+	snap := Derive(Inputs{
+		Sessions: []*store.Session{session("s1", "p1", "claude")},
+		PendingMerges: []*store.PendingMerge{
+			{ID: "m1", ProjectID: "p1", Status: "approved"},
+			{ID: "m2", ProjectID: "p1", Status: "rejected"},
+		},
+	})
+	if snap.Projects["p1"].NeedsAttention {
+		t.Fatalf("project = %+v", snap.Projects["p1"])
+	}
+	// An empty status is treated as pending.
+	snap = Derive(Inputs{PendingMerges: []*store.PendingMerge{{ID: "m3", ProjectID: "p1"}}})
+	if !snap.Projects["p1"].NeedsAttention {
+		t.Fatalf("project = %+v", snap.Projects["p1"])
+	}
+}
