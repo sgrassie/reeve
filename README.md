@@ -38,6 +38,27 @@ Shared project memory lives in pure-Go SQLite (`modernc.org/sqlite`) with FTS5 f
 
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
 
+## Remote daemons over SSH
+
+Run the agents on another machine, such as a Linux workstation or a homelab box with `llama-server`, and drive them from your laptop. The remote `reeved` stays bound to its loopback address. Reeve reaches it through an SSH port forward, so nothing new is exposed to the network and no relay is involved.
+
+On the remote host, install `reeve` and start the daemon in your project (`reeve daemon`). Then, on your laptop:
+
+```sh
+reeve connect me@workstation                 # Local TUI, driving the remote daemon
+reeve connect me@workstation --web           # Open the remote Web UI in your browser
+reeve connect me@workstation --web --no-open # Just print the URL
+```
+
+`reeve connect` opens one `ssh -L` forward to the remote `127.0.0.1:7420` from a free local port (`--local-port` picks one). Over the same connection it reads the remote daemon's API token with `reeve token`, so you never copy it by hand. The TUI starts a session in the remote daemon's last active project, or in the directory the daemon was started from. `--project <remote-dir>` chooses another.
+
+Prerequisites and options:
+
+- Key-based SSH to the host (an agent or `~/.ssh/config` entry works; passphrase prompts are fine). Use `--ssh-option key=value` (repeatable) for extra `ssh -o` options, and `--remote-port` when the remote daemon listens elsewhere.
+- `reeve` on the remote `PATH` for non-interactive SSH sessions. Otherwise pass `--remote-reeve /path/to/reeve`. The value runs in the remote shell.
+- The tunnel closes when the TUI exits, on Ctrl-C with `--web`, and on `SIGTERM` or `SIGHUP`. ssh's stdin is a pipe from `reeve`, so ssh also exits if `reeve` is killed, and no `ssh` process is left behind.
+- Browsers keep cookies per host, not per port. After using a remote Web UI at `127.0.0.1`, your local Web UI may ask you to sign in again (`reeve web`).
+
 ## Quota tracking trade-offs
 
 Reeve attributes usage to each agent’s configured quota pool. Because subscription CLIs do not expose a uniform quota API, Reeve layers what is available on disk and over the wire, tagging every readout with its provenance (`cli_live`, `rate_limit_snapped`, `manual`, `estimated`, or `local_probe`):

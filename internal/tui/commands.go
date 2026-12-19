@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -362,14 +363,24 @@ type Options struct {
 
 // Run launches the full-screen Bubble Tea TUI program.
 func Run(cl *client.Client, proj *store.Project, sess *store.Session, opts Options) error {
+	return RunContext(context.Background(), cl, proj, sess, opts)
+}
+
+// RunContext runs the TUI until the user quits or ctx is cancelled. On
+// cancellation the terminal is restored and the error wraps
+// tea.ErrProgramKilled.
+func RunContext(ctx context.Context, cl *client.Client, proj *store.Project, sess *store.Session, opts Options) error {
 	m := NewModel(cl, proj, sess)
 	m.notifyMode = opts.Notify
 	// Notifications go to stderr, which is normally the same terminal, so
 	// they never interleave with the renderer's writes to stdout.
 	m.notifyOut = os.Stderr
+	_, err := newProgram(ctx, m).Run()
+	return err
+}
+
+func newProgram(ctx context.Context, m tea.Model, opts ...tea.ProgramOption) *tea.Program {
 	// Mouse reporting is deliberately left off so the terminal's native text
 	// selection and copy keep working.
-	p := tea.NewProgram(m, tea.WithAltScreen())
-	_, err := p.Run()
-	return err
+	return tea.NewProgram(m, append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}, opts...)...)
 }

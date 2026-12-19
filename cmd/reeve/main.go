@@ -69,8 +69,13 @@ func run(args []string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
-	if subcmd == "tui" {
+	switch subcmd {
+	case "tui":
 		return cmdTUI(cfg, cwd, subArgs)
+	case "connect":
+		return cmdConnect(cfg, subArgs)
+	case "token":
+		return cmdToken(os.Stdout, cfg)
 	}
 	if cli.Handles(subcmd) {
 		return cmdScript(cfg, cwd, args)
@@ -709,6 +714,8 @@ Usage:
   reeve [tui] [flags]                       Launch interactive Bubble Tea TUI (auto-starts daemon if needed)
   reeve web [--no-open]                     Serve and open the embedded Vue 3 Web UI
   reeve daemon                              Start reeved (Web UI, HTTP/SSE, and scoped MCP server)
+  reeve connect <ssh-target> [--web]        Drive a remote reeved through an SSH tunnel (see README)
+  reeve token                               Print this host's daemon API token (used by connect)
   reeve status                              Show agent health, models, and quota pools
   reeve schema [--ts]                       Print the daemon API's OpenAPI document (or TypeScript types)
   reeve recommend <task>                    Suggest agents and models for a task
