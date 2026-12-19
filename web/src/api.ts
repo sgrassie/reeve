@@ -1,3 +1,4 @@
+import type { AttentionSnapshot } from './attention'
 import { connection } from './connection'
 import type {
   AddProjectRequest,
@@ -28,6 +29,8 @@ import type {
   QuotaSummaryResponse,
   Recommendation,
   RejectMergeResponse,
+  RenderTemplateRequest,
+  RenderTemplateResponse,
   RollbackRequest,
   RollbackResponse,
   RunEventListResponse,
@@ -38,6 +41,7 @@ import type {
   SetActiveProjectRequest,
   SetActiveProjectResponse,
   SwitchOrchestratorRequest,
+  TemplateListResponse,
   WorkspaceDiffResponse,
   WorkspaceListResponse,
 } from './api.generated'
@@ -98,6 +102,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export const api = {
   bootstrap: () => req<BootstrapResponse>('/api/v1/bootstrap'),
   health: () => req<HealthResponse>('/api/v1/health'),
+  attention: () => req<AttentionSnapshot>('/api/v1/attention'),
   browseFS: (path = '', showHidden = false) => {
     const params = new URLSearchParams()
     if (path) params.set('path', path)
@@ -134,6 +139,14 @@ export const api = {
       method: 'POST',
       body: body<PromptRequest>({ prompt }),
     }).then((r) => r.run),
+  listTemplates: (projectId: string) =>
+    req<TemplateListResponse>(`/api/v1/templates?project_id=${encodeURIComponent(projectId)}`)
+      .then((r) => r.templates || []),
+  renderTemplate: (name: string, projectId: string, extra = '') =>
+    req<RenderTemplateResponse>(`/api/v1/templates/${encodeURIComponent(name)}/render`, {
+      method: 'POST',
+      body: body<RenderTemplateRequest>({ project_id: projectId, extra }),
+    }).then((r) => r.prompt),
   recommendAgent: (sessionId: string, prompt: string) =>
     req<Recommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
       method: 'POST',
@@ -259,6 +272,7 @@ export function subscribeEvents(sessionId: string, handlers: EventStreamHandlers
     'run.status',
     'run.error',
     'quota.updated',
+    'attention.changed',
     'merge.pending',
     'workspace.merged',
     'merge.rejected',

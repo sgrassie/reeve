@@ -85,6 +85,28 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleListTemplates(w http.ResponseWriter, r *http.Request) {
+	templates, err := s.coord.Templates(r.Context(), r.URL.Query().Get("project_id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, TemplateListResponse{Templates: nonNil(templates)})
+}
+
+func (s *Server) handleRenderTemplate(w http.ResponseWriter, r *http.Request) {
+	var body RenderTemplateRequest
+	if !decodeJSON(w, r, &body, true) {
+		return
+	}
+	prompt, err := s.coord.RenderTemplate(r.Context(), body.ProjectID, r.PathValue("name"), body.Extra, body.WorkspaceName)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, RenderTemplateResponse{Prompt: prompt})
+}
+
 // handleAttention returns which sessions and projects need the user. The
 // same snapshot is pushed as an "attention.changed" SSE event when it changes.
 func (s *Server) handleAttention(w http.ResponseWriter, r *http.Request) {

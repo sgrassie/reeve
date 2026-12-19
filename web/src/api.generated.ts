@@ -204,6 +204,16 @@ export interface ModelProbeResponse {
   meta: Record<string, unknown>
 }
 
+export interface NamedTemplate {
+  name: string
+  description?: string
+  agent: string
+  model?: string
+  workspace_mode?: string
+  safety_tier?: string
+  prompt: string
+}
+
 export interface OffloadSummary {
   local_tokens: number
   local_generated: number
@@ -305,6 +315,16 @@ export interface RejectMergeResponse {
   rejected: boolean
 }
 
+export interface RenderTemplateRequest {
+  project_id?: string
+  extra?: string
+  workspace_name?: string
+}
+
+export interface RenderTemplateResponse {
+  prompt: string
+}
+
 export interface RollbackRequest {
   checkpoint_id: string
 }
@@ -399,6 +419,10 @@ export interface Status {
 export interface SwitchOrchestratorRequest {
   agent: string
   model?: string
+}
+
+export interface TemplateListResponse {
+  templates: NamedTemplate[]
 }
 
 export interface UsageTotals {

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/store"
 )
@@ -51,6 +52,9 @@ type Daemon interface {
 	ListRunEvents(ctx context.Context, runID string) ([]*store.RunEvent, error)
 	WaitRun(ctx context.Context, runID string, interval time.Duration) (*store.Run, error)
 	StreamEvents(ctx context.Context, sessionID string) (<-chan events.Envelope, error)
+	GetSession(ctx context.Context, sessionID string) (*store.Session, []*store.Run, error)
+	ListTemplates(ctx context.Context, projectID string) ([]config.NamedTemplate, error)
+	RenderTemplate(ctx context.Context, projectID, name, extra, workspaceName string) (string, error)
 }
 
 // App runs the scriptable commands against a daemon.
@@ -64,7 +68,7 @@ type App struct {
 }
 
 // Commands lists the top-level commands App.Run handles.
-var Commands = []string{"ls", "events", "prompt", "run", "wait"}
+var Commands = []string{"ls", "events", "prompt", "run", "wait", "template"}
 
 // Handles reports whether App.Run handles the top-level command.
 func Handles(command string) bool {
@@ -96,6 +100,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.runRead(ctx, rest[1:])
 	case "wait":
 		return a.wait(ctx, rest)
+	case "template":
+		return a.template(ctx, rest)
 	default:
 		return usageError("unknown command %q", args[0])
 	}

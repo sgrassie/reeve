@@ -103,6 +103,11 @@ func (s *Server) apiRoutes() []route {
 		r("POST", "/api/v1/memory", "Write a canonical memory entry", typeOf[PutMemoryRequest](), typeOf[MemoryEntryResponse](), s.handlePutMemory, created),
 		r("POST", "/api/v1/memory/{id}/promote", "Change a memory entry's status", typeOf[PromoteMemoryRequest](), typeOf[MemoryEntryResponse](), s.handlePromoteMemory),
 
+		// Workflow templates.
+		r("GET", "/api/v1/templates", "List the workflow templates for a project, or the global ones", nil, typeOf[TemplateListResponse](), s.handleListTemplates,
+			query(q("project_id", "Project ID; omit for the global templates"))),
+		r("POST", "/api/v1/templates/{name}/render", "Render a template into an orchestrator prompt", typeOf[RenderTemplateRequest](), typeOf[RenderTemplateResponse](), s.handleRenderTemplate),
+
 		// Quotas and local model probes.
 		r("GET", "/api/v1/quota", "Quota pools and local offload", nil, typeOf[QuotaSummaryResponse](), s.handleQuotaSummary),
 		r("POST", "/api/v1/quota/probe", "Probe every quota pool", nil, typeOf[QuotaProbeResponse](), s.handleQuotaProbe),

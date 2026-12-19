@@ -667,6 +667,37 @@
         ],
         "type": "object"
       },
+      "NamedTemplate": {
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "safety_tier": {
+            "type": "string"
+          },
+          "workspace_mode": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "agent",
+          "prompt"
+        ],
+        "type": "object"
+      },
       "OffloadSummary": {
         "properties": {
           "local_generated": {
@@ -1022,6 +1053,31 @@
         ],
         "type": "object"
       },
+      "RenderTemplateRequest": {
+        "properties": {
+          "extra": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "workspace_name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "RenderTemplateResponse": {
+        "properties": {
+          "prompt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
       "RollbackRequest": {
         "properties": {
           "checkpoint_id": {
@@ -1340,6 +1396,20 @@
         },
         "required": [
           "agent"
+        ],
+        "type": "object"
+      },
+      "TemplateListResponse": {
+        "properties": {
+          "templates": {
+            "items": {
+              "$ref": "#/components/schemas/NamedTemplate"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "templates"
         ],
         "type": "object"
       },
@@ -2671,6 +2741,93 @@
           }
         },
         "summary": "Recommend agents for a task"
+      }
+    },
+    "/api/v1/templates": {
+      "get": {
+        "operationId": "getApiV1Templates",
+        "parameters": [
+          {
+            "description": "Project ID; omit for the global templates",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TemplateListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the workflow templates for a project, or the global ones"
+      }
+    },
+    "/api/v1/templates/{name}/render": {
+      "post": {
+        "operationId": "postApiV1TemplatesNameRender",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenderTemplateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenderTemplateResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Render a template into an orchestrator prompt"
       }
     },
     "/api/v1/workspaces": {

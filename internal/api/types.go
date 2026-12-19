@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/stuart/reeve/internal/config"
 	"time"
 
 	"github.com/stuart/reeve/internal/coordinator"
@@ -237,4 +238,18 @@ type CalibrateQuotaResponse struct {
 
 type ModelProbeResponse struct {
 	Meta map[string]any `json:"meta"`
+}
+
+type TemplateListResponse struct {
+	Templates []config.NamedTemplate `json:"templates"`
+}
+
+type RenderTemplateRequest struct {
+	ProjectID     string `json:"project_id,omitempty"`
+	Extra         string `json:"extra,omitempty"`
+	WorkspaceName string `json:"workspace_name,omitempty"`
+}
+
+type RenderTemplateResponse struct {
+	Prompt string `json:"prompt"`
 }
