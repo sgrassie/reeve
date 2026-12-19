@@ -95,6 +95,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/sessions/{id}/orchestrator", s.handleSwitchOrchestrator)
 
 	// Runs.
+	s.mux.HandleFunc("GET /api/v1/runs", s.handleListRuns)
 	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
 	s.mux.HandleFunc("GET /api/v1/runs/{id}/events", s.handleGetRunEvents)
 	s.mux.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
@@ -471,6 +472,9 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var body struct {
 		Prompt string `json:"prompt"`
+		// Async returns the running run at once instead of holding the
+		// request open for the whole turn.
+		Async bool `json:"async"`
 	}
 	if !decodeJSON(w, r, &body, false) {
 		return
@@ -479,7 +483,11 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, errors.New("prompt is required"))
 		return
 	}
-	run, err := s.coord.SendPrompt(r.Context(), id, body.Prompt)
+	send := s.coord.SendPrompt
+	if body.Async {
+		send = s.coord.StartPrompt
+	}
+	run, err := send(r.Context(), id, body.Prompt)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeErr(w, http.StatusNotFound, err)
@@ -514,6 +522,21 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"session": sess})
+}
+
+// handleListRuns lists runs across all sessions. Only status=active (queued or
+// running) is supported, so the listing stays small.
+func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
+	if status := r.URL.Query().Get("status"); status != "active" {
+		writeErr(w, http.StatusBadRequest, errors.New("status=active is required"))
+		return
+	}
+	runs, err := s.coord.Store().ListActiveRuns(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {

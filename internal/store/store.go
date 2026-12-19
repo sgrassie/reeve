@@ -628,6 +628,26 @@ func (s *Store) ListRunsBySession(ctx context.Context, sessionID string) ([]*Run
 	return out, rows.Err()
 }
 
+// ListActiveRuns returns every queued or running run, oldest first.
+func (s *Store) ListActiveRuns(ctx context.Context) ([]*Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE status IN (?, ?) ORDER BY started_at ASC, rowid ASC`, RunQueued, RunRunning)
+	if err != nil {
+		return nil, fmt.Errorf("list active runs: %w", err)
+	}
+	defer rows.Close()
+	out := []*Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListRunsByWorkspace(ctx context.Context, workspaceID string, limit int) ([]*Run, error) {
 	if limit <= 0 {
 		limit = 20
