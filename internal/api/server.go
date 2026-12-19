@@ -19,7 +19,6 @@ import (
 	"github.com/stuart/reeve/internal/mcpserver"
 	"github.com/stuart/reeve/internal/quota"
 	"github.com/stuart/reeve/internal/store"
-	"github.com/stuart/reeve/web"
 )
 
 const (
@@ -71,64 +70,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func (s *Server) routes() {
-	// Scoped MCP server for orchestrator and worker runs.
-	s.mux.Handle("/mcp/", s.coord.MCPServer())
-
-	// Live SSE stream for TUI and Vue 3 Web UI.
-	s.mux.HandleFunc("GET /api/v1/events", s.handleSSE)
-
-	// Health, bootstrap & fleet overview.
-	s.mux.HandleFunc("GET /api/v1/bootstrap", s.handleBootstrap)
-	s.mux.HandleFunc("GET /api/v1/health", s.handleHealth)
-
-	// Projects & sessions.
-	s.mux.HandleFunc("GET /api/v1/fs/browse", s.handleBrowseFS)
-	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
-	s.mux.HandleFunc("POST /api/v1/projects", s.handleAddProject)
-	s.mux.HandleFunc("PUT /api/v1/projects/active", s.handleSetActiveProject)
-	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
-	s.mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
-	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
-	s.mux.HandleFunc("POST /api/v1/sessions/{id}/recommend", s.handleRecommend)
-	s.mux.HandleFunc("POST /api/v1/sessions/{id}/prompt", s.handleSendPrompt)
-	s.mux.HandleFunc("POST /api/v1/sessions/{id}/orchestrator", s.handleSwitchOrchestrator)
-
-	// Runs.
-	s.mux.HandleFunc("GET /api/v1/runs", s.handleListRuns)
-	s.mux.HandleFunc("GET /api/v1/runs/{id}", s.handleGetRun)
-	s.mux.HandleFunc("GET /api/v1/runs/{id}/events", s.handleGetRunEvents)
-	s.mux.HandleFunc("POST /api/v1/runs/{id}/cancel", s.handleCancelRun)
-
-	// Workspaces & handoffs & merges.
-	s.mux.HandleFunc("GET /api/v1/workspaces", s.handleListWorkspaces)
-	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/diff", s.handleWorkspaceDiff)
-	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/handoff", s.handleWorkspaceHandoff)
-	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints", s.handleListCheckpoints)
-	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/checkpoints", s.handleCreateCheckpoint)
-	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints/diff", s.handleCheckpointDiff)
-	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/rollback", s.handleWorkspaceRollback)
-	s.mux.HandleFunc("GET /api/v1/merges", s.handleListMerges)
-	s.mux.HandleFunc("POST /api/v1/merges/{id}/approve", s.handleApproveMerge)
-	s.mux.HandleFunc("POST /api/v1/merges/{id}/reject", s.handleRejectMerge)
-
-	// Shared project memory.
-	s.mux.HandleFunc("GET /api/v1/memory", s.handleListOrSearchMemory)
-	s.mux.HandleFunc("POST /api/v1/memory", s.handlePutMemory)
-	s.mux.HandleFunc("POST /api/v1/memory/{id}/promote", s.handlePromoteMemory)
-
-	// Quotas & local model probes.
-	s.mux.HandleFunc("GET /api/v1/quota", s.handleQuotaSummary)
-	s.mux.HandleFunc("POST /api/v1/quota/probe", s.handleQuotaProbe)
-	s.mux.HandleFunc("POST /api/v1/quota/{pool}/calibrate", s.handleQuotaCalibrate)
-	s.mux.HandleFunc("POST /api/v1/models/{alias}/probe", s.handleModelProbe)
-
-	// Embedded Vue 3 SPA fallback.
-	if distFS, err := web.FS(); err == nil {
-		s.mux.Handle("/", spaHandler(distFS))
-	}
-}
-
 func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	cfg := s.coord.Config()
 	lastActiveProjectID, err := s.coord.LastActiveProjectID(r.Context())
@@ -136,11 +77,11 @@ func (s *Server) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"default_project_dir":    s.defaultProjectDir,
-		"default_orchestrator":   cfg.Daemon.DefaultOrchestrator,
-		"require_merge_approval": cfg.Daemon.MergeApprovalRequired(),
-		"last_active_project_id": lastActiveProjectID,
+	writeJSON(w, http.StatusOK, BootstrapResponse{
+		DefaultProjectDir:    s.defaultProjectDir,
+		DefaultOrchestrator:  cfg.Daemon.DefaultOrchestrator,
+		RequireMergeApproval: cfg.Daemon.MergeApprovalRequired(),
+		LastActiveProjectID:  lastActiveProjectID,
 	})
 }
 
@@ -174,15 +115,12 @@ func spaHandler(distFS fs.FS) http.Handler {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	fleet, err := s.coord.ListAgents(r.Context())
+	fleet, err := s.coord.Fleet(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status": "ok",
-		"fleet":  fleet,
-	})
+	writeJSON(w, http.StatusOK, HealthResponse{Status: "ok", Fleet: fleet})
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
@@ -248,14 +186,11 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"projects": projs})
+	writeJSON(w, http.StatusOK, ProjectListResponse{Projects: nonNil(projs)})
 }
 
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		RootPath     string `json:"root_path"`
-		Orchestrator string `json:"orchestrator"`
-	}
+	var body AddProjectRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -269,13 +204,11 @@ func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "workspace": ws})
+	writeJSON(w, http.StatusCreated, AddProjectResponse{Project: proj, Workspace: ws})
 }
 
 func (s *Server) handleSetActiveProject(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string `json:"project_id"`
-	}
+	var body SetActiveProjectRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -289,10 +222,7 @@ func (s *Server) handleSetActiveProject(w http.ResponseWriter, r *http.Request) 
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"active_project_id": proj.ID,
-		"project":           proj,
-	})
+	writeJSON(w, http.StatusOK, SetActiveProjectResponse{ActiveProjectID: proj.ID, Project: proj})
 }
 
 func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
@@ -335,13 +265,7 @@ func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	type browseEntry struct {
-		Name      string `json:"name"`
-		Path      string `json:"path"`
-		IsGitRepo bool   `json:"is_git_repo"`
-	}
-
-	entries := make([]browseEntry, 0, len(dirEntries))
+	entries := make([]BrowseEntry, 0, len(dirEntries))
 	for _, de := range dirEntries {
 		name := de.Name()
 		if !showHidden && strings.HasPrefix(name, ".") {
@@ -358,7 +282,7 @@ func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		full := filepath.Join(absPath, name)
-		entries = append(entries, browseEntry{
+		entries = append(entries, BrowseEntry{
 			Name:      name,
 			Path:      full,
 			IsGitRepo: hasGitDir(full),
@@ -376,12 +300,12 @@ func (s *Server) handleBrowseFS(w http.ResponseWriter, r *http.Request) {
 		parent = ""
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"path":        absPath,
-		"parent":      parent,
-		"home":        home,
-		"is_git_repo": hasGitDir(absPath),
-		"entries":     entries,
+	writeJSON(w, http.StatusOK, BrowseResponse{
+		Path:      absPath,
+		Parent:    parent,
+		Home:      home,
+		IsGitRepo: hasGitDir(absPath),
+		Entries:   entries,
 	})
 }
 
@@ -401,16 +325,11 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": sessions})
+	writeJSON(w, http.StatusOK, SessionListResponse{Sessions: nonNil(sessions)})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectDir   string `json:"project_dir"`
-		Title        string `json:"title"`
-		Orchestrator string `json:"orchestrator"`
-		Model        string `json:"model"`
-	}
+	var body CreateSessionRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -423,7 +342,7 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"project": proj, "session": sess})
+	writeJSON(w, http.StatusCreated, CreateSessionResponse{Project: proj, Session: sess})
 }
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
@@ -438,10 +357,7 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if runs == nil {
-		runs = []*store.Run{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": sess, "runs": runs})
+	writeJSON(w, http.StatusOK, SessionDetailResponse{Session: sess, Runs: nonNil(runs)})
 }
 
 func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {
@@ -450,9 +366,7 @@ func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	var body struct {
-		Prompt string `json:"prompt"`
-	}
+	var body PromptRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -470,12 +384,7 @@ func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var body struct {
-		Prompt string `json:"prompt"`
-		// Async returns the running run at once instead of holding the
-		// request open for the whole turn.
-		Async bool `json:"async"`
-	}
+	var body PromptRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -500,15 +409,12 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+	writeJSON(w, http.StatusOK, RunResponse{Run: run})
 }
 
 func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	var body struct {
-		Agent string `json:"agent"`
-		Model string `json:"model"`
-	}
+	var body SwitchOrchestratorRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -521,7 +427,7 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"session": sess})
+	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
 }
 
 // handleListRuns lists runs across all sessions. Only status=active (queued or
@@ -536,7 +442,7 @@ func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"runs": runs})
+	writeJSON(w, http.StatusOK, RunListResponse{Runs: nonNil(runs)})
 }
 
 func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
@@ -545,7 +451,7 @@ func (s *Server) handleGetRun(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"run": run})
+	writeJSON(w, http.StatusOK, RunResponse{Run: run})
 }
 
 func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
@@ -554,7 +460,7 @@ func (s *Server) handleGetRunEvents(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": evs})
+	writeJSON(w, http.StatusOK, RunEventListResponse{Events: nonNil(evs)})
 }
 
 func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
@@ -562,7 +468,7 @@ func (s *Server) handleCancelRun(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"cancelled": true})
+	writeJSON(w, http.StatusOK, CancelRunResponse{Cancelled: true})
 }
 
 func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
@@ -576,7 +482,7 @@ func (s *Server) handleListWorkspaces(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"workspaces": list})
+	writeJSON(w, http.StatusOK, WorkspaceListResponse{Workspaces: nonNil(list)})
 }
 
 func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
@@ -591,7 +497,7 @@ func (s *Server) handleWorkspaceDiff(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"workspace": ws.Name, "stat": stat, "patch": patch})
+	writeJSON(w, http.StatusOK, WorkspaceDiffResponse{Workspace: ws.Name, Stat: stat, Patch: patch})
 }
 
 func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) {
@@ -600,13 +506,7 @@ func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) 
 		writeStoreErr(w, err)
 		return
 	}
-	var body struct {
-		SessionID   string `json:"session_id"`
-		ToAgent     string `json:"to_agent"`
-		Model       string `json:"model"`
-		Instruction string `json:"instruction"`
-		Async       bool   `json:"async"`
-	}
+	var body HandoffRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -640,7 +540,14 @@ func (s *Server) handleWorkspaceHandoff(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	// The coordinator returns the MCP tool's loosely typed result; the HTTP
+	// contract is the typed HandoffResponse.
+	var out HandoffResponse
+	if err := convertJSON(res, &out); err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleListCheckpoints(w http.ResponseWriter, r *http.Request) {
@@ -654,10 +561,7 @@ func (s *Server) handleListCheckpoints(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	if cps == nil {
-		cps = []*store.Checkpoint{}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": cps})
+	writeJSON(w, http.StatusOK, CheckpointListResponse{Checkpoints: nonNil(cps)})
 }
 
 func (s *Server) handleCreateCheckpoint(w http.ResponseWriter, r *http.Request) {
@@ -666,9 +570,7 @@ func (s *Server) handleCreateCheckpoint(w http.ResponseWriter, r *http.Request) 
 		writeStoreErr(w, err)
 		return
 	}
-	var body struct {
-		Summary string `json:"summary"`
-	}
+	var body CreateCheckpointRequest
 	if !decodeJSON(w, r, &body, true) {
 		return
 	}
@@ -681,7 +583,7 @@ func (s *Server) handleCreateCheckpoint(w http.ResponseWriter, r *http.Request) 
 		}
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"checkpoint": cp})
+	writeJSON(w, http.StatusCreated, CheckpointResponse{Checkpoint: cp})
 }
 
 // handleCheckpointDiff compares a checkpoint to another checkpoint or, when to is omitted, the live workspace.
@@ -701,7 +603,7 @@ func (s *Server) handleCheckpointDiff(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"stat": stat, "patch": patch})
+	writeJSON(w, http.StatusOK, DiffResponse{Stat: stat, Patch: patch})
 }
 
 func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request) {
@@ -710,9 +612,7 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 		writeStoreErr(w, err)
 		return
 	}
-	var body struct {
-		CheckpointID string `json:"checkpoint_id"`
-	}
+	var body RollbackRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -720,7 +620,7 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true})
+	writeJSON(w, http.StatusOK, RollbackResponse{RolledBack: true})
 }
 
 func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {
@@ -731,7 +631,7 @@ func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"merges": merges})
+	writeJSON(w, http.StatusOK, MergeListResponse{Merges: nonNil(merges)})
 }
 
 func (s *Server) handleApproveMerge(w http.ResponseWriter, r *http.Request) {
@@ -740,7 +640,7 @@ func (s *Server) handleApproveMerge(w http.ResponseWriter, r *http.Request) {
 		writeStoreOrBadReq(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"approved": true, "commit_sha": sha})
+	writeJSON(w, http.StatusOK, ApproveMergeResponse{Approved: true, CommitSHA: sha})
 }
 
 func (s *Server) handleRejectMerge(w http.ResponseWriter, r *http.Request) {
@@ -748,7 +648,7 @@ func (s *Server) handleRejectMerge(w http.ResponseWriter, r *http.Request) {
 		writeStoreOrBadReq(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"rejected": true})
+	writeJSON(w, http.StatusOK, RejectMergeResponse{Rejected: true})
 }
 
 func (s *Server) handleListOrSearchMemory(w http.ResponseWriter, r *http.Request) {
@@ -774,17 +674,11 @@ func (s *Server) handleListOrSearchMemory(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+	writeJSON(w, http.StatusOK, MemoryListResponse{Entries: nonNil(entries)})
 }
 
 func (s *Server) handlePutMemory(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		ProjectID string   `json:"project_id"`
-		TopicKey  string   `json:"topic_key"`
-		Kind      string   `json:"kind"`
-		Content   string   `json:"content"`
-		Tags      []string `json:"tags"`
-	}
+	var body PutMemoryRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -802,13 +696,11 @@ func (s *Server) handlePutMemory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"entry": entry})
+	writeJSON(w, http.StatusCreated, MemoryEntryResponse{Entry: entry})
 }
 
 func (s *Server) handlePromoteMemory(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Status string `json:"status"`
-	}
+	var body PromoteMemoryRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -821,7 +713,7 @@ func (s *Server) handlePromoteMemory(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"entry": entry})
+	writeJSON(w, http.StatusOK, MemoryEntryResponse{Entry: entry})
 }
 
 func (s *Server) handleQuotaSummary(w http.ResponseWriter, r *http.Request) {
@@ -835,7 +727,7 @@ func (s *Server) handleQuotaSummary(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pools": summary, "offload": offload})
+	writeJSON(w, http.StatusOK, QuotaSummaryResponse{Pools: nonNil(summary), Offload: offload})
 }
 
 func (s *Server) handleQuotaProbe(w http.ResponseWriter, r *http.Request) {
@@ -845,17 +737,12 @@ func (s *Server) handleQuotaProbe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"results": results, "pools": summary})
+	writeJSON(w, http.StatusOK, QuotaProbeResponse{Results: nonNil(results), Pools: nonNil(summary)})
 }
 
 func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
 	poolID := r.PathValue("pool")
-	var body struct {
-		WindowKind     string   `json:"window_kind"`
-		ResetsIn       string   `json:"resets_in"`
-		ResetsAt       string   `json:"resets_at"`
-		UtilizationPct *float64 `json:"utilization_pct"`
-	}
+	var body CalibrateQuotaRequest
 	if !decodeJSON(w, r, &body, false) {
 		return
 	}
@@ -882,7 +769,7 @@ func (s *Server) handleQuotaCalibrate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"pool_id": poolID, "resets_at": resetsAt})
+	writeJSON(w, http.StatusOK, CalibrateQuotaResponse{PoolID: poolID, ResetsAt: resetsAt})
 }
 
 func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request) {
@@ -896,7 +783,7 @@ func (s *Server) handleModelProbe(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"meta": meta})
+	writeJSON(w, http.StatusOK, ModelProbeResponse{Meta: meta})
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst any, allowEOF bool) bool {
@@ -946,4 +833,22 @@ func writeStoreOrBadReq(w http.ResponseWriter, err error) {
 		return
 	}
 	writeErr(w, http.StatusBadRequest, err)
+}
+
+// nonNil turns a nil slice into an empty one, so lists encode as [] rather
+// than null.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+// convertJSON re-decodes a loosely typed value into a typed one.
+func convertJSON(src, dst any) error {
+	b, err := json.Marshal(src)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, dst)
 }
