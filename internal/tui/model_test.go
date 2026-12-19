@@ -461,3 +461,41 @@ func TestTUIAttributesDelegatedOutputToItsRun(t *testing.T) {
 		}
 	}
 }
+
+func TestTUIShowsTheModelADelegatedRunUses(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: "chosen", Payload: map[string]string{"agent": "codex", "role": store.RoleWorker, "model": "gpt-6.3-astra"}})
+	m.handleSSEEvent(events.Envelope{Type: "run.text", RunID: "chosen", Payload: adapter.StreamEvent{Text: "Chosen output"}})
+	m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: "reported", Payload: map[string]string{"agent": "claude", "role": store.RoleWorker}})
+	m.handleSSEEvent(events.Envelope{Type: "run.model", RunID: "reported", Payload: adapter.StreamEvent{Kind: "model", Model: "claude-sonnet-5-5"}})
+	m.handleSSEEvent(events.Envelope{Type: "run.text", RunID: "reported", Payload: adapter.StreamEvent{Text: "Reported output"}})
+	// A later status without a model must not erase the reported one.
+	m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: "reported", Payload: map[string]string{"agent": "claude", "role": store.RoleWorker, "status": "completed"}})
+
+	view := m.View()
+	for _, label := range []string{"Worker (codex · gpt-6.3-astra)", "Worker (claude · claude-sonnet-5-5)"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("missing %q in TUI:\n%s", label, view)
+		}
+	}
+}
+
+// Finishing an orchestrator turn must not erase the model a run.model or
+// run.status event reported for it.
+func TestTUIKeepsTheModelWhenATurnFinishes(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: "turn", Payload: map[string]string{"agent": "claude", "role": store.RoleOrchestrator}})
+	m.handleSSEEvent(events.Envelope{Type: "run.model", RunID: "turn", Payload: adapter.StreamEvent{Kind: "model", Model: "claude-opus-5-5"}})
+	u, _ := m.Update(promptDoneMsg{run: &store.Run{ID: "turn", AgentID: "claude", Role: store.RoleOrchestrator, FinalOutput: "Done"}})
+	m = u.(Model)
+	if got := m.runLabels["turn"].Model; got != "claude-opus-5-5" {
+		t.Fatalf("model after the turn finished = %q", got)
+	}
+	u, _ = m.Update(promptDoneMsg{run: &store.Run{ID: "turn2", AgentID: "claude", Model: "claude-sonnet-5-5", Role: store.RoleOrchestrator, FinalOutput: "Done"}})
+	m = u.(Model)
+	if got := m.runLabels["turn2"].Model; got != "claude-sonnet-5-5" {
+		t.Fatalf("model from the finished run = %q", got)
+	}
+}

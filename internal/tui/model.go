@@ -52,6 +52,15 @@ type transcriptItem struct {
 type runIdentity struct {
 	Agent string `json:"agent"`
 	Role  string `json:"role"`
+	Model string `json:"model"`
+}
+
+// describe names the agent and, when known, the model a run uses.
+func (id runIdentity) describe() string {
+	if id.Model == "" {
+		return sanitizeText(id.Agent, false)
+	}
+	return sanitizeText(id.Agent, false) + " · " + sanitizeText(id.Model, false)
 }
 
 // --- Bubble Tea Messages ---
@@ -321,7 +330,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Created: time.Now(),
 			})
 		} else if msg.run != nil && msg.run.FinalOutput != "" {
-			m.labelRun(msg.run.ID, runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role})
+			identity := runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role, Model: msg.run.Model}
+			if identity.Model == "" {
+				identity.Model = m.runLabels[msg.run.ID].Model
+			}
+			m.labelRun(msg.run.ID, identity)
 			// If SSE didn't already stream text for this run, append the final output.
 			if !m.hasRunText(msg.run.ID) {
 				m.appendTranscript(transcriptItem{
@@ -748,6 +761,9 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 	case "run.status":
 		var identity runIdentity
 		if json.Unmarshal(payloadBytes, &identity) == nil && env.RunID != "" && identity.Agent != "" {
+			if identity.Model == "" {
+				identity.Model = m.runLabels[env.RunID].Model
+			}
 			m.labelRun(env.RunID, identity)
 		}
 		var p struct {
@@ -757,6 +773,15 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 		if m.busy && json.Unmarshal(payloadBytes, &p) == nil &&
 			p.Status == store.RunRunning && p.Role == store.RoleOrchestrator {
 			m.currentRunID = env.RunID
+		}
+
+	case "run.model":
+		var ev adapter.StreamEvent
+		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Model != "" && env.RunID != "" {
+			if identity := m.runLabels[env.RunID]; identity.Model == "" {
+				identity.Model = ev.Model
+				m.labelRun(env.RunID, identity)
+			}
 		}
 
 	case "run.text":
