@@ -289,6 +289,17 @@ cd web && npm install && npm run build
 
 Run the Web UI unit tests with `npm test`, which needs Node.js 22.18 or later.
 
+### API schema
+
+The daemon's HTTP/JSON API is described by typed Go structs in `internal/api/types.go`, and every endpoint is declared once in the route table in `internal/api/routes.go`. From those, Reeve generates an OpenAPI 3.1 document ([docs/api/openapi.json](docs/api/openapi.json)) and the Web UI's TypeScript types (`web/src/api.generated.ts`). After changing an API type or route, regenerate both and rebuild the Web UI:
+
+```sh
+make schema
+cd web && npm run build
+```
+
+`go test ./internal/api` fails when either generated file is stale, and checks live responses against their declared types. A running daemon serves the document at `GET /api/v1/schema`, and `reeve schema` (or `reeve schema --ts`) prints it without one.
+
 See [docs/architecture.md](docs/architecture.md) for the full SQLite schema and MCP tool contracts, and [AGENTS.md](AGENTS.md) for codebase invariants.
 
 ## Why Reeve?

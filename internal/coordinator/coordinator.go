@@ -386,7 +386,16 @@ func (c *Coordinator) SendPrompt(_ context.Context, sessionID, prompt string) (*
 
 // --- mcpserver.ControlPlane implementation ---
 
-func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
+// Fleet is the agents, local models and quota pools the daemon knows about.
+type Fleet struct {
+	Agents []adapter.HealthStatus `json:"agents"`
+	Models []models.ModelInfo     `json:"models"`
+	Quotas []quota.PoolStatus     `json:"quotas"`
+}
+
+// Fleet reports adapter health, declared models and quota pools. A quota
+// summary failure is logged and leaves Quotas empty.
+func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
 	c.mu.RLock()
 	adapters := make([]adapter.AgentAdapter, 0, len(c.adapters))
 	for _, a := range c.adapters {
@@ -394,28 +403,32 @@ func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
 	}
 	c.mu.RUnlock()
 
-	health := make([]adapter.HealthStatus, 0, len(adapters))
+	fleet := Fleet{
+		Agents: make([]adapter.HealthStatus, 0, len(adapters)),
+		Models: c.ListModels(),
+		Quotas: []quota.PoolStatus{},
+	}
 	for _, a := range adapters {
 		status := a.Health(ctx)
 		settings := c.cfg.Agents[a.ID()]
 		status.DefaultModel = settings.DefaultModel
 		status.ModelChoices = settings.ModelChoices
-		health = append(health, status)
+		fleet.Agents = append(fleet.Agents, status)
 	}
-	var quotas any
 	if c.quota != nil {
 		q, err := c.quota.Summary(ctx)
 		if err != nil {
 			slog.Warn("list agents quota summary", "err", err)
-		} else {
-			quotas = q
+		} else if q != nil {
+			fleet.Quotas = q
 		}
 	}
-	return map[string]any{
-		"agents": health,
-		"models": c.ListModels(),
-		"quotas": quotas,
-	}, nil
+	return fleet, nil
+}
+
+// ListAgents implements mcpserver.ControlPlane.
+func (c *Coordinator) ListAgents(ctx context.Context) (any, error) {
+	return c.Fleet(ctx)
 }
 
 func (c *Coordinator) ListModels() []models.ModelInfo {

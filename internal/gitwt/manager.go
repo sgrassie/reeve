@@ -335,7 +335,11 @@ func (m *Manager) Merge(ctx context.Context, proj *store.Project, ws *store.Work
 	}
 
 	// Verify main repo is on the default branch.
-	if _, err := runGit(ctx, proj.RootPath, nil, "checkout", "--end-of-options", proj.DefaultBranch); err != nil {
+	checkoutArgs, err := checkoutBranchArgs(proj.DefaultBranch)
+	if err != nil {
+		return "", err
+	}
+	if _, err := runGit(ctx, proj.RootPath, nil, checkoutArgs...); err != nil {
 		return "", fmt.Errorf("checkout %s in main repo: %w", proj.DefaultBranch, err)
 	}
 
@@ -542,4 +546,17 @@ func sanitizeSlug(name string) string {
 		s = uuid.NewString()[:8]
 	}
 	return s
+}
+
+// checkoutBranchArgs builds `git checkout <branch>`. older git (seen with 2.43) treats
+// --end-of-options after checkout as a pathspec, so instead of that guard a
+// name that git could read as an option is refused. Valid branch names never
+// start with "-".
+func checkoutBranchArgs(branch string) ([]string, error) {
+	if branch == "" || strings.HasPrefix(branch, "-") {
+		return nil, fmt.Errorf("invalid branch name %q", branch)
+	}
+	// "--" ends the revision, so a file named like the branch is never read
+	// as a pathspec.
+	return []string{"checkout", branch, "--"}, nil
 }
