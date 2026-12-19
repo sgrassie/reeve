@@ -77,3 +77,28 @@ func TestRunKeepsChosenModelWhenCLIReportsAnother(t *testing.T) {
 		t.Fatalf("stored model = %q, want the chosen alias", stored.Model)
 	}
 }
+
+// An adapter that only reports the model in its result (no stream event)
+// still gets it recorded.
+func TestRunRecordsModelFromTheResultWithoutAStreamEvent(t *testing.T) {
+	ctx := t.Context()
+	coord, st, mock := newReportedModelCoordinator(t, "")
+	mock.SetHandler(func(context.Context, adapter.RunRequest, func(adapter.StreamEvent)) (*adapter.RunResult, error) {
+		return &adapter.RunResult{FinalOutput: "done", Model: "claude-haiku-5-5"}, nil
+	})
+	_, sess, err := coord.CreateSession(ctx, initRepo(t), "Result model", "claude", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := coord.SendPrompt(ctx, sess.ID, "Do a turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := st.GetRun(ctx, run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Model != "claude-haiku-5-5" {
+		t.Fatalf("stored model = %q, want the result's model", stored.Model)
+	}
+}

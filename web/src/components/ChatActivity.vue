@@ -25,7 +25,7 @@ defineProps<{ part: ChatPart }>()
       <AppIcon class="activity-arrow" name="right" :size="13" />
       <AppIcon :name="part.run.role === 'model_call' ? 'chip' : 'branch'" :size="16" />
       <strong>{{ agentName(part.run.agent_id) }}</strong>
-      <span class="muted activity-kind">{{ delegationLabel(part.run) }}</span>
+      <span class="muted activity-kind" :title="part.run.model || undefined">{{ delegationLabel(part.run) }}</span>
       <span class="run-status" :data-status="part.run.status">{{ part.run.status }}</span>
     </summary>
     <div class="delegation-body">

@@ -480,3 +480,22 @@ func TestTUIShowsTheModelADelegatedRunUses(t *testing.T) {
 		}
 	}
 }
+
+// Finishing an orchestrator turn must not erase the model a run.model or
+// run.status event reported for it.
+func TestTUIKeepsTheModelWhenATurnFinishes(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	m.handleSSEEvent(events.Envelope{Type: "run.status", RunID: "turn", Payload: map[string]string{"agent": "claude", "role": store.RoleOrchestrator}})
+	m.handleSSEEvent(events.Envelope{Type: "run.model", RunID: "turn", Payload: adapter.StreamEvent{Kind: "model", Model: "claude-opus-5-5"}})
+	u, _ := m.Update(promptDoneMsg{run: &store.Run{ID: "turn", AgentID: "claude", Role: store.RoleOrchestrator, FinalOutput: "Done"}})
+	m = u.(Model)
+	if got := m.runLabels["turn"].Model; got != "claude-opus-5-5" {
+		t.Fatalf("model after the turn finished = %q", got)
+	}
+	u, _ = m.Update(promptDoneMsg{run: &store.Run{ID: "turn2", AgentID: "claude", Model: "claude-sonnet-5-5", Role: store.RoleOrchestrator, FinalOutput: "Done"}})
+	m = u.(Model)
+	if got := m.runLabels["turn2"].Model; got != "claude-sonnet-5-5" {
+		t.Fatalf("model from the finished run = %q", got)
+	}
+}

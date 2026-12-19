@@ -1253,6 +1253,13 @@ func (c *Coordinator) executeRun(
 	})
 	durMS := time.Since(start).Milliseconds()
 
+	if res != nil && res.Model != "" && run.Model == "" {
+		// For adapters that report the model only with their result.
+		c.recordReportedModel(run, res.Model)
+		if run.Model == res.Model {
+			c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, "model", adapter.StreamEvent{Kind: "model", Model: res.Model})
+		}
+	}
 	if res != nil {
 		if pool != "" && (res.Usage.InputTokens > 0 || res.Usage.OutputTokens > 0 || res.Usage.ThinkingTokens > 0) {
 			_ = c.quota.RecordUsage(context.Background(), store.UsageEvent{

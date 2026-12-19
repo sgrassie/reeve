@@ -330,7 +330,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Created: time.Now(),
 			})
 		} else if msg.run != nil && msg.run.FinalOutput != "" {
-			m.labelRun(msg.run.ID, runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role})
+			identity := runIdentity{Agent: msg.run.AgentID, Role: msg.run.Role, Model: msg.run.Model}
+			if identity.Model == "" {
+				identity.Model = m.runLabels[msg.run.ID].Model
+			}
+			m.labelRun(msg.run.ID, identity)
 			// If SSE didn't already stream text for this run, append the final output.
 			if !m.hasRunText(msg.run.ID) {
 				m.appendTranscript(transcriptItem{
