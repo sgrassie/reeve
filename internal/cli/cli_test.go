@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"io"
 	"net/http/httptest"
 	"os"
@@ -351,6 +352,55 @@ func TestUsageErrors(t *testing.T) {
 		{"run"},
 		{"run", "read"},
 		{"wait"},
+	} {
+		if err := f.app.Run(context.Background(), args); exitCode(err) != ExitUsage {
+			t.Errorf("%v: exit %d (err %v), want usage error", args, exitCode(err), err)
+		}
+	}
+}
+
+func TestParseFlagsStopsAtDoubleDash(t *testing.T) {
+	fs := flag.NewFlagSet("prompt", flag.ContinueOnError)
+	session := fs.String("session", "", "")
+	wait := fs.Bool("wait", false, "")
+	positional, err := parseFlags(fs, []string{"--session", "ses_1", "--", "fix", "--wait", "--unknown"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *session != "ses_1" || *wait {
+		t.Fatalf("session=%q wait=%v", *session, *wait)
+	}
+	if strings.Join(positional, " ") != "fix --wait --unknown" {
+		t.Fatalf("positional = %q", positional)
+	}
+}
+
+func TestProjectForDirPicksTheDeepestRootThroughSymlinks(t *testing.T) {
+	realRoot := t.TempDir()
+	inner := filepath.Join(realRoot, "inner")
+	if err := os.MkdirAll(filepath.Join(inner, "pkg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "a-much-longer-symlinked-path-to-the-root")
+	if err := os.Symlink(realRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	outer := &store.Project{ID: "outer", RootPath: link}
+	innerProj := &store.Project{ID: "inner", RootPath: inner}
+	for _, order := range [][]*store.Project{{outer, innerProj}, {innerProj, outer}} {
+		if got := projectForDir(order, filepath.Join(inner, "pkg")); got == nil || got.ID != "inner" {
+			t.Fatalf("got %+v, want the nested project", got)
+		}
+	}
+}
+
+func TestStrayArgumentsAndNegativeTimeoutsAreUsageErrors(t *testing.T) {
+	f := newFixture(t)
+	for _, args := range [][]string{
+		{"ls", "extra"},
+		{"events", f.session.ID},
+		{"wait", "run_1", "--timeout", "-1s"},
+		{"prompt", "--session", f.session.ID, "--wait", "--timeout", "-1s", "hi"},
 	} {
 		if err := f.app.Run(context.Background(), args); exitCode(err) != ExitUsage {
 			t.Errorf("%v: exit %d (err %v), want usage error", args, exitCode(err), err)

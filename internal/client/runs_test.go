@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -113,5 +114,18 @@ func TestStartPromptWaitRunAndReadEvents(t *testing.T) {
 	}
 	if active, _ := cl.ListActiveRuns(ctx); len(active) != 0 {
 		t.Fatalf("active after finish: %+v", active)
+	}
+}
+
+func TestWaitRunToleratesANonPositiveInterval(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"run":{"id":"run_1","status":"completed"}}`))
+	}))
+	defer srv.Close()
+	run, err := New(srv.URL).WaitRun(ctx, "run_1", 0)
+	if err != nil || run.Status != "completed" {
+		t.Fatalf("run=%+v err=%v", run, err)
 	}
 }
