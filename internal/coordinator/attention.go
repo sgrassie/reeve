@@ -28,7 +28,7 @@ func (c *Coordinator) Attention(ctx context.Context) (attention.Snapshot, error)
 		}
 		in.Sessions = append(in.Sessions, sessions...)
 		for _, s := range sessions {
-			runs, err := c.store.ListRunsBySession(ctx, s.ID)
+			runs, err := c.store.ListRunMetaBySession(ctx, s.ID)
 			if err != nil {
 				return attention.Snapshot{}, err
 			}
@@ -58,10 +58,15 @@ func (c *Coordinator) Attention(ctx context.Context) (attention.Snapshot, error)
 	return attention.Derive(in), nil
 }
 
+// defaultAttentionRefresh is the periodic recompute interval used when the
+// caller passes a non-positive one, so time-based changes (quota windows
+// resetting) are still picked up.
+const defaultAttentionRefresh = 30 * time.Second
+
 // attentionTrigger reports whether an event can change attention state.
 func attentionTrigger(eventType string) bool {
 	return eventType == "run.status" || eventType == "quota.updated" || eventType == "workspace.merged" ||
-		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "session.")
+		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "memory.") || strings.HasPrefix(eventType, "session.")
 }
 
 // StartAttentionWatcher recomputes attention after relevant events (waiting
@@ -69,6 +74,12 @@ func attentionTrigger(eventType string) bool {
 // "attention.changed" with the full snapshot whenever it changes. It stops
 // when ctx is cancelled.
 func (c *Coordinator) StartAttentionWatcher(ctx context.Context, debounce, refresh time.Duration) {
+	if refresh <= 0 {
+		refresh = defaultAttentionRefresh
+	}
+	if debounce < 0 {
+		debounce = 0
+	}
 	subID, ch := c.bus.Subscribe(256)
 	go func() {
 		defer c.bus.Unsubscribe(subID)

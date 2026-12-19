@@ -9,6 +9,7 @@ import (
 
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/attention"
+	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/store"
 )
 
@@ -73,4 +74,55 @@ func TestAttentionWatcherPublishesChanges(t *testing.T) {
 			}
 		}
 	}
+}
+
+func waitForAttention(t *testing.T, ch <-chan events.Envelope, ok func(attention.Snapshot) bool) {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("no matching attention.changed event")
+		case env := <-ch:
+			if env.Type != "attention.changed" {
+				continue
+			}
+			if snap, isSnap := env.Payload.(attention.Snapshot); isSnap && ok(snap) {
+				return
+			}
+		}
+	}
+}
+
+func TestAttentionWatcherNoticesMemoryChanges(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	coord, proj, _ := newTestCoordinator(t, 4, adapter.NewMock("codex", "codex-sub", nil))
+	subID, ch := coord.bus.Subscribe(64)
+	defer coord.bus.Unsubscribe(subID)
+	coord.StartAttentionWatcher(ctx, 10*time.Millisecond, time.Hour)
+
+	entry, err := coord.store.PutMemory(ctx, &store.MemoryEntry{ProjectID: proj.ID, TopicKey: "t", Content: "c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForAttention(t, ch, func(s attention.Snapshot) bool { return s.Projects[proj.ID].NeedsAttention })
+
+	if _, err := coord.store.PromoteMemory(ctx, entry.ID, store.MemoryStatusCanonical); err != nil {
+		t.Fatal(err)
+	}
+	waitForAttention(t, ch, func(s attention.Snapshot) bool {
+		p, known := s.Projects[proj.ID]
+		return known && !p.NeedsAttention
+	})
+}
+
+func TestAttentionWatcherToleratesANonPositiveRefresh(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	coord, _, _ := newTestCoordinator(t, 4, adapter.NewMock("codex", "codex-sub", nil))
+	subID, ch := coord.bus.Subscribe(64)
+	defer coord.bus.Unsubscribe(subID)
+	coord.StartAttentionWatcher(ctx, 0, 0) // must not panic in time.NewTicker
+	waitForAttention(t, ch, func(attention.Snapshot) bool { return true })
 }

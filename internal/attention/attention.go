@@ -106,6 +106,9 @@ func Derive(in Inputs) Snapshot {
 	}
 
 	for _, m := range in.PendingMerges {
+		if m.Status != "" && m.Status != "pending" {
+			continue
+		}
 		if sid, ok := runSession[m.RunID]; ok && m.RunID != "" {
 			if _, known := sessionProject[sid]; known {
 				add(sessionReasons, sid, PendingMerge)
@@ -135,7 +138,7 @@ func Derive(in Inputs) Snapshot {
 func latestTurnFailed(runs []*store.Run) bool {
 	var latest *store.Run
 	for _, r := range runs {
-		if r.Role == store.RoleOrchestrator && (latest == nil || r.StartedAt.After(latest.StartedAt)) {
+		if r.Role == store.RoleOrchestrator && (latest == nil || !r.StartedAt.Before(latest.StartedAt)) {
 			latest = r
 		}
 	}
