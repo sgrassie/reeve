@@ -623,6 +623,15 @@ func (s *Store) CreateRun(ctx context.Context, r *Run) (*Run, error) {
 	return r, nil
 }
 
+// SetRunModelIfEmpty records the model a CLI reported for a run started
+// without an explicit model. A model the user or orchestrator chose is kept.
+func (s *Store) SetRunModelIfEmpty(ctx context.Context, runID, model string) error {
+	if _, err := s.db.ExecContext(ctx, `UPDATE runs SET model = ? WHERE id = ? AND model = ''`, model, runID); err != nil {
+		return fmt.Errorf("set run model: %w", err)
+	}
+	return nil
+}
+
 func (s *Store) GetRun(ctx context.Context, id string) (*Run, error) {
 	row := s.db.QueryRowContext(ctx,
 		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
@@ -674,6 +683,26 @@ func (s *Store) ListRunMetaBySession(ctx context.Context, sessionID string) ([]*
 			run.EndedAt = &t
 		}
 		out = append(out, &run)
+	}
+	return out, rows.Err()
+}
+
+// ListActiveRuns returns every queued or running run, oldest first.
+func (s *Store) ListActiveRuns(ctx context.Context) ([]*Run, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, session_id, workspace_id, parent_run_id, agent_id, model, role, safety_tier, external_id, status, prompt, final_output, error_text, started_at, ended_at
+		 FROM runs WHERE status IN (?, ?) ORDER BY started_at ASC, rowid ASC`, RunQueued, RunRunning)
+	if err != nil {
+		return nil, fmt.Errorf("list active runs: %w", err)
+	}
+	defer rows.Close()
+	out := []*Run{}
+	for rows.Next() {
+		r, err := scanRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
 	}
 	return out, rows.Err()
 }

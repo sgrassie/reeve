@@ -235,6 +235,7 @@ export interface PromoteMemoryRequest {
 
 export interface PromptRequest {
   prompt: string
+  async?: boolean
 }
 
 export interface PutMemoryRequest {
@@ -322,6 +323,10 @@ export interface RunEvent {
 
 export interface RunEventListResponse {
   events: RunEvent[]
+}
+
+export interface RunListResponse {
+  runs: Run[]
 }
 
 export interface RunResponse {

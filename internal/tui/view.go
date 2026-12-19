@@ -142,11 +142,11 @@ func (m *Model) rebuildViewport() {
 			label := "Agent output"
 			switch identity.Role {
 			case store.RoleOrchestrator:
-				label = "Orchestrator (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Orchestrator (" + identity.describe() + ")"
 			case store.RoleWorker:
-				label = "Worker (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Worker (" + identity.describe() + ")"
 			case store.RoleModelCall:
-				label = "Model call (" + sanitizeText(identity.Agent, false) + ")"
+				label = "Model call (" + identity.describe() + ")"
 			}
 			b.WriteString(orchStyle.Render(label) + "\n")
 			b.WriteString(wrapText(text, wrapW) + "\n\n")

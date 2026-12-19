@@ -56,8 +56,10 @@ type RateLimitSignal struct {
 }
 
 type StreamEvent struct {
-	Kind      string           `json:"kind"` // text | thought | tool_call | tool_result | usage | status | error | rate_limit
-	Text      string           `json:"text,omitempty"`
+	Kind string `json:"kind"` // text | thought | tool_call | tool_result | usage | status | error | rate_limit | model
+	Text string `json:"text,omitempty"`
+	// Model is the model the CLI reports it resolved to (kind "model").
+	Model     string           `json:"model,omitempty"`
 	ToolName  string           `json:"tool_name,omitempty"`
 	ToolArgs  string           `json:"tool_args,omitempty"`
 	Usage     *UsageDelta      `json:"usage,omitempty"`
@@ -86,7 +88,9 @@ type RunRequest struct {
 }
 
 type RunResult struct {
-	ExternalID  string
+	ExternalID string
+	// Model is the model the CLI reported, when it reports one.
+	Model       string
 	FinalOutput string
 	Usage       UsageDelta
 	RateLimits  []RateLimitSignal
