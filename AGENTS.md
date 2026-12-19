@@ -20,6 +20,7 @@ A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quot
 - `internal/adapter/` - `AgentAdapter` interface plus `claude`, `opencode`, `agy`, `codex`, and `mock` adapters.
 - `internal/models/` - OpenAI-compatible completion client and `llama-server` (`/props`, `/slots`) telemetry.
 - `internal/coordinator/` - Session orchestration, worker delegation, and cross-agent handoff packets.
+- `internal/attention/` - Pure derivation of needs-attention state for sessions and projects.
 - `internal/api/` - Daemon HTTP/JSON + SSE API and `//go:embed` handler for the compiled Vue 3 bundle.
 - `internal/tui/` - Bubble Tea terminal interface.
 - `web/` - Vue 3 + TypeScript + Vite SPA built into `web/dist`.
