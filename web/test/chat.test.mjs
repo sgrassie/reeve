@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { buildThread, delegationLabel, endpointKind } from '../src/chat.ts'
+import { buildThread, delegationLabel, endpointKind, thinkingMeta } from '../src/chat.ts'
 
 const time = n => new Date(Date.UTC(2026, 11, 17, 10, 0, n)).toISOString()
 const makeRun = (id, fields) => ({
@@ -29,8 +29,13 @@ test('keeps CLI messages and tools in order when history arrives out of order', 
       event('tool_call', 2, { tool_name: 'shell', tool_args: 'go test ./...' }),
     ),
   })
-  assert.deepEqual(turn.parts.map(part => part.text || part.label), ['I’ll inspect the tests.', 'shell', 'Tests pass.'])
-  assert.equal(turn.parts[1].detail, 'go test ./...')
+  assert.deepEqual(turn.parts.map(part => part.kind), ['text', 'thinking', 'text'])
+  assert.equal(turn.parts[0].text, 'I’ll inspect the tests.')
+  assert.deepEqual(turn.parts[1].items.map(item => [item.kind, item.label, item.detail]), [
+    ['tool', 'shell', 'go test ./...'],
+  ])
+  assert.equal(turn.parts[1].active, false)
+  assert.equal(turn.parts[2].text, 'Tests pass.')
 })
 
 test('joins Antigravity deltas and fills in the unstreamed final suffix', () => {
@@ -85,4 +90,107 @@ test('labels delegated runs with their model', () => {
   assert.equal(delegationLabel({ role: 'worker', model: 'claude-fable-5-2' }), 'Worker · Claude Fable 5.2')
   assert.equal(delegationLabel({ role: 'worker' }), 'Worker')
   assert.equal(delegationLabel({ role: 'model_call', model: 'qwen3-coder' }), 'Model call · qwen3-coder')
+})
+
+test('rolls up consecutive thoughts and tool calls but keeps delegated workers outside', () => {
+  const parent = makeRun('parent', { agent_id: 'claude' })
+  const worker = makeRun('worker', { parent_run_id: 'parent', role: 'worker', agent_id: 'opencode', started_at: time(5) })
+  const [turn] = buildThread([parent, worker], {
+    parent: events(
+      event('thought', 1, { text: 'Let me inspect the repository.' }, 1),
+      event('tool_call', 2, { tool_name: 'Grep', tool_args: '{"pattern":"foo"}' }, 2),
+      event('tool_call', 3, { tool_name: 'Read', tool_args: '{"path":"a.go"}' }, 3),
+      event('tool_call', 4, { tool_name: 'mcp__reeve__fleet_delegate', tool_args: '{}' }, 4),
+      event('tool_call', 5, { tool_name: 'mcp__reeve__fleet_wait', tool_args: '{}' }, 6),
+      event('text', 6, { text: 'Delegated work finished.' }, 7),
+    ),
+    worker: events(
+      event('tool_call', 1, { tool_name: 'Edit', tool_args: '{}' }, 5),
+      event('tool_call', 2, { tool_name: 'Bash', tool_args: 'go test ./...' }, 6),
+    ),
+  })
+
+  assert.deepEqual(turn.parts.map(part => part.kind), ['thinking', 'child', 'thinking', 'text'])
+  assert.equal(turn.parts[0].id, 'thinking-parent-1')
+  assert.deepEqual(turn.parts[0].items.map(item => item.kind === 'thought' ? item.text : item.label), [
+    'Let me inspect the repository.',
+    'Grep',
+    'Read',
+    'mcp__reeve__fleet_delegate',
+  ])
+  assert.equal(turn.parts[1].run.id, 'worker')
+  assert.deepEqual(turn.parts[1].run.parts.map(part => part.kind), ['thinking'])
+  assert.deepEqual(turn.parts[1].run.parts[0].items.map(item => item.label), ['Edit', 'Bash'])
+  assert.deepEqual(turn.parts[2].items.map(item => item.label), ['mcp__reeve__fleet_wait'])
+  assert.equal(turn.parts[3].text, 'Delegated work finished.')
+})
+
+test('marks only a trailing thinking block active while a run is still running', () => {
+  const running = makeRun('r1', { status: 'running' })
+  const [live] = buildThread([running], {
+    r1: events(
+      event('tool_call', 1, { tool_name: 'Grep', tool_args: '{}' }, 1),
+      event('tool_call', 2, { tool_name: 'Read', tool_args: '{}' }, 2),
+    ),
+  })
+  assert.equal(live.parts.length, 1)
+  assert.equal(live.parts[0].kind, 'thinking')
+  assert.equal(live.parts[0].active, true)
+  assert.equal(thinkingMeta(live.parts[0]), '2 tool calls · Read')
+
+  // Once a worker is delegated underneath, the earlier thinking block is no longer active.
+  const worker = makeRun('w1', { parent_run_id: 'r1', role: 'worker', status: 'running', started_at: time(3) })
+  const [delegating] = buildThread([running, worker], {
+    r1: events(
+      event('tool_call', 1, { tool_name: 'Grep', tool_args: '{}' }, 1),
+      event('tool_call', 2, { tool_name: 'Read', tool_args: '{}' }, 2),
+    ),
+  })
+  assert.deepEqual(delegating.parts.map(part => part.kind), ['thinking', 'child'])
+  assert.equal(delegating.parts[0].active, false)
+  assert.equal(thinkingMeta(delegating.parts[0]), '2 tool calls')
+})
+
+test('joins Antigravity thought deltas and ignores standalone whitespace text between tools', () => {
+  const run = makeRun('agy-run', { agent_id: 'agy' })
+  const [turn] = buildThread([run], {
+    'agy-run': events(
+      event('thought', 1, { text: 'Checking ' }),
+      event('thought', 2, { text: 'files.' }),
+      event('tool_call', 3, { tool_name: 'Read', tool_args: '{}' }),
+      event('text', 4, { text: '\n\n' }),
+      event('tool_call', 5, { tool_name: 'Grep', tool_args: '{}' }),
+    ),
+  })
+  assert.equal(turn.parts.length, 1)
+  assert.equal(turn.parts[0].kind, 'thinking')
+  assert.deepEqual(turn.parts[0].items.map(item => item.kind === 'thought' ? item.text : item.label), [
+    'Checking files.',
+    'Read',
+    'Grep',
+  ])
+})
+
+test('thinkingMeta omits counts for pure thoughts and avoids double-counting tool results', () => {
+  assert.equal(thinkingMeta({
+    kind: 'thinking',
+    id: 't1',
+    active: false,
+    items: [{ kind: 'thought', id: '1', text: 'Planning.' }],
+  }), '')
+  assert.equal(thinkingMeta({
+    kind: 'thinking',
+    id: 't2',
+    active: false,
+    items: [
+      { kind: 'tool', id: '1', label: 'Read', detail: '{}' },
+      { kind: 'tool', id: '2', label: 'Read', detail: 'ok', isResult: true },
+    ],
+  }), '1 tool call')
+  assert.equal(thinkingMeta({
+    kind: 'thinking',
+    id: 't3',
+    active: true,
+    items: [{ kind: 'tool', id: '1', label: 'Grep', detail: '{}' }],
+  }), 'Grep')
 })

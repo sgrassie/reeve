@@ -66,10 +66,27 @@ export interface ChatRun extends Run {
   workspace?: string
 }
 
+export type ThinkingItem =
+  | { kind: 'thought'; id: string; text: string }
+  | { kind: 'tool'; id: string; label: string; detail: string; isResult?: boolean }
+
 export type ChatPart =
   | { kind: 'text'; id: string; text: string }
-  | { kind: 'tool'; id: string; label: string; detail: string }
+  | { kind: 'thinking'; id: string; items: ThinkingItem[]; active: boolean }
   | { kind: 'child'; id: string; run: ChatRun }
+
+export function thinkingMeta(part: Extract<ChatPart, { kind: 'thinking' }>): string {
+  const tools = part.items.filter((item): item is Extract<ThinkingItem, { kind: 'tool' }> => item.kind === 'tool')
+  if (!tools.length) return ''
+  const calls = tools.filter(item => !item.isResult)
+  const counted = calls.length ? calls : tools
+  const count = counted.length === 1 ? '1 tool call' : `${counted.length} tool calls`
+  if (part.active) {
+    const latest = counted.at(-1)?.label
+    if (latest) return counted.length === 1 ? latest : `${count} · ${latest}`
+  }
+  return count
+}
 
 const textValue = (value: unknown) => typeof value === 'string' ? value : ''
 
@@ -95,13 +112,13 @@ function cachedToolDetail(event: SSEEnvelope, value: unknown): string {
   return detail
 }
 
-function toolPart(event: SSEEnvelope, id: string): ChatPart | undefined {
+function toolItem(event: SSEEnvelope, id: string): Extract<ThinkingItem, { kind: 'tool' }> | undefined {
   const p = event.payload
   switch (event.type) {
     case 'run.tool_call':
       return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool call', detail: cachedToolDetail(event, p.tool_args) }
     case 'run.tool_result':
-      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: cachedToolDetail(event, p.tool_result ?? p.text) }
+      return { kind: 'tool', id, label: textValue(p.tool_name) || 'Tool result', detail: cachedToolDetail(event, p.tool_result ?? p.text), isResult: true }
     case 'run.handoff':
       return {
         kind: 'tool', id, label: 'Workspace handoff',
@@ -136,6 +153,20 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
       }
     }
 
+    const appendThinking = (item: ThinkingItem, mergeThoughtDelta = false) => {
+      const last = parts.at(-1)
+      if (last?.kind === 'thinking') {
+        const prev = last.items.at(-1)
+        if (mergeThoughtDelta && item.kind === 'thought' && prev?.kind === 'thought') {
+          prev.text += item.text
+        } else {
+          last.items.push(item)
+        }
+      } else {
+        parts.push({ kind: 'thinking', id: `thinking-${item.id}`, items: [item], active: false })
+      }
+    }
+
     for (const event of events) {
       appendChildrenThrough(event.timestamp)
       const id = `${run.id}-${event.seq}`
@@ -143,7 +174,12 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
       if (event.type === 'run.text' && typeof p.text === 'string') {
         const last = parts.at(-1)
         if (last?.kind === 'text' && (p.delta === true || run.agent_id === 'agy')) last.text += p.text
-        else parts.push({ kind: 'text', id, text: p.text })
+        else if (p.text.trim()) parts.push({ kind: 'text', id, text: p.text })
+      } else if (event.type === 'run.thought' && typeof p.text === 'string') {
+        const delta = p.delta === true || run.agent_id === 'agy'
+        if (delta || p.text.trim()) {
+          appendThinking({ kind: 'thought', id, text: p.text }, delta)
+        }
       } else if (event.type === 'run.model') {
         // The CLI reports the model it resolved to when none was chosen.
         if (!model && typeof p.model === 'string') model = p.model
@@ -152,8 +188,8 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
       } else if (event.type === 'run.error' && !error) {
         error = textValue(p.error) || textValue(p.text)
       } else {
-        const part = toolPart(event, id)
-        if (part) parts.push(part)
+        const item = toolItem(event, id)
+        if (item) appendThinking(item)
       }
     }
     for (const child of delegated.slice(nextChild)) {
@@ -176,6 +212,10 @@ export function buildThread(runs: Run[], eventsByRun: Record<string, Map<number,
         else if (last.text.trim() && final.startsWith(last.text.trim())) last.text = final
         else parts.push({ kind: 'text', id: run.id + '-final', text: final })
       }
+    }
+    const trailing = parts.at(-1)
+    if (isRunning(run.status) && trailing?.kind === 'thinking') {
+      trailing.active = true
     }
     return { ...run, model, parts, workspace, error_text: error }
   }

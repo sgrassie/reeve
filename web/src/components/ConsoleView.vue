@@ -359,7 +359,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
                 </div>
                 <ChatActivity v-for="part in run.parts" :key="part.id" :part="part" />
                 <p v-if="run.error_text" class="run-error">{{ run.error_text }}</p>
-                <p v-else-if="isRunning(run.status)" class="working" role="status">{{ run.parts.length ? 'Working…' : 'Thinking…' }}</p>
+                <p v-else-if="isRunning(run.status) && run.parts.at(-1)?.kind !== 'thinking'" class="working" role="status">{{ run.parts.length ? 'Working…' : 'Thinking…' }}</p>
               </div>
             </article>
             <ChatActivity v-else :part="{ kind: 'child', id: run.id, run }" />
