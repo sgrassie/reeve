@@ -367,6 +367,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.fetchStateCmd()
 
+	case templateRenderedMsg:
+		if msg.err != nil {
+			m.setErr(msg.err.Error())
+			m.appendTranscript(transcriptItem{Role: "error", Text: msg.err.Error(), Created: time.Now()})
+			return m, nil
+		}
+		if m.busy {
+			m.statusMsg = "Orchestrator is still running..."
+			return m, nil
+		}
+		return m.startPrompt(msg.prompt)
+
 	case actionResultMsg:
 		if msg.op && m.pendingOps > 0 {
 			m.pendingOps--
@@ -503,16 +515,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "Orchestrator is still running..."
 			return m, nil
 		}
-		m.busy = true
-		m.currentRunID = ""
-		m.lastErr = ""
-		m.pollErr = false
-		m.appendTranscript(transcriptItem{
-			Role:    "user",
-			Text:    raw,
-			Created: time.Now(),
-		})
-		return m, tea.Batch(m.spinner.Tick, m.sendPromptCmd(raw))
+		return m.startPrompt(raw)
 	}
 
 	var cmd tea.Cmd
@@ -668,6 +671,21 @@ func (m *Model) openHandoffModal(ws *store.Workspace) {
 	m.handoffInput.SetValue("")
 	m.handoffInput.Blur()
 	m.promptInput.Blur()
+}
+
+// startPrompt shows a prompt in the transcript and sends it to the
+// orchestrator.
+func (m Model) startPrompt(raw string) (tea.Model, tea.Cmd) {
+	m.busy = true
+	m.currentRunID = ""
+	m.lastErr = ""
+	m.pollErr = false
+	m.appendTranscript(transcriptItem{
+		Role:    "user",
+		Text:    raw,
+		Created: time.Now(),
+	})
+	return m, tea.Batch(m.spinner.Tick, m.sendPromptCmd(raw))
 }
 
 func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {

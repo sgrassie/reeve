@@ -32,6 +32,8 @@ type Config struct {
 	Pools  map[string]PoolConfig  `toml:"pools"`
 	Agents map[string]AgentConfig `toml:"agents"`
 	Models map[string]ModelConfig `toml:"models"`
+	// Templates are named, reusable delegations ([templates.<name>]).
+	Templates map[string]TemplateConfig `toml:"templates"`
 }
 
 type DaemonConfig struct {
@@ -273,6 +275,10 @@ func Load(projectRoot string) (*Config, error) {
 		if err := cfg.Validate(); err != nil {
 			return nil, err
 		}
+		// Report a broken project template at load time, as before.
+		if _, err := cfg.TemplatesForProject(projectRoot); err != nil {
+			return nil, err
+		}
 	}
 	return cfg, nil
 }
@@ -362,6 +368,10 @@ func overlayProjectFile(dst *Config, path string) error {
 // .reeve/config.toml. Fields that control binaries, arguments, environment
 // variables, safety tiers, daemon paths/listeners, or model endpoints/secrets
 // are ignored. require_merge_approval may only tighten (enable) approval.
+//
+// Templates are not merged here: Config.Templates stays global-only, and each
+// project's templates are resolved with TemplatesForProject, so the repository
+// a daemon starts in cannot leak its templates into other projects.
 func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
 	if src.Daemon.DefaultOrchestrator != "" {
 		if _, ok := dst.Agents[src.Daemon.DefaultOrchestrator]; ok {
@@ -406,6 +416,12 @@ func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
 }
 
 func mergeConfig(dst, src *Config, metadata toml.MetaData) {
+	for name, t := range src.Templates {
+		if dst.Templates == nil {
+			dst.Templates = map[string]TemplateConfig{}
+		}
+		dst.Templates[name] = t
+	}
 	if src.TUI.Notify != "" {
 		dst.TUI.Notify = src.TUI.Notify
 	}
@@ -538,6 +554,9 @@ func (c *Config) Validate() error {
 	}
 	if c.Daemon.DBPath == "" {
 		return fmt.Errorf("daemon.db_path must not be empty")
+	}
+	if err := c.validateTemplates(c.Templates); err != nil {
+		return err
 	}
 	switch c.TUI.Notify {
 	case "", TUINotifyOff, TUINotifyBell, TUINotifyOSC9:

@@ -254,6 +254,27 @@ kind = "llama_server"
 
 When an adapter must write an MCP config inside a worktree (such as `.agents/mcp_config.json` for `agy`), Reeve registers that path in the repository's private `.git/info/exclude` and cleans up the injected file when the run exits, so tracked `.gitignore` files and worktree diffs stay clean.
 
+### Workflow templates
+
+Name a delegation you repeat and run it with one command or click:
+
+```toml
+[templates.codex-review]
+description = "Review current worktree changes with Codex"
+agent = "codex"
+model = "gpt-6.3-astra"
+workspace_mode = "reuse_worktree"   # new_worktree, reuse_worktree or read_only
+safety_tier = "read_only"           # read_only, worktree_auto or full
+prompt = "Review the diff in this worktree for bugs, missing edge cases, and test gaps."
+```
+
+Templates in `.reeve/config.toml` add to the global ones, and replace a global template of the same name. A repository's template cannot request `full` safety: that setting is dropped and the orchestrator chooses. A template asks the orchestrator to delegate with those settings, so the usual delegation rules and approvals still apply.
+
+- CLI: `reeve template list`, and `reeve template run codex-review --session ses_123 --worktree wt/auth --wait "Focus on the auth module"`.
+- TUI: `/template` lists templates; `/template codex-review focus on auth` sends one.
+- Web UI: the **Template…** menu under the prompt fills the composer for you to review before sending. Text you had typed becomes extra instructions.
+- API: `GET /api/v1/templates?project_id=…` and `POST /api/v1/templates/{name}/render` with `project_id`, `extra` and `workspace_name`.
+
 ### CLI models and endpoint models
 
 Set CLI defaults and picker choices per agent in TOML. For example, add these fields to the corresponding agent tables.

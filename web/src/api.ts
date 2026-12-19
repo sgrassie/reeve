@@ -29,6 +29,8 @@ import type {
   QuotaSummaryResponse,
   Recommendation,
   RejectMergeResponse,
+  RenderTemplateRequest,
+  RenderTemplateResponse,
   RollbackRequest,
   RollbackResponse,
   RunEventListResponse,
@@ -39,6 +41,7 @@ import type {
   SetActiveProjectRequest,
   SetActiveProjectResponse,
   SwitchOrchestratorRequest,
+  TemplateListResponse,
   WorkspaceDiffResponse,
   WorkspaceListResponse,
 } from './api.generated'
@@ -136,6 +139,14 @@ export const api = {
       method: 'POST',
       body: body<PromptRequest>({ prompt }),
     }).then((r) => r.run),
+  listTemplates: (projectId: string) =>
+    req<TemplateListResponse>(`/api/v1/templates?project_id=${encodeURIComponent(projectId)}`)
+      .then((r) => r.templates || []),
+  renderTemplate: (name: string, projectId: string, extra = '') =>
+    req<RenderTemplateResponse>(`/api/v1/templates/${encodeURIComponent(name)}/render`, {
+      method: 'POST',
+      body: body<RenderTemplateRequest>({ project_id: projectId, extra }),
+    }).then((r) => r.prompt),
   recommendAgent: (sessionId: string, prompt: string) =>
     req<Recommendation>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/recommend`, {
       method: 'POST',
