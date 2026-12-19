@@ -10,7 +10,7 @@ A local Go daemon (`reeved`) owns SQLite state, git worktrees, subscription quot
 
 ## Repository layout
 
-- `cmd/reeve/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`).
+- `cmd/reeve/` - CLI entrypoint (`tui`, `daemon`, `web`, `status`, `quota`, `worktree`, `memory`, `attach`). `worktree shell` and `attach` hold an interactive lease (`store.InteractiveLease`): a worktree write lock, or a busy session, that is checkpointed and released on exit.
 - `internal/config/` - TOML config loading (`~/.config/reeve/config.toml` + `.reeve/config.toml`).
 - `internal/store/` - Pure-Go SQLite (`modernc.org/sqlite`) schema, migrations, and FTS5 memory queries.
 - `internal/gitwt/` - Git worktree lifecycle, write locks, checkpoint refs, diffs, rollbacks, and merges.

@@ -107,6 +107,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/checkpoints", s.handleCreateCheckpoint)
 	s.mux.HandleFunc("GET /api/v1/workspaces/{id}/checkpoints/diff", s.handleCheckpointDiff)
 	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/rollback", s.handleWorkspaceRollback)
+	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/interactive", s.handleBeginInteractive)
+	s.mux.HandleFunc("POST /api/v1/attach/{id}", s.handleBeginAttach)
+	s.mux.HandleFunc("POST /api/v1/workspaces/{id}/interactive/{lease}/end", s.handleEndInteractive)
 	s.mux.HandleFunc("GET /api/v1/merges", s.handleListMerges)
 	s.mux.HandleFunc("POST /api/v1/merges/{id}/approve", s.handleApproveMerge)
 	s.mux.HandleFunc("POST /api/v1/merges/{id}/reject", s.handleRejectMerge)
@@ -698,6 +701,41 @@ func (s *Server) handleWorkspaceRollback(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"rolled_back": true})
+}
+
+// handleBeginInteractive locks a worktree for a person working in it by hand.
+func (s *Server) handleBeginInteractive(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginInteractive(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"lease": lease})
+}
+
+// handleBeginAttach prepares to resume a session's or worker run's
+// conversation interactively; end it like an interactive lease.
+func (s *Server) handleBeginAttach(w http.ResponseWriter, r *http.Request) {
+	lease, err := s.coord.BeginAttach(r.Context(), r.PathValue("id"))
+	if err != nil {
+		if errors.Is(err, coordinator.ErrSessionBusy) {
+			writeErr(w, http.StatusConflict, err)
+			return
+		}
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"lease": lease})
+}
+
+// handleEndInteractive checkpoints changes made by hand and releases the lock.
+func (s *Server) handleEndInteractive(w http.ResponseWriter, r *http.Request) {
+	cp, err := s.coord.EndInteractive(r.Context(), r.PathValue("id"), r.PathValue("lease"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoint": cp})
 }
 
 func (s *Server) handleListMerges(w http.ResponseWriter, r *http.Request) {

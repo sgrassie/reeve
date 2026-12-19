@@ -38,7 +38,9 @@ type Coordinator struct {
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
-	projectMergeMu map[string]*sync.Mutex
+	// attachedSessions maps an attach lease ID to its session's release.
+	attachedSessions map[string]attachedSession
+	projectMergeMu   map[string]*sync.Mutex
 
 	// baseCtx is the parent of every run's cancellation; Shutdown cancels it.
 	// runs counts live run contexts. shuttingDown (guarded by mu) stops new
@@ -81,18 +83,19 @@ func New(
 	adapters map[string]adapter.AgentAdapter,
 ) *Coordinator {
 	c := &Coordinator{
-		cfg:            cfg,
-		store:          st,
-		git:            gitMgr,
-		bus:            bus,
-		quota:          qe,
-		prober:         quota.NewProber(cfg, qe, modelClient),
-		models:         modelClient,
-		adapters:       adapters,
-		mcpBaseURL:     "http://" + cfg.Daemon.Listen + "/mcp",
-		cancels:        make(map[string]context.CancelFunc),
-		activeSessions: make(map[string]struct{}),
-		projectMergeMu: make(map[string]*sync.Mutex),
+		cfg:              cfg,
+		store:            st,
+		git:              gitMgr,
+		bus:              bus,
+		quota:            qe,
+		prober:           quota.NewProber(cfg, qe, modelClient),
+		models:           modelClient,
+		adapters:         adapters,
+		mcpBaseURL:       "http://" + cfg.Daemon.Listen + "/mcp",
+		cancels:          make(map[string]context.CancelFunc),
+		activeSessions:   make(map[string]struct{}),
+		attachedSessions: make(map[string]attachedSession),
+		projectMergeMu:   make(map[string]*sync.Mutex),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	maxRuns := cfg.Daemon.MaxConcurrentRuns

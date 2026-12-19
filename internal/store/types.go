@@ -191,3 +191,21 @@ type PendingMerge struct {
 	CreatedAt   time.Time  `json:"created_at"`
 	ResolvedAt  *time.Time `json:"resolved_at,omitempty"`
 }
+
+// InteractiveLeasePrefix marks a workspace lock held by a person working in
+// the worktree by hand (reeve worktree shell) rather than by an agent run.
+const InteractiveLeasePrefix = "interactive_"
+
+// InteractiveLease is a workspace write lock held for an interactive session.
+type InteractiveLease struct {
+	ID            string `json:"lease_id"`
+	WorkspaceID   string `json:"workspace_id"`
+	WorkspaceName string `json:"workspace_name"`
+	Path          string `json:"path"`
+	// Set by reeve attach: the conversation to resume interactively. A
+	// session lease holds the session busy instead of locking a worktree.
+	SessionID  string `json:"session_id,omitempty"`
+	AgentID    string `json:"agent_id,omitempty"`
+	Model      string `json:"model,omitempty"`
+	ExternalID string `json:"external_id,omitempty"`
+}

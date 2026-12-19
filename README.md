@@ -90,7 +90,24 @@ reeve worktree checkpoints wt/auth-refactor
 reeve worktree compare wt/auth-refactor chk_from chk_to
 reeve worktree compare wt/auth-refactor chk_from  # Compare with the live worktree
 reeve worktree approve-merge mrg_123456789abc
+
+# Take over by hand
+reeve worktree shell wt/auth-refactor   # $SHELL in the worktree, under its write lock
+reeve attach sess_123456789abc          # Resume the orchestrator's conversation interactively
+reeve attach run_123456789abc           # Resume a worker's conversation in its worktree
 ```
+
+### Taking over by hand
+
+Reeve runs coding CLIs headlessly. When a run gets stuck, or you want to fix something yourself, step in from your own terminal:
+
+- `reeve worktree shell <name>` opens `$SHELL` (or `/bin/sh`) in a worktree. It refuses to start while a run or another session holds the worktree's write lock, and holds the lock until you exit, so no worker writes there meanwhile. On exit, Reeve saves any changes as a checkpoint, so the next handoff packet includes them, and then releases the lock. The shell gets `REEVE_WORKSPACE` and `REEVE_INTERACTIVE_LEASE` in its environment.
+- `reeve attach <run_id>` resumes a finished worker's conversation in its CLI's interactive mode (`claude --resume`, `codex resume`, `opencode --session`, `agy --conversation`) inside its worktree, with the same lock and checkpoint guarantees.
+- `reeve attach <session_id>` resumes the orchestrator's conversation in your main checkout. The session is held busy until you exit, so no orchestrator turn runs alongside. The main checkout is your own working copy, so it is neither locked nor checkpointed.
+
+Ctrl-C goes to the shell or CLI, not to Reeve. If the terminal closes or Reeve receives `SIGTERM`, it ends the command and still checkpoints and releases. Interactive sessions run without Reeve's scoped MCP tools. When a daemon is running these commands go through it. Otherwise Reeve holds the database lock until you exit, so a daemon started meanwhile does not mistake the session for an interrupted run. If the daemon restarts while a session is open, its start-up recovery checkpoints and releases the worktree, as it does for any interrupted run.
+
+Commands run inside a Reeve worktree act on the worktree's project.
 
 Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
 
