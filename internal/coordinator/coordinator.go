@@ -1235,6 +1235,9 @@ func (c *Coordinator) executeRun(
 		EnsureExclude:      c.git.EnsurePrivateExclude,
 		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
 	}, func(ev adapter.StreamEvent) {
+		if ev.Kind == "model" {
+			c.recordReportedModel(run, ev.Model)
+		}
 		c.bus.PublishRunEvent(context.Background(), run.SessionID, run.ID, ev.Kind, ev)
 		if ev.RateLimit != nil && pool != "" {
 			_ = c.quota.RecordSnapshot(context.Background(), store.QuotaSnapshot{
@@ -1285,6 +1288,19 @@ func (c *Coordinator) executeRun(
 		err = ctx.Err()
 	}
 	return res, err
+}
+
+// recordReportedModel fills in the model of a run started on the CLI's own
+// default, so the UI can show which model a worker actually used.
+func (c *Coordinator) recordReportedModel(run *store.Run, model string) {
+	if model == "" || run.Model != "" {
+		return
+	}
+	if err := c.store.SetRunModelIfEmpty(context.Background(), run.ID, model); err != nil {
+		slog.Warn("record reported model", "run", run.ID, "err", err)
+		return
+	}
+	run.Model = model
 }
 
 func adapterOutput(res *adapter.RunResult) (externalID, output string) {

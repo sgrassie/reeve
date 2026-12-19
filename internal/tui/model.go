@@ -52,6 +52,15 @@ type transcriptItem struct {
 type runIdentity struct {
 	Agent string `json:"agent"`
 	Role  string `json:"role"`
+	Model string `json:"model"`
+}
+
+// describe names the agent and, when known, the model a run uses.
+func (id runIdentity) describe() string {
+	if id.Model == "" {
+		return sanitizeText(id.Agent, false)
+	}
+	return sanitizeText(id.Agent, false) + " · " + sanitizeText(id.Model, false)
 }
 
 // --- Bubble Tea Messages ---
@@ -748,6 +757,9 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 	case "run.status":
 		var identity runIdentity
 		if json.Unmarshal(payloadBytes, &identity) == nil && env.RunID != "" && identity.Agent != "" {
+			if identity.Model == "" {
+				identity.Model = m.runLabels[env.RunID].Model
+			}
 			m.labelRun(env.RunID, identity)
 		}
 		var p struct {
@@ -757,6 +769,15 @@ func (m *Model) handleSSEEvent(env events.Envelope) {
 		if m.busy && json.Unmarshal(payloadBytes, &p) == nil &&
 			p.Status == store.RunRunning && p.Role == store.RoleOrchestrator {
 			m.currentRunID = env.RunID
+		}
+
+	case "run.model":
+		var ev adapter.StreamEvent
+		if json.Unmarshal(payloadBytes, &ev) == nil && ev.Model != "" && env.RunID != "" {
+			if identity := m.runLabels[env.RunID]; identity.Model == "" {
+				identity.Model = ev.Model
+				m.labelRun(env.RunID, identity)
+			}
 		}
 
 	case "run.text":
