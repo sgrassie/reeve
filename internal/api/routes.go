@@ -1,6 +1,7 @@
 package api
 
 import (
+	"github.com/stuart/reeve/internal/attention"
 	"net/http"
 	"reflect"
 	"sync"
@@ -55,6 +56,7 @@ func (s *Server) apiRoutes() []route {
 		// Health, bootstrap, fleet and schema.
 		r("GET", "/api/v1/bootstrap", "Defaults the web UI starts from", nil, typeOf[BootstrapResponse](), s.handleBootstrap),
 		r("GET", "/api/v1/health", "Daemon status and the agent fleet", nil, typeOf[HealthResponse](), s.handleHealth),
+		r("GET", "/api/v1/attention", "Which sessions and projects need the user now", nil, typeOf[attention.Snapshot](), s.handleAttention),
 		r("GET", "/api/v1/schema", "This OpenAPI document", nil, typeOf[map[string]any](), s.handleSchema),
 
 		// Projects and sessions.

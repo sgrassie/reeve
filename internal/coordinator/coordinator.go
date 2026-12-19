@@ -95,6 +95,11 @@ func New(
 		projectMergeMu: make(map[string]*sync.Mutex),
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
+	if st != nil && bus != nil {
+		st.SetMemoryObserver(func(projectID string) {
+			bus.Publish("memory.updated", "", map[string]string{"project_id": projectID})
+		})
+	}
 	maxRuns := cfg.Daemon.MaxConcurrentRuns
 	if maxRuns <= 0 {
 		maxRuns = defaultMaxConcurrentRuns

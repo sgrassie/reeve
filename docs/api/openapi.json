@@ -1236,6 +1236,45 @@
         ],
         "type": "object"
       },
+      "Snapshot": {
+        "properties": {
+          "projects": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          },
+          "sessions": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Status"
+            },
+            "type": "object"
+          }
+        },
+        "required": [
+          "sessions",
+          "projects"
+        ],
+        "type": "object"
+      },
+      "Status": {
+        "properties": {
+          "needs_attention": {
+            "type": "boolean"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "needs_attention",
+          "reasons"
+        ],
+        "type": "object"
+      },
       "SwitchOrchestratorRequest": {
         "properties": {
           "agent": {
@@ -1414,6 +1453,34 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/attention": {
+      "get": {
+        "operationId": "getApiV1Attention",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Snapshot"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Which sessions and projects need the user now"
+      }
+    },
     "/api/v1/bootstrap": {
       "get": {
         "operationId": "getApiV1Bootstrap",
