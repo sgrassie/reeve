@@ -321,6 +321,20 @@ func (c *Coordinator) acquireSession(sessionID string) (func(), error) {
 	}, nil
 }
 
+// ResolveSession marks a session as needing nothing more, or reopens it. A
+// new prompt reopens a resolved session by itself.
+func (c *Coordinator) ResolveSession(ctx context.Context, sessionID string, resolved bool) (*store.Session, error) {
+	if err := c.store.SetSessionResolved(ctx, sessionID, resolved); err != nil {
+		return nil, err
+	}
+	sess, err := c.store.GetSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	c.bus.Publish("session.resolved", sess.ID, sess)
+	return sess, nil
+}
+
 // SendPrompt executes one orchestrator turn for a session using its active orchestrator adapter.
 // The turn is owned by the daemon, not the caller: once the session is
 // acquired, cancelling ctx does not stop it. Use CancelRun or Shutdown instead.
@@ -377,6 +391,11 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 
 	if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionRunning, ""); err != nil {
 		return nil, nil, err
+	}
+	if sess.Resolved {
+		if err := c.store.SetSessionResolved(ctx, sess.ID, false); err != nil {
+			return nil, nil, err
+		}
 	}
 	model := sess.OrchestratorModel
 	if model == "" {

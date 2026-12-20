@@ -206,3 +206,7 @@ CREATE INDEX IF NOT EXISTS idx_runs_status ON runs(status);
 const schemaV5 = `
 ALTER TABLE runs ADD COLUMN escalated_at TEXT;
 `
+
+const schemaV6 = `
+ALTER TABLE sessions ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0;
+`

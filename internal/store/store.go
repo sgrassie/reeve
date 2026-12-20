@@ -120,6 +120,7 @@ func (s *Store) migrate() error {
 		{3, schemaV3},
 		{4, schemaV4},
 		{5, schemaV5},
+		{6, schemaV6},
 	}
 	for _, m := range migrations {
 		var count int
@@ -536,14 +537,14 @@ func (s *Store) CreateSession(ctx context.Context, projectID, title, orchAgent, 
 
 func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id)
 	return scanSession(row)
 }
 
 func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, created_at, updated_at
 		 FROM sessions WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -590,10 +591,25 @@ func (s *Store) UpdateSessionState(ctx context.Context, sessionID, status, extID
 	return err
 }
 
+// SetSessionResolved marks a session resolved, or reopens it. It leaves
+// updated_at alone so resolving does not reorder the session list.
+func (s *Store) SetSessionResolved(ctx context.Context, sessionID string, resolved bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET resolved = ? WHERE id = ?`, resolved, sessionID)
+	if err != nil {
+		return fmt.Errorf("set session resolved: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return fmt.Errorf("set session resolved: %w", err)
+	} else if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func scanSession(r scanner) (*Session, error) {
 	var sess Session
 	var created, updated string
-	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &created, &updated); err != nil {
+	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

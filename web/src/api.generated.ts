@@ -325,6 +325,10 @@ export interface RenderTemplateResponse {
   prompt: string
 }
 
+export interface ResolveSessionRequest {
+  resolved: boolean
+}
+
 export interface RollbackRequest {
   checkpoint_id: string
 }
@@ -380,6 +384,7 @@ export interface Session {
   orchestrator_model?: string
   orchestrator_ext_id?: string
   status: string
+  resolved: boolean
   created_at: string
   updated_at: string
 }
@@ -414,6 +419,7 @@ export interface Snapshot {
 export interface Status {
   needs_attention: boolean
   reasons: string[]
+  state?: string
 }
 
 export interface SwitchOrchestratorRequest {

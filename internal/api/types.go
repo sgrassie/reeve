@@ -94,6 +94,11 @@ type PromptRequest struct {
 	Async bool `json:"async,omitempty"`
 }
 
+type ResolveSessionRequest struct {
+	// Resolved is true to resolve the session and false to reopen it.
+	Resolved bool `json:"resolved"`
+}
+
 type SwitchOrchestratorRequest struct {
 	Agent string `json:"agent"`
 	Model string `json:"model,omitempty"`

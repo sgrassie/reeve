@@ -1078,6 +1078,17 @@
         ],
         "type": "object"
       },
+      "ResolveSessionRequest": {
+        "properties": {
+          "resolved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resolved"
+        ],
+        "type": "object"
+      },
       "RollbackRequest": {
         "properties": {
           "checkpoint_id": {
@@ -1255,6 +1266,9 @@
           "project_id": {
             "type": "string"
           },
+          "resolved": {
+            "type": "boolean"
+          },
           "status": {
             "type": "string"
           },
@@ -1272,6 +1286,7 @@
           "title",
           "orchestrator_agent",
           "status",
+          "resolved",
           "created_at",
           "updated_at"
         ],
@@ -1377,6 +1392,9 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "state": {
+            "type": "string"
           }
         },
         "required": [
@@ -2741,6 +2759,54 @@
           }
         },
         "summary": "Recommend agents for a task"
+      }
+    },
+    "/api/v1/sessions/{id}/resolve": {
+      "post": {
+        "operationId": "postApiV1SessionsIdResolve",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResolveSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Mark a session resolved, or reopen it"
       }
     },
     "/api/v1/templates": {
