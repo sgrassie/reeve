@@ -75,6 +75,7 @@ func (s *Server) apiRoutes() []route {
 				q("status", "open or answered"))),
 		r("POST", "/api/v1/decisions/{id}/answer", "Answer a decision; the orchestrator hears it on its next turn", typeOf[AnswerDecisionRequest](), typeOf[DecisionResponse](), s.handleAnswerDecision),
 		r("POST", "/api/v1/sessions/{id}/resolve", "Mark a session resolved, or reopen it", typeOf[ResolveSessionRequest](), typeOf[SessionResponse](), s.handleResolveSession),
+		r("POST", "/api/v1/sessions/{id}/fork", "Start a side quest, or fork from a checkpoint into a new worktree", typeOf[ForkSessionRequest](), typeOf[ForkSessionResponse](), s.handleForkSession, created),
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 
 		// Runs.

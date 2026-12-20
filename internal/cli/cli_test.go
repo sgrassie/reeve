@@ -538,3 +538,45 @@ func TestStrayArgumentsAndNegativeTimeoutsAreUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestForkStartsSideQuestsAndCheckpointForks(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if err := f.app.Run(ctx, []string{"fork", f.session.ID, "--title", "Check the flaky test"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.out.String(); !strings.Contains(out, "side quest") || !strings.Contains(out, "Check the flaky test") {
+		t.Fatalf("side quest output = %q", out)
+	}
+
+	workspaces, err := f.client.ListWorkspaces(ctx, f.session.ProjectID)
+	if err != nil || len(workspaces) == 0 {
+		t.Fatalf("workspaces = %v, %v", workspaces, err)
+	}
+	cp, err := f.client.CreateCheckpoint(ctx, workspaces[0].ID, "before")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"fork", f.session.ID, "--from", cp.ID, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Session   *store.Session   `json:"session"`
+		Workspace *store.Workspace `json:"workspace"`
+	}
+	if err := json.Unmarshal(f.out.Bytes(), &got); err != nil {
+		t.Fatalf("fork output: %v\n%s", err, f.out)
+	}
+	if got.Session.ParentSessionID != f.session.ID || got.Session.ForkCheckpointID != cp.ID || got.Workspace == nil {
+		t.Fatalf("fork = %+v", got)
+	}
+
+	for _, args := range [][]string{{"fork"}, {"fork", "a", "b"}} {
+		var exit *ExitError
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
+	}
+}

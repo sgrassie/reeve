@@ -513,6 +513,19 @@ func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
 }
 
+func (s *Server) handleForkSession(w http.ResponseWriter, r *http.Request) {
+	var body ForkSessionRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	sess, ws, err := s.coord.ForkSession(r.Context(), r.PathValue("id"), coordinator.ForkOptions{Title: body.Title, CheckpointID: body.CheckpointID})
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, ForkSessionResponse{Session: sess, Workspace: ws})
+}
+
 // handleListRuns lists runs across all sessions. Only status=active (queued or
 // running) is supported, so the listing stays small.
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {

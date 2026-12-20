@@ -74,6 +74,7 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	}
 	b.WriteString(orchestratorAskLine)
 	b.WriteString(orchestratorChecklistLine)
+	b.WriteString(c.forkBrief(ctx, sess))
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)

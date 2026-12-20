@@ -48,6 +48,7 @@ const sessionsByProject = ref<Record<string, Session[]>>({})
 const sessions = computed(() => sessionsByProject.value[activeProject.value?.id ?? ''] || [])
 const showNewConversation = ref(false)
 const activeSession = ref<Session | null>(null)
+const forking = ref(false)
 // The open session's unanswered decisions, oldest first.
 const decisions = ref<Decision[]>([])
 const answering = ref(false)
@@ -604,6 +605,36 @@ async function resolveSession(resolved: boolean) {
   }
 }
 
+/**
+ * Starts a side quest from the open conversation, or, with a checkpoint, a fork in
+ * a new worktree holding that checkpoint's files, and opens it.
+ */
+async function forkSession(checkpointId?: string) {
+  const session = activeSession.value
+  const project = activeProject.value
+  if (!session || !project || forking.value) return
+  forking.value = true
+  try {
+    const { session: child, workspace } = await api.forkSession(session.id, { checkpoint_id: checkpointId })
+    addCreated(project, child)
+    notify(workspace ? `Forked into worktree ${workspace.name}.` : 'Side quest started.')
+    if (activeProject.value?.id !== project.id) return
+    await selectSession(child)
+    await refreshProjectData()
+  } catch (err) {
+    report(err)
+  } finally {
+    forking.value = false
+  }
+}
+
+/** The conversation the open one was forked from, when it is listed. */
+const parentSession = computed(() => {
+  const parentId = activeSession.value?.parent_session_id
+  if (!parentId || !activeProject.value) return null
+  return (sessionsByProject.value[activeProject.value.id] || []).find(s => s.id === parentId) || null
+})
+
 async function switchOrchestrator(agent: string, model: string) {
   const session = activeSession.value
   if (!session || switching.value) return
@@ -914,6 +945,7 @@ onBeforeUnmount(() => {
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
           @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
+          :parent="parentSession" :forking="forking" @fork="forkSession()" @open-session="openConversation"
           :decisions="decisions" :answering="answering" :checklist="checklist" @answer="answerDecision"
           @open-project="showProjectBrowser = true" @notify="notify"
         />
@@ -922,6 +954,7 @@ onBeforeUnmount(() => {
           <WorktreesView
             v-if="activeTab === 'worktrees'" :project="activeProject" :session="activeSession"
             :workspaces="workspaces" :merges="merges" :agents="agents" :live-events="liveEvents" @refresh="refreshConversation" @notify="notify"
+            :forking="forking" @fork="forkSession"
           />
           <MemoryView v-else-if="activeTab === 'memory'" :project="activeProject" :entries="memory" @refresh="refreshProjectData" @notify="notify" />
           <QuotasView v-else :quotas="quotas" :agents="agents" :models="models" @refresh="refreshFleet" @notify="notify" />

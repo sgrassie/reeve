@@ -526,6 +526,31 @@
         ],
         "type": "object"
       },
+      "ForkSessionRequest": {
+        "properties": {
+          "checkpoint_id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ForkSessionResponse": {
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/Session"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/Workspace"
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "type": "object"
+      },
       "HandoffRequest": {
         "properties": {
           "async": {
@@ -1417,6 +1442,12 @@
             "format": "date-time",
             "type": "string"
           },
+          "fork_checkpoint_id": {
+            "type": "string"
+          },
+          "fork_workspace_id": {
+            "type": "string"
+          },
           "id": {
             "type": "string"
           },
@@ -1427,6 +1458,9 @@
             "type": "string"
           },
           "orchestrator_model": {
+            "type": "string"
+          },
+          "parent_session_id": {
             "type": "string"
           },
           "project_id": {
@@ -2889,6 +2923,54 @@
           }
         },
         "summary": "Get a session and its runs"
+      }
+    },
+    "/api/v1/sessions/{id}/fork": {
+      "post": {
+        "operationId": "postApiV1SessionsIdFork",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ForkSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForkSessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Start a side quest, or fork from a checkpoint into a new worktree"
       }
     },
     "/api/v1/sessions/{id}/orchestrator": {

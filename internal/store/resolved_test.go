@@ -54,3 +54,28 @@ func TestSessionResolvedRoundTrips(t *testing.T) {
 		t.Fatalf("missing session err = %v, want ErrNotFound", err)
 	}
 }
+
+func TestSessionOriginRoundTrips(t *testing.T) {
+	s, err := Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	proj, _ := s.UpsertProject(ctx, "demo", "/tmp/demo", "main", "claude")
+	parent, _ := s.CreateSession(ctx, proj.ID, "parent", "claude", "")
+	child, _ := s.CreateSession(ctx, proj.ID, "child", "claude", "")
+	if err := s.SetSessionOrigin(ctx, child.ID, parent.ID, "chk_1", "ws_1"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.GetSession(ctx, child.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ParentSessionID != parent.ID || got.ForkCheckpointID != "chk_1" || got.ForkWorkspaceID != "ws_1" {
+		t.Fatalf("session = %+v", got)
+	}
+	if err := s.SetSessionOrigin(ctx, "ses_missing", parent.ID, "", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing err = %v", err)
+	}
+}

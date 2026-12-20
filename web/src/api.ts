@@ -44,6 +44,8 @@ import type {
   SetActiveProjectRequest,
   SetActiveProjectResponse,
   ResolveSessionRequest,
+  ForkSessionRequest,
+  ForkSessionResponse,
   SwitchOrchestratorRequest,
   TemplateListResponse,
   WorkspaceDiffResponse,
@@ -166,6 +168,11 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  forkSession: (sessionId: string, opts: ForkSessionRequest = {}) =>
+    req<ForkSessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/fork`, {
+      method: 'POST',
+      body: body<ForkSessionRequest>(opts),
+    }),
   listDecisions: (sessionId: string, status = 'open') =>
     req<DecisionListResponse>(`/api/v1/decisions?session_id=${encodeURIComponent(sessionId)}&status=${encodeURIComponent(status)}`)
       .then((r) => r.decisions),

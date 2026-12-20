@@ -354,6 +354,24 @@ func (c *Client) ResolveSession(ctx context.Context, sessionID string, resolved 
 	return out.Session, nil
 }
 
+// ForkSession starts a session linked to sessionID. With a checkpoint ID it
+// gets a new worktree holding that checkpoint's files; without one it is a
+// side quest and the returned workspace is nil.
+func (c *Client) ForkSession(ctx context.Context, sessionID, title, checkpointID string) (*store.Session, *store.Workspace, error) {
+	var out struct {
+		Session   *store.Session   `json:"session"`
+		Workspace *store.Workspace `json:"workspace"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/fork", map[string]any{
+		"title":         title,
+		"checkpoint_id": checkpointID,
+	}, &out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out.Session, out.Workspace, nil
+}
+
 func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
 }

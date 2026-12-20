@@ -275,6 +275,42 @@ func (a *App) session(ctx context.Context, args []string) error {
 	return err
 }
 
+// --- fork ---
+
+const forkUsage = "usage: reeve fork <session_id> [--from <checkpoint_id>] [--title <title>] [--json]"
+
+// fork starts a side quest from a session, or, with --from, a fork in a new
+// worktree holding a checkpoint's files.
+func (a *App) fork(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("fork", flag.ContinueOnError)
+	from := fs.String("from", "", "checkpoint to fork from, in a new worktree")
+	title := fs.String("title", "", "title for the new session")
+	asJSON := fs.Bool("json", false, "print the session and worktree as JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return usageError(forkUsage)
+	}
+	sess, ws, err := a.Daemon.ForkSession(ctx, positional[0], *title, *from)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.Out, struct {
+			Session   *store.Session   `json:"session"`
+			Workspace *store.Workspace `json:"workspace,omitempty"`
+		}{sess, ws})
+	}
+	if ws == nil {
+		_, err = fmt.Fprintf(a.Out, "started side quest %s %q\n", sess.ID, sess.Title)
+		return err
+	}
+	_, err = fmt.Fprintf(a.Out, "forked %s %q in %s (%s)\n", sess.ID, sess.Title, ws.Name, ws.Path)
+	return err
+}
+
 // --- decide ---
 
 const decideUsage = "usage: reeve decide <decision_id> <option number, from 1> [--json]"

@@ -89,9 +89,15 @@ type Session struct {
 	OrchestratorExtID string `json:"orchestrator_ext_id,omitempty"`
 	Status            string `json:"status"`
 	// Resolved is set by the user when the session needs nothing more.
-	Resolved  bool      `json:"resolved"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Resolved bool `json:"resolved"`
+	// ParentSessionID links a fork or side quest to the session it came from.
+	ParentSessionID string `json:"parent_session_id,omitempty"`
+	// ForkCheckpointID and ForkWorkspaceID are set for a fork that started
+	// from a checkpoint in a worktree of its own.
+	ForkCheckpointID string    `json:"fork_checkpoint_id,omitempty"`
+	ForkWorkspaceID  string    `json:"fork_workspace_id,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 type Run struct {

@@ -177,6 +177,21 @@ type CreateCheckpointRequest struct {
 	Summary string `json:"summary,omitempty"`
 }
 
+type ForkSessionRequest struct {
+	// Title names the new session. Omitted, Reeve names it after the parent.
+	Title string `json:"title,omitempty"`
+	// CheckpointID, when set, starts the fork in a new worktree holding that
+	// checkpoint's files. Omitted, the new session is a side quest with no
+	// worktree of its own.
+	CheckpointID string `json:"checkpoint_id,omitempty"`
+}
+
+type ForkSessionResponse struct {
+	Session *store.Session `json:"session"`
+	// Workspace is the fork's new worktree; absent for a side quest.
+	Workspace *store.Workspace `json:"workspace,omitempty"`
+}
+
 type CheckpointResponse struct {
 	Checkpoint *store.Checkpoint `json:"checkpoint"`
 }
