@@ -45,6 +45,36 @@ type ControlPlane interface {
 	CheckpointWorkspace(ctx context.Context, projectID, workspaceName, runID, summary string) (*store.Checkpoint, error)
 	RollbackWorkspace(ctx context.Context, projectID, workspaceName, checkpointID string) error
 	MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error)
+
+	AskUser(ctx context.Context, scope RunScope, in AskUserInput) (*store.Decision, error)
+}
+
+// AskUserOption is one answer offered to the user.
+type AskUserOption struct {
+	Label       string `json:"label" jsonschema:"Short option name, a few words"`
+	Consequence string `json:"consequence,omitempty" jsonschema:"One sentence on what happens if the user picks it"`
+}
+
+// AskUserInput is a structured question for the user.
+type AskUserInput struct {
+	Question    string          `json:"question" jsonschema:"The question, about twelve words, phrased as the user would ask it"`
+	Options     []AskUserOption `json:"options" jsonschema:"2 to 4 options"`
+	Recommended int             `json:"recommended" jsonschema:"Index (from 0) of the option you recommend"`
+	Reversible  bool            `json:"reversible" jsonschema:"True if work on the recommended option can be undone after the user sees it, so you may carry on with it while waiting"`
+}
+
+// askUserResult is what ask_user returns to the agent.
+type askUserResult struct {
+	DecisionID string `json:"decision_id"`
+	Status     string `json:"status"`
+	Guidance   string `json:"guidance"`
+}
+
+func askUserGuidance(reversible bool) string {
+	if reversible {
+		return "Carry on with the recommended option. The user's answer arrives as a later message naming this decision_id; change course then if they chose differently."
+	}
+	return "Stop work that depends on this decision and end your turn with a short summary. The user's answer arrives as a later message naming this decision_id."
 }
 
 // MaxMapFiles caps one model_map call.
@@ -187,10 +217,26 @@ func (s *Server) buildScopedServer(scope RunScope) *mcp.Server {
 	s.registerModelTools(srv, scope)
 	s.registerWorkspaceReadTools(srv, scope)
 
+	s.registerAskUserTool(srv, scope)
+
 	if scope.Role == store.RoleOrchestrator {
 		s.registerOrchestratorTools(srv, scope)
 	}
 	return srv
+}
+
+func (s *Server) registerAskUserTool(srv *mcp.Server, scope RunScope) {
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "ask_user",
+		Description: "Put a decision to the user as a card with 2-4 options and your recommendation. Use it when a choice changes the user's goal or a step cannot be undone, " +
+			"not for questions you can answer yourself. Returns at once; the answer arrives later as a message.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in AskUserInput) (*mcp.CallToolResult, any, error) {
+		d, err := s.cp.AskUser(ctx, scope, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		return jsonResult(askUserResult{DecisionID: d.ID, Status: d.Status, Guidance: askUserGuidance(d.Reversible)})
+	})
 }
 
 func (s *Server) registerMemoryTools(srv *mcp.Server, scope RunScope) {

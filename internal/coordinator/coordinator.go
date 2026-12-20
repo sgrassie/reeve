@@ -422,6 +422,8 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 	runCtx, cleanup := c.runContext(c.baseCtx, run.ID)
 	ok = true
 	execute := func() (*store.Run, error) {
+		// Runs after release: answers given during the turn start the next one.
+		defer func() { go c.deliverAnswers(sess.ID) }()
 		defer release()
 		defer cleanup()
 		systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)

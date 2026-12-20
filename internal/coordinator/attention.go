@@ -40,6 +40,14 @@ func (c *Coordinator) Attention(ctx context.Context) (attention.Snapshot, error)
 		}
 		in.DraftMemory[p.ID] = len(drafts)
 	}
+	open, err := c.store.ListDecisions(ctx, store.DecisionFilter{Status: store.DecisionOpen})
+	if err != nil {
+		return attention.Snapshot{}, err
+	}
+	in.OpenDecisions = map[string]int{}
+	for _, d := range open {
+		in.OpenDecisions[d.SessionID]++
+	}
 	if in.PendingMerges, err = c.store.ListPendingMerges(ctx, "", "pending"); err != nil {
 		return attention.Snapshot{}, err
 	}
@@ -66,7 +74,7 @@ const defaultAttentionRefresh = 30 * time.Second
 // attentionTrigger reports whether an event can change attention state.
 func attentionTrigger(eventType string) bool {
 	return eventType == "run.status" || eventType == "quota.updated" || eventType == "workspace.merged" ||
-		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "memory.") || strings.HasPrefix(eventType, "session.")
+		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "memory.") || strings.HasPrefix(eventType, "session.") || strings.HasPrefix(eventType, "decision.")
 }
 
 // StartAttentionWatcher recomputes attention after relevant events (waiting

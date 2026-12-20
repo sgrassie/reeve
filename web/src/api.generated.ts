@@ -11,6 +11,10 @@ export interface AddProjectResponse {
   workspace: Workspace
 }
 
+export interface AnswerDecisionRequest {
+  option: number
+}
+
 export interface ApproveMergeResponse {
   approved: boolean
   commit_sha: string
@@ -86,6 +90,37 @@ export interface CreateSessionRequest {
 export interface CreateSessionResponse {
   project: Project
   session: Session
+}
+
+export interface Decision {
+  id: string
+  project_id: string
+  session_id: string
+  run_id?: string
+  agent_id?: string
+  role: string
+  question: string
+  options: DecisionOption[]
+  recommended: number
+  reversible: boolean
+  status: string
+  chosen?: number
+  created_at: string
+  answered_at?: string
+  delivered_at?: string
+}
+
+export interface DecisionListResponse {
+  decisions: Decision[]
+}
+
+export interface DecisionOption {
+  label: string
+  consequence?: string
+}
+
+export interface DecisionResponse {
+  decision: Decision
 }
 
 export interface DiffResponse {

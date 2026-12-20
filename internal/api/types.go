@@ -94,6 +94,19 @@ type PromptRequest struct {
 	Async bool `json:"async,omitempty"`
 }
 
+type DecisionListResponse struct {
+	Decisions []*store.Decision `json:"decisions"`
+}
+
+type DecisionResponse struct {
+	Decision *store.Decision `json:"decision"`
+}
+
+type AnswerDecisionRequest struct {
+	// Option is the index (from 0) of the chosen option.
+	Option int `json:"option"`
+}
+
 type ResolveSessionRequest struct {
 	// Resolved is true to resolve the session and false to reopen it.
 	Resolved bool `json:"resolved"`

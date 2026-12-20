@@ -22,10 +22,12 @@ const (
 	RateLimited Reason = "rate_limited"
 	// DraftMemory: worker memory entries wait for promotion (projects only).
 	DraftMemory Reason = "draft_memory"
+	// DecisionOpen: an agent asked the user a question that has no answer yet.
+	DecisionOpen Reason = "decision_open"
 )
 
 // order fixes the order reasons are listed in.
-var order = []Reason{PendingMerge, RunFailed, RateLimited, DraftMemory}
+var order = []Reason{DecisionOpen, PendingMerge, RunFailed, RateLimited, DraftMemory}
 
 // State is the overview bucket a session sits in. Projects carry no state.
 type State string
@@ -86,6 +88,8 @@ type Inputs struct {
 	AgentPools map[string]string
 	// BlockedPools holds the pools that are rate limited or exhausted.
 	BlockedPools map[string]bool
+	// OpenDecisions counts unanswered decisions per session ID.
+	OpenDecisions map[string]int
 }
 
 // Derive computes the attention snapshot.
@@ -136,6 +140,12 @@ func Derive(in Inputs) Snapshot {
 		add(projectReasons, m.ProjectID, PendingMerge)
 	}
 
+	for sessionID, n := range in.OpenDecisions {
+		if _, known := sessionProject[sessionID]; known && n > 0 {
+			add(sessionReasons, sessionID, DecisionOpen)
+		}
+	}
+
 	for projectID, n := range in.DraftMemory {
 		if n > 0 {
 			add(projectReasons, projectID, DraftMemory)
@@ -161,7 +171,7 @@ func Derive(in Inputs) Snapshot {
 // sees what needs them before what merely moves.
 func sessionState(reasons []Reason, working, resolved bool) State {
 	switch {
-	case slices.Contains(reasons, RunFailed) || slices.Contains(reasons, RateLimited):
+	case slices.Contains(reasons, DecisionOpen) || slices.Contains(reasons, RunFailed) || slices.Contains(reasons, RateLimited):
 		return StateWaitingOnYou
 	case slices.Contains(reasons, PendingMerge):
 		return StateReadyForReview
