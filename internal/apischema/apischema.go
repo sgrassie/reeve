@@ -36,6 +36,8 @@ type Route struct {
 	Status int
 	// Stream marks a text/event-stream response.
 	Stream bool
+	// Binary marks a raw file response of any content type.
+	Binary bool
 }
 
 // Kind is the shape of a type.

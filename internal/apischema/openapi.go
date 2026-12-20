@@ -92,7 +92,10 @@ func (d *Doc) OpenAPI() ([]byte, error) {
 			status = 200
 		}
 		resp := map[string]any{"description": "Success"}
-		if r.Response != nil {
+		if r.Binary {
+			resp["description"] = "The file's bytes, with its own Content-Type"
+			resp["content"] = map[string]any{"application/octet-stream": map[string]any{"schema": map[string]any{"type": "string", "format": "binary"}}}
+		} else if r.Response != nil {
 			t, _ := d.typeOf(r.Response)
 			media := "application/json"
 			if r.Stream {

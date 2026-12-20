@@ -56,6 +56,10 @@ type ControlPlane interface {
 	StartProjectSession(ctx context.Context, scope RunScope, in StartSessionInput) (*StartedSession, error)
 	MessageSession(ctx context.Context, scope RunScope, sessionID, message string) (*StartedSession, error)
 	ReadSession(ctx context.Context, scope RunScope, sessionID string) (*SessionReadout, error)
+
+	PutOutputFile(ctx context.Context, scope RunScope, in FilesPutInput) (*store.Output, error)
+	ListOutputFiles(ctx context.Context, scope RunScope) ([]*store.Output, error)
+	ReadOutputFile(ctx context.Context, scope RunScope, path string) (*FileContent, error)
 }
 
 // SessionSummary is one work session as the project coordinator sees it.
@@ -279,6 +283,7 @@ func (s *Server) buildScopedServer(scope RunScope) *mcp.Server {
 	s.registerWorkspaceReadTools(srv, scope)
 
 	s.registerAskUserTool(srv, scope)
+	s.registerFileTools(srv, scope)
 
 	if scope.Role == store.RoleOrchestrator {
 		s.registerOrchestratorTools(srv, scope)

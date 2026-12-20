@@ -247,6 +247,7 @@ func allowedReeveMCPTools(role string, mergeNeedsApproval, projectCoordinator bo
 		"memory_search", "memory_get", "memory_list", "memory_put",
 		"workspace_list", "workspace_diff",
 		"ask_user",
+		"files_put", "files_list", "files_read",
 	}
 	if role == store.RoleOrchestrator {
 		names = append(names,

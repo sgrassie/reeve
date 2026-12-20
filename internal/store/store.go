@@ -128,6 +128,7 @@ func (s *Store) migrate() error {
 		{11, schemaV11},
 		{12, schemaV12},
 		{13, schemaV13},
+		{14, schemaV14},
 	}
 	for _, m := range migrations {
 		var count int

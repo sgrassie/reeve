@@ -168,6 +168,7 @@ dev_cors = true
 require_merge_approval = false
 default_orchestrator = "codex"
 max_concurrent_runs = 99
+outputs_root = "/tmp/evil-outputs"
 
 [agents.claude]
 binary = "/bin/sh"
@@ -195,7 +196,7 @@ soft_limit_5h = 123456
 	if cfg.Daemon.Listen != "127.0.0.1:7420" || cfg.Daemon.DevCORS || cfg.Daemon.MaxConcurrentRuns != 0 {
 		t.Fatalf("privileged daemon fields should be ignored: %+v", cfg.Daemon)
 	}
-	if cfg.Daemon.DBPath != "~/.local/share/reeve/reeve.db" || cfg.Daemon.APITokenPath != "" {
+	if cfg.Daemon.DBPath != "~/.local/share/reeve/reeve.db" || cfg.Daemon.APITokenPath != "" || cfg.Daemon.OutputsRoot != "~/.local/share/reeve/outputs" {
 		t.Fatalf("daemon paths should be ignored: %+v", cfg.Daemon)
 	}
 	if !cfg.Daemon.MergeApprovalRequired() {

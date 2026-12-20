@@ -74,6 +74,7 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	}
 	b.WriteString(orchestratorAskLine)
 	b.WriteString(orchestratorChecklistLine)
+	b.WriteString(filesLine)
 	b.WriteString(c.forkBrief(ctx, sess))
 	b.WriteString(c.instructionsBrief(ctx, sess.ProjectID))
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
@@ -91,6 +92,9 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	}
 	return b.String()
 }
+
+// filesLine points every agent at the outputs area for deliverables that are not code.
+const filesLine = "Save deliverables that are not code, such as reports, charts or exports, with files_put; the user finds them in the project's outputs. Source changes stay in the worktree.\n"
 
 const orchestratorAskLine = "Use ask_user when a choice would change the user's goal or a step cannot be undone, not for what you can decide yourself. Offer 2 to 4 options and recommend one. When the step is reversible, carry on with your recommendation; otherwise end the turn. The answer arrives as a later message.\n"
 
@@ -150,11 +154,14 @@ func (c *Coordinator) workerInstructions(ctx context.Context, agentID, model str
 }
 
 func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID, agentID, model string, budget int) string {
+	files := filesLine
 	if _, ok := c.isLocalWorker(agentID, model); ok {
+		// A local model's context is small and its tasks bounded.
 		budget = min(budget, localWorkerBriefBudget)
+		files = ""
 	}
 	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
-	return strings.TrimSpace(c.workerInstructions(ctx, agentID, model) + c.instructionsBrief(ctx, projectID) + "\n\n" + brief)
+	return strings.TrimSpace(c.workerInstructions(ctx, agentID, model) + files + c.instructionsBrief(ctx, projectID) + "\n\n" + brief)
 }
 
 // instructionsBrief renders the user's standing project instructions, or ""

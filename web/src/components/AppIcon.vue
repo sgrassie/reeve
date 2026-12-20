@@ -11,6 +11,7 @@ const paths: Record<string, string> = {
   gauge: 'M4 17a8 8 0 1 1 16 0M12 14l4-4M4 17h16',
   plus: 'M12 5v14M5 12h14',
   folder: 'M3 6h7l2 2h9v11H3z',
+  file: 'M6 3h8l4 4v14H6zm8 0v4h4M9 13h6m-6 4h6',
   terminal: 'm5 7 5 5-5 5m8 0h6',
   tool: 'M14 6l4 4 3-3a5 5 0 0 1-6 6l-7 7a2 2 0 0 1-3-3l7-7a5 5 0 0 1 6-6z',
   chip: 'M7 7h10v10H7zm3 3h4v4h-4zM10 4v3m4-3v3M10 17v3m4-3v3M4 10h3m-3 4h3m10-4h3m-3 4h3',

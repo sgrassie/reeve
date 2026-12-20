@@ -15,6 +15,7 @@ import ConsoleView from './components/ConsoleView.vue'
 import NewConversationDialog from './components/NewConversationDialog.vue'
 import SidebarNav from './components/SidebarNav.vue'
 import MemoryView from './components/MemoryView.vue'
+import OutputsView from './components/OutputsView.vue'
 import ProjectBrowserModal from './components/ProjectBrowserModal.vue'
 import QuotaPillBar from './components/QuotaPillBar.vue'
 import QuotasView from './components/QuotasView.vue'
@@ -28,14 +29,17 @@ import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
 } from './types'
 
-type Tab = 'console' | 'worktrees' | 'memory' | 'quotas'
+type Tab = 'console' | 'worktrees' | 'memory' | 'outputs' | 'quotas'
 const tabs: { id: Tab; name: string; icon: string }[] = [
   { id: 'worktrees', name: 'Worktrees & diffs', icon: 'branch' },
   { id: 'memory', name: 'Shared memory', icon: 'memory' },
+  { id: 'outputs', name: 'Outputs', icon: 'file' },
   { id: 'quotas', name: 'Quotas & fleet', icon: 'gauge' },
 ]
 
 const activeTab = ref<Tab>('console')
+// Bumped when an output is saved or deleted, so the Outputs view reloads.
+const outputsVersion = ref(0)
 const navOpen = ref(readPreference('navigation-open', window.innerWidth > 760))
 watch(navOpen, value => savePreference('navigation-open', value))
 const showProjectBrowser = ref(false)
@@ -464,6 +468,9 @@ function attachSSE(sessionId: string) {
     if (env.type === 'attention.changed') {
       applyAttention(env.payload as unknown as AttentionSnapshot)
       return
+    }
+    if (env.type === 'output.saved' || env.type === 'output.deleted') {
+      outputsVersion.value++
     }
     if (env.type.startsWith('pr.')) {
       if (activeSession.value && activeSession.value.kind !== 'project') void loadPRWatches(activeSession.value.id)
@@ -1088,6 +1095,7 @@ onBeforeUnmount(() => {
             :forking="forking" @fork="forkSession"
           />
           <MemoryView v-else-if="activeTab === 'memory'" :project="activeProject" :entries="memory" @refresh="refreshProjectData" @notify="notify" />
+          <OutputsView v-else-if="activeTab === 'outputs'" :project="activeProject" :refresh-key="outputsVersion" @notify="notify" />
           <QuotasView v-else :quotas="quotas" :agents="agents" :models="models" @refresh="refreshFleet" @notify="notify" />
         </div>
       </main>

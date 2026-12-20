@@ -46,6 +46,8 @@ Each project also has a project chat: a conversation with a coordinator that sit
 
 You can snooze a session you don't want to deal with yet: it shows as snoozed and drops out of what needs your attention until the time passes, though anything it was waiting on is kept. Sending it a prompt wakes it early. Pausing a project goes further: every running agent in it is cancelled, and no new runs start, including PR wake-ups and delegations, until you resume it. Use the Snooze menu and the Pause project button in the Web UI, `/snooze 2h`, `/unsnooze`, `/pause` and `/resume` in the TUI, or `reeve session snooze`, `reeve pause` and `reeve resume`.
 
+Each project has an outputs area for deliverables that are not code: reports, charts, exports. Any agent can save one with the `files_put` tool (and read them back with `files_list` and `files_read`); you can add your own too. They are real files in Reeve's state folder, one folder per project (`~/.local/share/reeve/outputs/<project_id>` by default, set with `outputs_root` under `[daemon]` in the global config only), outside the repository and every worktree, so they outlive the work that made them. Reeve records who saved each one. Files are capped at 10 MB each and 512 MB per project. Browse, download, add and delete them in the Web UI's Outputs view, list them with `/outputs` in the TUI, or use `reeve outputs`. Downloads are always served as attachments, so a file an agent wrote never runs in the Web UI.
+
 Reeve can watch a session's pull requests. Turn it on per project, with the checkbox in the Web UI's run inspector or `reeve pr on`. When an orchestrator turn links a GitHub pull request, Reeve starts watching it, or you can add one with `reeve pr watch`. Every poll interval it reads the PR with the `gh` CLI on the daemon's machine, using gh's own sign-in. Failing checks, new reviews and new comments wake the session's orchestrator with the details, so it can push a fix. When every check on the head commit passes, the session shows as ready for review. Comments that its own agents post during a turn, through the same gh account, are not fed back to it. Watching stops when the PR is merged or closed. The `gh` path and the poll interval are global settings, never read from a repository's `.reeve/config.toml`:
 
 ```toml
@@ -157,6 +159,12 @@ reeve session reopen ses_123
 reeve session snooze ses_123 2h
 reeve session unsnooze ses_123
 
+# List, download, add or remove this project's outputs
+reeve outputs
+reeve outputs get reports/perf.md -o perf.md
+reeve outputs put notes/brief.md brief.md
+reeve outputs rm notes/brief.md
+
 # Pause the current project (cancels its runs, refuses new ones), then resume it
 reeve pause
 reeve resume
@@ -201,6 +209,7 @@ reeve wait run_123 --timeout 5m
 | --- | --- |
 | `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...], "open_decisions": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved`, `snoozed` or `idle` |
 | `session resolve`, `session reopen`, `session snooze`, `session unsnooze` | The session object |
+| `outputs ls` | An array of output objects |
 | `decide` | The answered decision |
 | `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
 | `prompt` | The run object; with `--wait`, the finished run |

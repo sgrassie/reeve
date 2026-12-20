@@ -57,6 +57,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 	cfg := config.Default()
 	cfg.Daemon.WorktreeRoot = t.TempDir()
+	cfg.Daemon.OutputsRoot = t.TempDir()
 	st, err := store.Open(":memory:")
 	if err != nil {
 		t.Fatal(err)
@@ -799,5 +800,69 @@ func TestSnoozeAndPauseCommands(t *testing.T) {
 		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
 			t.Fatalf("%v: err = %v, want usage error", args, err)
 		}
+	}
+}
+
+func TestOutputsCommands(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	src := filepath.Join(t.TempDir(), "notes.md")
+	if err := os.WriteFile(src, []byte("# Notes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.app.Run(ctx, []string{"outputs", "put", "reports/notes.md", src}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "saved reports/notes.md (8 bytes)") {
+		t.Fatalf("put = %q", f.out)
+	}
+	f.out.Reset()
+	f.app.In = strings.NewReader("from stdin")
+	if err := f.app.Run(ctx, []string{"outputs", "put", "stdin.txt", "-"}); err != nil {
+		t.Fatal(err)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"outputs"}); err != nil {
+		t.Fatal(err)
+	}
+	ls := f.out.String()
+	if !strings.Contains(ls, "reports/notes.md") || !strings.Contains(ls, "stdin.txt") || !strings.Contains(ls, "Folder: ") {
+		t.Fatalf("ls = %s", ls)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"outputs", "ls", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var listed []store.Output
+	if err := json.Unmarshal(f.out.Bytes(), &listed); err != nil || len(listed) != 2 {
+		t.Fatalf("json = %s, %v", f.out, err)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"outputs", "get", "reports/notes.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if f.out.String() != "# Notes\n" {
+		t.Fatalf("get to stdout = %q", f.out)
+	}
+	dst := filepath.Join(t.TempDir(), "copy.md")
+	if err := f.app.Run(ctx, []string{"outputs", "get", "reports/notes.md", "-o", dst}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dst); string(got) != "# Notes\n" {
+		t.Fatalf("get to file = %q", got)
+	}
+
+	if err := f.app.Run(ctx, []string{"outputs", "rm", "stdin.txt"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Run(ctx, []string{"outputs", "get", "stdin.txt"}); err == nil {
+		t.Fatal("removed output still readable")
+	}
+	if err := f.app.Run(ctx, []string{"outputs", "bogus"}); err == nil {
+		t.Fatal("bogus subcommand accepted")
 	}
 }
