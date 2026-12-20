@@ -22,6 +22,7 @@ import WorktreesView from './components/WorktreesView.vue'
 import {
   forEachLimited, liveProtected, mergeSessionList, mostRecentlyUpdated, upsertConversation, withoutListed,
 } from './sidebarTree'
+import type { Decision } from './api.generated'
 import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
 } from './types'
@@ -47,6 +48,9 @@ const sessionsByProject = ref<Record<string, Session[]>>({})
 const sessions = computed(() => sessionsByProject.value[activeProject.value?.id ?? ''] || [])
 const showNewConversation = ref(false)
 const activeSession = ref<Session | null>(null)
+// The open session's unanswered decisions, oldest first.
+const decisions = ref<Decision[]>([])
+const answering = ref(false)
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
@@ -209,6 +213,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     if (version !== contextVersion || request < appliedDetail) return
     appliedDetail = request
     activeSession.value = detail.session
+    void loadDecisions(id, version)
     const previous = new Map(runs.value.map(run => [run.id, run.status]))
     runs.value = detail.runs || []
     loadError.value = ''
@@ -222,6 +227,31 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     if (loading.value) loadError.value = (err as Error).message
     else report(err)
     loading.value = false
+  }
+}
+
+async function loadDecisions(sessionId: string, version = contextVersion) {
+  try {
+    const open = await api.listDecisions(sessionId)
+    if (version === contextVersion && activeSession.value?.id === sessionId) decisions.value = open
+  } catch (err) {
+    if (version === contextVersion) report(err)
+  }
+}
+
+async function answerDecision(decisionId: string, option: number) {
+  const session = activeSession.value
+  if (!session || answering.value) return
+  answering.value = true
+  try {
+    const answered = await api.answerDecision(decisionId, option)
+    decisions.value = decisions.value.filter(d => d.id !== answered.id)
+    notify(`Answered: ${answered.options[option]?.label ?? option + 1}`)
+  } catch (err) {
+    report(err)
+    void loadDecisions(session.id)
+  } finally {
+    answering.value = false
   }
 }
 
@@ -371,6 +401,10 @@ function attachSSE(sessionId: string) {
       applyAttention(env.payload as unknown as AttentionSnapshot)
       return
     }
+    if (env.type.startsWith('decision.')) {
+      if (activeSession.value) void loadDecisions(activeSession.value.id)
+      return
+    }
     liveEvents.value = [...liveEvents.value.slice(-29), env]
     if (env.type === 'quota.updated') {
       void refreshFleet()
@@ -405,6 +439,7 @@ function resetSession() {
   connected.value = false
   activeSession.value = null
   runs.value = []
+  decisions.value = []
   if (eventFlushRAF !== undefined) {
     window.cancelAnimationFrame(eventFlushRAF)
     eventFlushRAF = undefined
@@ -870,6 +905,7 @@ onBeforeUnmount(() => {
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
           @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
+          :decisions="decisions" :answering="answering" @answer="answerDecision"
           @open-project="showProjectBrowser = true" @notify="notify"
         />
 

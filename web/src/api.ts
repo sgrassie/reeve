@@ -14,6 +14,9 @@ import type {
   CreateCheckpointRequest,
   CreateSessionRequest,
   CreateSessionResponse,
+  AnswerDecisionRequest,
+  DecisionListResponse,
+  DecisionResponse,
   DiffResponse,
   HandoffRequest,
   HandoffResponse,
@@ -163,6 +166,14 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  listDecisions: (sessionId: string, status = 'open') =>
+    req<DecisionListResponse>(`/api/v1/decisions?session_id=${encodeURIComponent(sessionId)}&status=${encodeURIComponent(status)}`)
+      .then((r) => r.decisions),
+  answerDecision: (decisionId: string, option: number) =>
+    req<DecisionResponse>(`/api/v1/decisions/${encodeURIComponent(decisionId)}/answer`, {
+      method: 'POST',
+      body: body<AnswerDecisionRequest>({ option }),
+    }).then((r) => r.decision),
   cancelRun: (runId: string) =>
     req<CancelRunResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
 
