@@ -44,6 +44,14 @@ Each project can have instructions: a short brief of its goal, constraints and c
 
 Each project also has a project chat: a conversation with a coordinator that sits above the project's sessions. Tell it what you need and it passes each ask to the session it belongs to, or starts a new one, using the `project_list_sessions`, `project_read_session`, `project_message_session` and `project_start_session` tools. When a session finishes a turn, fails or asks you something, a short update is queued in the project chat. The coordinator reads new updates at the start of its next turn, so it spends nothing until you write to it. It runs on whichever orchestrator and model you pick, like any session. Open it from the top of a project's list in the Web UI, where the run inspector shows the updates, or use `reeve chat`.
 
+Reeve can watch a session's pull requests. Turn it on per project, with the checkbox in the Web UI's run inspector or `reeve pr on`. When an orchestrator turn links a GitHub pull request, Reeve starts watching it, or you can add one with `reeve pr watch`. Every poll interval it reads the PR with the `gh` CLI on the daemon's machine, using gh's own sign-in. Failing checks, new reviews and new comments wake the session's orchestrator with the details, so it can push a fix. When every check on the head commit passes, the session shows as ready for review. Comments that its own agents post during a turn, through the same gh account, are not fed back to it. Watching stops when the PR is merged or closed. The `gh` path and the poll interval are global settings, never read from a repository's `.reeve/config.toml`:
+
+```toml
+[github]
+gh = "gh"               # path to the gh CLI
+poll_interval = "2m"    # at least 30s
+```
+
 The orchestrator can also post a progress checklist with `update_checklist`. Each call replaces the session's checklist. It shows at the top of the Web UI's Run inspector, as `☑ 2/5 <current step>` in the TUI header (`/progress` prints all of it), and after the session's title in `reeve ls`.
 
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
@@ -148,6 +156,11 @@ reeve instructions show
 reeve instructions edit
 reeve instructions edit --file docs/agent-brief.md
 reeve instructions history
+
+# Watch pull requests for this project: wake sessions on failing checks and reviews
+reeve pr on
+reeve pr watch ses_123 https://github.com/acme/app/pull/12
+reeve pr ls
 
 # Talk to the project chat; without a message, show its ID and recent session updates
 reeve chat

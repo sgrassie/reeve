@@ -46,6 +46,11 @@ import type {
   ResolveSessionRequest,
   ForkSessionRequest,
   InstructionsResponse,
+  PRWatchListResponse,
+  PRWatchResponse,
+  ProjectResponse,
+  SetPRWatchingRequest,
+  WatchPRRequest,
   ReportListResponse,
   InstructionVersionsResponse,
   UpdateInstructionsRequest,
@@ -172,6 +177,20 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  setPRWatching: (projectId: string, enabled: boolean) =>
+    req<ProjectResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/pr-watching`, {
+      method: 'PUT',
+      body: body<SetPRWatchingRequest>({ enabled }),
+    }).then((r) => r.project),
+  listPRWatches: (sessionId: string) =>
+    req<PRWatchListResponse>(`/api/v1/prs?session_id=${encodeURIComponent(sessionId)}`).then((r) => r.watches),
+  watchPR: (sessionId: string, pr: string) =>
+    req<PRWatchResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/prs`, {
+      method: 'POST',
+      body: body<WatchPRRequest>({ pr }),
+    }).then((r) => r.watch),
+  unwatchPR: (watchId: string) =>
+    req<PRWatchResponse>(`/api/v1/prs/${encodeURIComponent(watchId)}/unwatch`, { method: 'POST' }).then((r) => r.watch),
   projectChat: (projectId: string) =>
     req<SessionResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/chat`, { method: 'POST' }).then((r) => r.session),
   listReports: (projectId: string, limit = 50) =>

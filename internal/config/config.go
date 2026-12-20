@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -31,6 +32,7 @@ type Config struct {
 	Daemon DaemonConfig           `toml:"daemon"`
 	TUI    TUIConfig              `toml:"tui"`
 	Notify NotifyConfig           `toml:"notify"`
+	GitHub GitHubConfig           `toml:"github"`
 	Pools  map[string]PoolConfig  `toml:"pools"`
 	Agents map[string]AgentConfig `toml:"agents"`
 	Models map[string]ModelConfig `toml:"models"`
@@ -192,12 +194,37 @@ type NotifyConfig struct {
 	Webhook string `toml:"webhook"`
 }
 
+// GitHubConfig configures the pull request watcher, which runs gh on the
+// daemon host. Like [notify] it is read from the global config only, never
+// from a repository's .reeve/config.toml. Watching itself is turned on per
+// project.
+type GitHubConfig struct {
+	// GH is the gh executable; a leading ~/ is expanded.
+	GH string `toml:"gh"`
+	// Poll is how often watched pull requests are checked, at least 30s.
+	Poll string `toml:"poll_interval"`
+}
+
+const (
+	defaultGitHubPoll = 2 * time.Minute
+	minGitHubPoll     = 30 * time.Second
+)
+
+// PollInterval is Poll parsed, or the 2-minute default.
+func (g GitHubConfig) PollInterval() time.Duration {
+	if d, err := time.ParseDuration(g.Poll); err == nil && d > 0 {
+		return d
+	}
+	return defaultGitHubPoll
+}
+
 // Enabled reports whether any notification channel is on.
 func (n NotifyConfig) Enabled() bool { return n.OS || n.Command != "" || n.Webhook != "" }
 
 func Default() *Config {
 	return &Config{
-		TUI: TUIConfig{Notify: TUINotifyOff},
+		TUI:    TUIConfig{Notify: TUINotifyOff},
+		GitHub: GitHubConfig{GH: "gh"},
 		Daemon: DaemonConfig{
 			Listen:               "127.0.0.1:7420",
 			DBPath:               "~/.local/share/reeve/reeve.db",
@@ -447,6 +474,12 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 	if src.Notify.Enabled() {
 		dst.Notify = src.Notify
 	}
+	if src.GitHub.GH != "" {
+		dst.GitHub.GH = src.GitHub.GH
+	}
+	if src.GitHub.Poll != "" {
+		dst.GitHub.Poll = src.GitHub.Poll
+	}
 	if src.Daemon.Listen != "" {
 		dst.Daemon.Listen = src.Daemon.Listen
 	}
@@ -579,6 +612,12 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateTemplates(c.Templates); err != nil {
 		return err
+	}
+	if c.GitHub.Poll != "" {
+		d, err := time.ParseDuration(c.GitHub.Poll)
+		if err != nil || d < minGitHubPoll {
+			return fmt.Errorf("github.poll_interval must be a duration of at least %s, not %q", minGitHubPoll, c.GitHub.Poll)
+		}
 	}
 	if err := validateWebhook(c.Notify.Webhook); err != nil {
 		return err

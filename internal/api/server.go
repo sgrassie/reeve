@@ -290,6 +290,58 @@ func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, ReportListResponse{Reports: nonNil(reports)})
 }
 
+func (s *Server) handleSetPRWatching(w http.ResponseWriter, r *http.Request) {
+	var body SetPRWatchingRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.coord.SetProjectWatchPRs(r.Context(), id, body.Enabled); err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	proj, err := s.coord.Store().GetProject(r.Context(), id)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ProjectResponse{Project: proj})
+}
+
+func (s *Server) handleListPRWatches(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	watches, err := s.coord.ListPRWatches(r.Context(), store.PRWatchFilter{
+		ProjectID: q.Get("project_id"), SessionID: q.Get("session_id"), ActiveOnly: q.Get("active") == "true",
+	})
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, PRWatchListResponse{Watches: nonNil(watches)})
+}
+
+func (s *Server) handleWatchPR(w http.ResponseWriter, r *http.Request) {
+	var body WatchPRRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	watch, err := s.coord.WatchPR(r.Context(), r.PathValue("id"), body.PR)
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, PRWatchResponse{Watch: watch})
+}
+
+func (s *Server) handleUnwatchPR(w http.ResponseWriter, r *http.Request) {
+	watch, err := s.coord.UnwatchPR(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, PRWatchResponse{Watch: watch})
+}
+
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	var body AddProjectRequest
 	if !decodeJSON(w, r, &body, false) {

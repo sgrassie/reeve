@@ -22,7 +22,7 @@ import WorktreesView from './components/WorktreesView.vue'
 import {
   forEachLimited, liveProtected, mergeSessionList, mostRecentlyUpdated, upsertConversation, withoutListed,
 } from './sidebarTree'
-import type { Checklist, Decision, SessionReport } from './api.generated'
+import type { Checklist, Decision, PRWatch, SessionReport } from './api.generated'
 import { mergeReports } from './projectChat'
 import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
@@ -57,6 +57,8 @@ const answering = ref(false)
 const checklist = ref<Checklist | null>(null)
 // Session updates for the project chat, when it is the open conversation.
 const reports = ref<SessionReport[]>([])
+// Pull requests watched for the open session.
+const prWatches = ref<PRWatch[]>([])
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
@@ -222,6 +224,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     checklist.value = detail.checklist ?? null
     void loadDecisions(id, version)
     if (detail.session.kind === 'project') void loadReports(detail.session.project_id, id, version)
+    else void loadPRWatches(id, version)
     const previous = new Map(runs.value.map(run => [run.id, run.status]))
     runs.value = detail.runs || []
     loadError.value = ''
@@ -235,6 +238,50 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     if (loading.value) loadError.value = (err as Error).message
     else report(err)
     loading.value = false
+  }
+}
+
+async function loadPRWatches(sessionId: string, version = contextVersion) {
+  try {
+    const list = await api.listPRWatches(sessionId)
+    if (version === contextVersion && activeSession.value?.id === sessionId) prWatches.value = list
+  } catch (err) {
+    if (version === contextVersion) report(err)
+  }
+}
+
+/** Turns pull request watching on or off for the active project. */
+async function setPRWatching(enabled: boolean) {
+  const project = activeProject.value
+  if (!project) return
+  try {
+    const updated = await api.setPRWatching(project.id, enabled)
+    projects.value = projects.value.map(p => p.id === updated.id ? updated : p)
+    if (activeProject.value?.id === updated.id) activeProject.value = updated
+    notify(enabled ? 'Pull request watching is on for this project.' : 'Pull request watching is off for this project.')
+  } catch (err) {
+    report(err)
+  }
+}
+
+async function watchPR(pr: string) {
+  const session = activeSession.value
+  if (!session) return
+  try {
+    await api.watchPR(session.id, pr)
+    await loadPRWatches(session.id)
+  } catch (err) {
+    report(err)
+  }
+}
+
+async function unwatchPR(watchId: string) {
+  const session = activeSession.value
+  try {
+    await api.unwatchPR(watchId)
+    if (session) await loadPRWatches(session.id)
+  } catch (err) {
+    report(err)
   }
 }
 
@@ -418,6 +465,10 @@ function attachSSE(sessionId: string) {
       applyAttention(env.payload as unknown as AttentionSnapshot)
       return
     }
+    if (env.type.startsWith('pr.')) {
+      if (activeSession.value && activeSession.value.kind !== 'project') void loadPRWatches(activeSession.value.id)
+      return
+    }
     if (env.type === 'report.created') {
       const next = env.payload as unknown as SessionReport
       if (activeSession.value?.kind === 'project' && next.project_id === activeSession.value.project_id) {
@@ -471,6 +522,7 @@ function resetSession() {
   decisions.value = []
   checklist.value = null
   reports.value = []
+  prWatches.value = []
   if (eventFlushRAF !== undefined) {
     window.cancelAnimationFrame(eventFlushRAF)
     eventFlushRAF = undefined
@@ -993,7 +1045,8 @@ onBeforeUnmount(() => {
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
           @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
-          :parent="parentSession" :forking="forking" :reports="reports" @open-session-id="openSessionById" @fork="forkSession()" @open-session="openConversation"
+          :parent="parentSession" :forking="forking" :reports="reports" @open-session-id="openSessionById"
+          :pr-watches="prWatches" @set-pr-watching="setPRWatching" @watch-pr="watchPR" @unwatch-pr="unwatchPR" @fork="forkSession()" @open-session="openConversation"
           :decisions="decisions" :answering="answering" :checklist="checklist" @answer="answerDecision"
           @open-project="showProjectBrowser = true" @notify="notify"
         />

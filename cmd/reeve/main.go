@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -27,6 +28,7 @@ import (
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/coordinator"
 	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/github"
 	"github.com/stuart/reeve/internal/gitwt"
 	"github.com/stuart/reeve/internal/models"
 	"github.com/stuart/reeve/internal/notify"
@@ -218,6 +220,8 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		coord.StartRetentionLoop(probeLoopCtx)
 		coord.SetNotifier(daemonNotifier(cfg))
 		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
+		coord.SetGitHub(daemonGitHub(cfg))
+		coord.StartPRWatcher(probeLoopCtx, cfg.GitHub.PollInterval())
 		httpSrv := &http.Server{
 			Handler:           newAPIHandler(cfg, coord, cwd, token),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -321,6 +325,8 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 	coord.StartRetentionLoop(ctx)
 	coord.SetNotifier(daemonNotifier(cfg))
 	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
+	coord.SetGitHub(daemonGitHub(cfg))
+	coord.StartPRWatcher(ctx, cfg.GitHub.PollInterval())
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -744,6 +750,8 @@ Scriptable commands (need a running reeved; all accept --json):
                                              this project's instructions, which every agent brief includes
   reeve chat [--wait] ["<message>"]          Talk to the project chat, the coordinator above this project's
                                              sessions; without a message, show recent session updates
+  reeve pr on|off|ls|watch|unwatch           Watch pull requests: wake a session on failing checks
+                                             and reviews (uses gh on this machine; per project)
   reeve decide <decision_id> <option>        Answer a question an agent asked (options from 1)
   reeve events [--session <id>] [--run <id>]
                                              Stream live events until interrupted
@@ -797,6 +805,18 @@ func logRequests(next http.Handler) http.Handler {
 }
 
 // daemonNotifier builds the notifiers [notify] in the global config turns on.
+// daemonGitHub reads pull requests with the gh named in the global config.
+// It only polls projects that opted in to watching.
+func daemonGitHub(cfg *config.Config) *github.GHClient {
+	path := cfg.GitHub.GH
+	if rest, ok := strings.CutPrefix(path, "~/"); ok {
+		if home, err := os.UserHomeDir(); err == nil {
+			path = filepath.Join(home, rest)
+		}
+	}
+	return &github.GHClient{Path: path}
+}
+
 func daemonNotifier(cfg *config.Config) notify.Notifier {
 	home, _ := os.UserHomeDir()
 	return notify.FromConfig(cfg.Notify, runtime.GOOS, home)

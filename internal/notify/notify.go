@@ -55,6 +55,7 @@ var reasonText = map[attention.Reason]string{
 	attention.RunFailed:    "a run failed",
 	attention.RateLimited:  "its quota limit was reached",
 	attention.PendingMerge: "a merge awaits your approval",
+	attention.PRReady:      "its pull request checks passed",
 }
 
 // Text is a one-line description such as "Fix login is waiting on you: a run failed".

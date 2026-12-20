@@ -24,10 +24,12 @@ const (
 	DraftMemory Reason = "draft_memory"
 	// DecisionOpen: an agent asked the user a question that has no answer yet.
 	DecisionOpen Reason = "decision_open"
+	// PRReady: a watched pull request's checks all passed.
+	PRReady Reason = "pr_ready"
 )
 
 // order fixes the order reasons are listed in.
-var order = []Reason{DecisionOpen, PendingMerge, RunFailed, RateLimited, DraftMemory}
+var order = []Reason{DecisionOpen, PendingMerge, PRReady, RunFailed, RateLimited, DraftMemory}
 
 // State is the overview bucket a session sits in. Projects carry no state.
 type State string
@@ -90,6 +92,8 @@ type Inputs struct {
 	BlockedPools map[string]bool
 	// OpenDecisions counts unanswered decisions per session ID.
 	OpenDecisions map[string]int
+	// ReadyPRs holds the session IDs whose watched pull request is green.
+	ReadyPRs map[string]bool
 }
 
 // Derive computes the attention snapshot.
@@ -146,6 +150,12 @@ func Derive(in Inputs) Snapshot {
 		}
 	}
 
+	for sessionID, ready := range in.ReadyPRs {
+		if _, known := sessionProject[sessionID]; known && ready {
+			add(sessionReasons, sessionID, PRReady)
+		}
+	}
+
 	for projectID, n := range in.DraftMemory {
 		if n > 0 {
 			add(projectReasons, projectID, DraftMemory)
@@ -173,7 +183,7 @@ func sessionState(reasons []Reason, working, resolved bool) State {
 	switch {
 	case slices.Contains(reasons, DecisionOpen) || slices.Contains(reasons, RunFailed) || slices.Contains(reasons, RateLimited):
 		return StateWaitingOnYou
-	case slices.Contains(reasons, PendingMerge):
+	case slices.Contains(reasons, PendingMerge) || slices.Contains(reasons, PRReady):
 		return StateReadyForReview
 	case working:
 		return StateWorking
