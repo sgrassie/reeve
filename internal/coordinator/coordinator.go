@@ -17,6 +17,7 @@ import (
 	"github.com/stuart/reeve/internal/gitwt"
 	"github.com/stuart/reeve/internal/mcpserver"
 	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/notify"
 	"github.com/stuart/reeve/internal/quota"
 	"github.com/stuart/reeve/internal/store"
 )
@@ -35,6 +36,7 @@ type Coordinator struct {
 	adapters map[string]adapter.AgentAdapter
 
 	mu             sync.RWMutex
+	notifier       notify.Notifier
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}

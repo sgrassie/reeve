@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/stuart/reeve/internal/attention"
+	"github.com/stuart/reeve/internal/notify"
 	"github.com/stuart/reeve/internal/store"
 )
 
@@ -104,6 +105,10 @@ func (c *Coordinator) StartAttentionWatcher(ctx context.Context, debounce, refre
 			if haveLast && snap.Equal(last) {
 				return
 			}
+			// The first snapshot is the state at startup, not news.
+			if haveLast {
+				c.notifyTransitions(ctx, notify.Transitions(last, snap))
+			}
 			last, haveLast = snap, true
 			c.bus.Publish("attention.changed", "", snap)
 		}
@@ -128,6 +133,39 @@ func (c *Coordinator) StartAttentionWatcher(ctx context.Context, debounce, refre
 				recompute()
 			case <-ticker.C:
 				recompute()
+			}
+		}
+	}()
+}
+
+// SetNotifier sets where the attention watcher sends notifications; nil
+// turns them off.
+func (c *Coordinator) SetNotifier(n notify.Notifier) {
+	c.mu.Lock()
+	c.notifier = n
+	c.mu.Unlock()
+}
+
+// notifyTransitions names each session and sends its notification in the
+// background, so a slow command or webhook never holds up the watcher.
+func (c *Coordinator) notifyTransitions(ctx context.Context, evs []notify.Event) {
+	c.mu.RLock()
+	n := c.notifier
+	c.mu.RUnlock()
+	if n == nil || len(evs) == 0 {
+		return
+	}
+	for i := range evs {
+		if sess, err := c.store.GetSession(ctx, evs[i].SessionID); err == nil {
+			evs[i].Title, evs[i].ProjectID = sess.Title, sess.ProjectID
+		}
+	}
+	go func() {
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+		defer cancel()
+		for _, e := range evs {
+			if err := n.Notify(sendCtx, e); err != nil {
+				slog.Warn("send notification", "session", e.SessionID, "err", err)
 			}
 		}
 	}()
