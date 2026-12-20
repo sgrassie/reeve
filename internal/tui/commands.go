@@ -37,7 +37,12 @@ func (m Model) fetchStateCmd() tea.Cmd {
 		if err != nil {
 			return stateSnapshotMsg{err: fmt.Errorf("list memory: %w", err)}
 		}
+		decisions, err := m.cl.SessionDecisions(m.ctx, m.session.ID, store.DecisionOpen)
+		if err != nil {
+			return stateSnapshotMsg{err: fmt.Errorf("list decisions: %w", err)}
+		}
 		return stateSnapshotMsg{
+			decisions:  decisions,
 			agents:     health.Fleet.Agents,
 			models:     health.Fleet.Models,
 			quotas:     health.Fleet.Quotas,
@@ -227,6 +232,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
 				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
 				"  /template [<name> [extra instructions...]]         List templates, or ask the orchestrator to run one",
+				"  /decide [<decision_id>] <option>                   Answer a question an agent asked (options from 1)",
 				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
 				"  /refresh                                           Reload state from daemon",
 			}, "\n"),
@@ -245,6 +251,9 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		name := fields[1]
 		extra := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0])), name))
 		return m, m.renderTemplateCmd(name, extra)
+
+	case "/decide":
+		return m.decide(fields[1:])
 
 	case "/resolve", "/reopen":
 		resolved := fields[0] == "/resolve"

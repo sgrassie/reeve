@@ -37,6 +37,7 @@ type fixture struct {
 	session *store.Session
 	repo    string
 	mock    *adapter.MockAdapter
+	st      *store.Store
 }
 
 // newFixture serves the real daemon API over HTTP with a mock orchestrator,
@@ -87,6 +88,7 @@ func newFixture(t *testing.T) *fixture {
 		session: sess,
 		repo:    repo,
 		mock:    mock,
+		st:      st,
 	}
 }
 
@@ -319,6 +321,58 @@ func TestSessionResolveAndReopen(t *testing.T) {
 		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
 			t.Fatalf("%v: err = %v, want usage error", args, err)
 		}
+	}
+}
+
+func TestDecideAnswersAndLsListsOpenDecisions(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	d, err := f.st.CreateDecision(ctx, &store.Decision{
+		ProjectID: f.session.ProjectID, SessionID: f.session.ID, Role: store.RoleOrchestrator, Question: "Which database?",
+		Options: []store.DecisionOption{{Label: "SQLite"}, {Label: "Postgres"}}, Recommended: 0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.app.Run(ctx, []string{"ls", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var listing Listing
+	if err := json.Unmarshal(f.out.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if len(listing.OpenDecisions) != 1 || listing.OpenDecisions[0].ID != d.ID {
+		t.Fatalf("open decisions = %+v", listing.OpenDecisions)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"ls"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"OPEN DECISIONS", d.ID, "Which database?", "1. SQLite (recommended)", "2. Postgres"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Fatalf("text ls lacks %q:\n%s", want, f.out)
+		}
+	}
+
+	for _, args := range [][]string{{"decide"}, {"decide", d.ID}, {"decide", d.ID, "x"}, {"decide", d.ID, "0"}} {
+		var exit *ExitError
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
+	}
+
+	f.out.Reset()
+	// Options are numbered from 1 for people.
+	if err := f.app.Run(ctx, []string{"decide", d.ID, "2", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var got store.Decision
+	if err := json.Unmarshal(f.out.Bytes(), &got); err != nil {
+		t.Fatalf("decide output: %v\n%s", err, f.out)
+	}
+	if got.Chosen == nil || *got.Chosen != 1 {
+		t.Fatalf("decision = %+v", got)
 	}
 }
 

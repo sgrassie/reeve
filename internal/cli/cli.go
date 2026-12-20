@@ -55,6 +55,8 @@ type Daemon interface {
 	StreamEvents(ctx context.Context, sessionID string) (<-chan events.Envelope, error)
 	GetSession(ctx context.Context, sessionID string) (*store.Session, []*store.Run, error)
 	ResolveSession(ctx context.Context, sessionID string, resolved bool) (*store.Session, error)
+	ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error)
+	AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error)
 	Attention(ctx context.Context) (attention.Snapshot, error)
 	ListTemplates(ctx context.Context, projectID string) ([]config.NamedTemplate, error)
 	RenderTemplate(ctx context.Context, projectID, name, extra, workspaceName string) (string, error)
@@ -71,7 +73,7 @@ type App struct {
 }
 
 // Commands lists the top-level commands App.Run handles.
-var Commands = []string{"ls", "session", "events", "prompt", "run", "wait", "template"}
+var Commands = []string{"ls", "session", "decide", "events", "prompt", "run", "wait", "template"}
 
 // Handles reports whether App.Run handles the top-level command.
 func Handles(command string) bool {
@@ -94,6 +96,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.ls(ctx, rest)
 	case "session":
 		return a.session(ctx, rest)
+	case "decide":
+		return a.decide(ctx, rest)
 	case "events":
 		return a.events(ctx, rest)
 	case "prompt":

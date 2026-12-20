@@ -75,6 +75,7 @@ type stateSnapshotMsg struct {
 	workspaces []*store.Workspace
 	merges     []*store.PendingMerge
 	memory     []*store.MemoryEntry
+	decisions  []*store.Decision
 	err        error
 }
 
@@ -177,8 +178,11 @@ type Model struct {
 	attention     attention.Snapshot
 	haveAttention bool
 	sessionTitles map[string]string
-	notifyMode    string
-	notifyOut     io.Writer
+	// decisions are this session's open decisions, oldest first.
+	decisions      []*store.Decision
+	shownDecisions map[string]bool
+	notifyMode     string
+	notifyOut      io.Writer
 }
 
 func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
@@ -286,6 +290,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.workspaces = msg.workspaces
 			m.merges = msg.merges
 			m.memory = msg.memory
+			m.applyDecisions(msg.decisions)
 			m.clampSelection()
 		}
 		return m, nil
@@ -308,7 +313,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.env.Type == "attention.changed" && m.missingAttentionTitles() {
 			cmds = append(cmds, m.fetchAttentionCmd())
 		}
-		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" {
+		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" ||
+			strings.HasPrefix(msg.env.Type, "decision.") {
 			cmds = append(cmds, m.fetchStateCmd())
 		}
 		return m, tea.Batch(cmds...)

@@ -287,6 +287,48 @@ func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model
 	return out.Session, nil
 }
 
+// ListDecisions lists a project's decisions, optionally by status.
+func (c *Client) ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error) {
+	var out struct {
+		Decisions []*store.Decision `json:"decisions"`
+	}
+	path := "/api/v1/decisions?project_id=" + url.QueryEscape(projectID)
+	if status != "" {
+		path += "&status=" + url.QueryEscape(status)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Decisions, nil
+}
+
+// SessionDecisions lists one session's decisions, optionally by status.
+func (c *Client) SessionDecisions(ctx context.Context, sessionID, status string) ([]*store.Decision, error) {
+	var out struct {
+		Decisions []*store.Decision `json:"decisions"`
+	}
+	path := "/api/v1/decisions?session_id=" + url.QueryEscape(sessionID)
+	if status != "" {
+		path += "&status=" + url.QueryEscape(status)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Decisions, nil
+}
+
+// AnswerDecision answers a decision with the option at index option.
+func (c *Client) AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error) {
+	var out struct {
+		Decision *store.Decision `json:"decision"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/decisions/"+url.PathEscape(decisionID)+"/answer", map[string]any{"option": option}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Decision, nil
+}
+
 // ResolveSession marks a session resolved, or reopens it.
 func (c *Client) ResolveSession(ctx context.Context, sessionID string, resolved bool) (*store.Session, error) {
 	var out struct {
