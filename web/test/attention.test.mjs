@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, reasonLabel, shouldNotify,
+  attentionBadge, attentionSummary, newlyFlagged, nextAttentionTarget, notificationsEnabled, reasonLabel, sessionIndicator, shouldNotify,
 } from '../src/attention.ts'
 
 const flag = (...reasons) => ({ needs_attention: reasons.length > 0, reasons })
@@ -70,4 +70,17 @@ test('notifications are only on while the browser still grants permission', () =
   assert.equal(notificationsEnabled(on, 'default'), false)
   assert.equal(notificationsEnabled(on, 'unsupported'), false)
   assert.equal(notificationsEnabled({ getItem: () => 'off' }, 'granted'), false)
+})
+
+test('describes each session state for the sidebar, leaving idle sessions plain', () => {
+  const st = (state, ...reasons) => ({ needs_attention: reasons.length > 0, reasons, state })
+  assert.deepEqual(sessionIndicator(st('waiting_on_you', 'run_failed')), { state: 'waiting_on_you', label: 'Waiting on you: Run failed' })
+  assert.deepEqual(sessionIndicator(st('ready_for_review', 'pending_merge')), { state: 'ready_for_review', label: 'Ready for review: Merge awaiting approval' })
+  assert.deepEqual(sessionIndicator(st('working')), { state: 'working', label: 'Working' })
+  assert.deepEqual(sessionIndicator(st('resolved')), { state: 'resolved', label: 'Resolved' })
+  assert.equal(sessionIndicator(st('idle')), null)
+  assert.equal(sessionIndicator(undefined), null)
+  // An older daemon sends no state: fall back to the attention flag.
+  assert.deepEqual(sessionIndicator(flag('run_failed')), { state: 'waiting_on_you', label: 'Waiting on you: Run failed' })
+  assert.equal(sessionIndicator(flag()), null)
 })

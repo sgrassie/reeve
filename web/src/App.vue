@@ -543,6 +543,23 @@ function createInProject(project: Project) {
     : { projectDir: project.root_path, orchestrator: project.default_orchestrator })
 }
 
+async function resolveSession(resolved: boolean) {
+  const session = activeSession.value
+  if (!session) return
+  try {
+    const updated = await api.resolveSession(session.id, resolved)
+    noteLocalMutation(updated.project_id)
+    sessionsByProject.value = {
+      ...sessionsByProject.value,
+      [updated.project_id]: (sessionsByProject.value[updated.project_id] || []).map(s => s.id === updated.id ? updated : s),
+    }
+    if (activeSession.value?.id === updated.id) activeSession.value = updated
+    notify(updated.resolved ? 'Conversation resolved.' : 'Conversation reopened.')
+  } catch (err) {
+    report(err)
+  }
+}
+
 async function switchOrchestrator(agent: string, model: string) {
   const session = activeSession.value
   if (!session || switching.value) return
@@ -852,7 +869,7 @@ onBeforeUnmount(() => {
           v-show="activeTab === 'console'" :project="activeProject" :session="activeSession" :runs="runs"
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
-          @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator"
+          @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
           @open-project="showProjectBrowser = true" @notify="notify"
         />
 

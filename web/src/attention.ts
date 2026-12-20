@@ -3,9 +3,13 @@
 
 export type AttentionReason = 'pending_merge' | 'run_failed' | 'rate_limited' | 'draft_memory' | string
 
+export type SessionState = 'waiting_on_you' | 'ready_for_review' | 'working' | 'resolved' | 'idle'
+
 export interface AttentionStatus {
   needs_attention: boolean
   reasons: AttentionReason[]
+  // Set for sessions only.
+  state?: SessionState
 }
 
 export interface AttentionSnapshot {
@@ -28,6 +32,29 @@ export function reasonLabel(reason: AttentionReason): string {
 
 export function attentionSummary(status: AttentionStatus | undefined): string {
   return status?.needs_attention ? status.reasons.map(reasonLabel).join(' · ') : ''
+}
+
+export interface SessionIndicator {
+  state: Exclude<SessionState, 'idle'>
+  label: string
+}
+
+const stateLabels: Record<SessionIndicator['state'], string> = {
+  waiting_on_you: 'Waiting on you',
+  ready_for_review: 'Ready for review',
+  working: 'Working',
+  resolved: 'Resolved',
+}
+
+// sessionIndicator says which state marker a session shows in the sidebar,
+// or null for an idle session. A daemon that predates session states sends
+// only the attention flag, so a flagged session counts as waiting on you.
+export function sessionIndicator(status: AttentionStatus | undefined): SessionIndicator | null {
+  if (!status) return null
+  const state = status.state ?? (status.needs_attention ? 'waiting_on_you' : 'idle')
+  if (state === 'idle') return null
+  const reasons = status.reasons.map(reasonLabel).join(' · ')
+  return { state, label: reasons ? `${stateLabels[state]}: ${reasons}` : stateLabels[state] }
 }
 
 function flagged(statuses: Record<string, AttentionStatus> | undefined, id: string): boolean {
