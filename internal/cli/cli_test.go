@@ -697,40 +697,6 @@ func TestChatTalksToTheProjectCoordinator(t *testing.T) {
 	}
 }
 
-func TestChatChoosesOrchestratorAndModel(t *testing.T) {
-	f := newFixture(t)
-	ctx := context.Background()
-
-	if err := f.app.Run(ctx, []string{"chat", "--orchestrator", "claude", "--model", "claude-fable-5-2", "--json"}); err != nil {
-		t.Fatal(err)
-	}
-	var out struct {
-		Session *store.Session `json:"session"`
-	}
-	if err := json.Unmarshal(f.out.Bytes(), &out); err != nil {
-		t.Fatalf("chat json = %v\n%s", err, f.out)
-	}
-	if out.Session == nil || out.Session.OrchestratorAgent != "claude" || out.Session.OrchestratorModel != "claude-fable-5-2" {
-		t.Fatalf("session = %+v", out.Session)
-	}
-
-	f.out.Reset()
-	if err := f.app.Run(ctx, []string{"chat", "--model", "claude-other", "--json"}); err != nil {
-		t.Fatal(err)
-	}
-	out.Session = nil
-	if err := json.Unmarshal(f.out.Bytes(), &out); err != nil {
-		t.Fatalf("chat json = %v\n%s", err, f.out)
-	}
-	if out.Session == nil || out.Session.OrchestratorAgent != "claude" || out.Session.OrchestratorModel != "claude-other" {
-		t.Fatalf("session = %+v", out.Session)
-	}
-
-	if err := f.app.Run(ctx, []string{"chat", "--orchestrator", "missing"}); err == nil {
-		t.Fatal("expected unknown orchestrator error")
-	}
-}
-
 func TestChatSelectsOrchestratorAndModel(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -755,6 +721,10 @@ func TestChatSelectsOrchestratorAndModel(t *testing.T) {
 	}
 	if chat.OrchestratorAgent != "claude" || chat.OrchestratorModel != "custom-model" {
 		t.Fatalf("model-only switch = %s/%s, want claude/custom-model", chat.OrchestratorAgent, chat.OrchestratorModel)
+	}
+
+	if err := f.app.Run(ctx, []string{"chat", "--orchestrator", "missing"}); err == nil {
+		t.Fatal("expected an error for an unknown orchestrator")
 	}
 }
 
