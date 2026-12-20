@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -23,6 +24,7 @@ type Listing struct {
 	ActiveRuns      []*store.Run          `json:"active_runs"`
 	LockedWorktrees []*store.Workspace    `json:"locked_worktrees"`
 	PendingMerges   []*store.PendingMerge `json:"pending_merges"`
+	OpenDecisions   []*store.Decision     `json:"open_decisions"`
 }
 
 // ListedSession is a session with its overview state, flattened into one
@@ -66,6 +68,7 @@ func (a *App) ls(ctx context.Context, args []string) error {
 		ActiveRuns:      []*store.Run{},
 		LockedWorktrees: []*store.Workspace{},
 		PendingMerges:   []*store.PendingMerge{},
+		OpenDecisions:   []*store.Decision{},
 	}
 	snap, err := a.Daemon.Attention(ctx)
 	if err != nil {
@@ -95,6 +98,11 @@ func (a *App) ls(ctx context.Context, args []string) error {
 			return err
 		}
 		listing.PendingMerges = append(listing.PendingMerges, merges...)
+		decisions, err := a.Daemon.ListDecisions(ctx, proj.ID, store.DecisionOpen)
+		if err != nil {
+			return err
+		}
+		listing.OpenDecisions = append(listing.OpenDecisions, decisions...)
 	}
 	runs, err := a.Daemon.ListActiveRuns(ctx)
 	if err != nil {
@@ -187,7 +195,25 @@ func writeListing(w io.Writer, l Listing) error {
 	for _, m := range l.PendingMerges {
 		fmt.Fprintf(tw, "  %s\t%s\tworkspace %s\n", m.ID, m.Strategy, m.WorkspaceID)
 	}
-	return tw.Flush()
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	fmt.Fprintln(w, "\nOPEN DECISIONS")
+	if len(l.OpenDecisions) == 0 {
+		fmt.Fprintln(w, "  (none)")
+	}
+	for _, d := range l.OpenDecisions {
+		fmt.Fprintf(w, "  %s  session %s\n    %s\n", d.ID, d.SessionID, d.Question)
+		for i, o := range d.Options {
+			rec := ""
+			if i == d.Recommended {
+				rec = " (recommended)"
+			}
+			fmt.Fprintf(w, "    %d. %s%s\n", i+1, o.Label, rec)
+		}
+	}
+	fmt.Fprintln(w, "  Answer with: reeve decide <decision_id> <option number>")
+	return nil
 }
 
 // --- session ---
@@ -227,6 +253,35 @@ func (a *App) session(ctx context.Context, args []string) error {
 		verb = "resolved"
 	}
 	_, err = fmt.Fprintf(a.Out, "%s %s\n", verb, sess.ID)
+	return err
+}
+
+// --- decide ---
+
+const decideUsage = "usage: reeve decide <decision_id> <option number, from 1> [--json]"
+
+func (a *App) decide(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("decide", flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the decision as JSON")
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(positional) != 2 {
+		return usageError(decideUsage)
+	}
+	n, err := strconv.Atoi(positional[1])
+	if err != nil || n < 1 {
+		return usageError(decideUsage)
+	}
+	d, err := a.Daemon.AnswerDecision(ctx, positional[0], n-1)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.Out, d)
+	}
+	_, err = fmt.Fprintf(a.Out, "answered %s: %s\n", d.ID, d.Options[*d.Chosen].Label)
 	return err
 }
 

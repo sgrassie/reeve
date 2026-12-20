@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
 import { insertTemplatePrompt, templateLabel } from '../templates'
+import { describeDecision } from '../decisions'
+import type { Decision } from '../api.generated'
 import type {
   AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope, WorkflowTemplate,
 } from '../types'
@@ -24,6 +26,8 @@ const props = defineProps<{
   loading: boolean
   loadError: string
   switching: boolean
+  decisions?: Decision[]
+  answering?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -32,6 +36,7 @@ const emit = defineEmits<{
   notify: [text: string, kind?: 'info' | 'error']
   switchOrchestrator: [agent: string, model: string]
   resolve: [resolved: boolean]
+  answer: [decisionId: string, option: number]
   openProject: []
 }>()
 
@@ -382,6 +387,22 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 
       <div class="compose-area">
         <button v-if="!following" type="button" class="jump-latest" @click="goLatest"><AppIcon name="arrowDown" :size="15" /> Latest</button>
+        <section
+          v-for="d in decisions || []" :key="d.id" class="decision-card" role="group" :aria-labelledby="`question-${d.id}`"
+        >
+          <p class="decision-asker">{{ describeDecision(d).asker }}</p>
+          <h2 :id="`question-${d.id}`" class="decision-question">{{ d.question }}</h2>
+          <div class="decision-options">
+            <button
+              v-for="o in describeDecision(d).options" :key="o.index" type="button" class="decision-option"
+              :class="{ recommended: o.recommended }" :disabled="answering" @click="emit('answer', d.id, o.index)"
+            >
+              <span class="decision-label">{{ o.label }}<span v-if="o.recommended" class="decision-rec">Recommended</span></span>
+              <span v-if="o.consequence" class="decision-consequence">{{ o.consequence }}</span>
+            </button>
+          </div>
+          <p class="decision-note">{{ describeDecision(d).note }}</p>
+        </section>
         <div class="composer">
           <textarea
             ref="promptField" v-model="prompt" rows="2" aria-label="Message"
@@ -578,6 +599,16 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .answer { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .working { margin: 0; color: var(--text-muted); font-size: 13px; }
 .compose-area { position: relative; width: min(100%, 790px); margin-inline: auto; padding: 8px clamp(14px, 3.5vw, 40px) 19px; }
+.decision-card { border: 1px solid var(--amber); border-radius: 12px; background: var(--amber-bg); padding: 12px 13px; margin-bottom: 10px; }
+.decision-asker { margin: 0 0 2px; font-size: 12px; color: var(--text-muted); }
+.decision-question { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
+.decision-options { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.decision-option { display: grid; gap: 3px; text-align: left; padding: 8px 10px; background: var(--bg-elev); }
+.decision-option.recommended { border-color: var(--primary); }
+.decision-label { font-weight: 600; display: flex; align-items: center; gap: 6px; }
+.decision-rec { font-size: 11px; font-weight: 600; color: var(--primary); }
+.decision-consequence { font-size: 12.5px; color: var(--text-muted); }
+.decision-note { margin: 8px 0 0; font-size: 12px; color: var(--text-muted); }
 .composer { border: 1px solid var(--border-strong); border-radius: 12px; background: var(--bg-elev); }
 .composer:focus-within { border-color: var(--primary); }
 .composer textarea { background: transparent; border: 0; display: block; width: 100%; resize: vertical; min-height: 58px; max-height: 32vh; padding: 12px 13px 3px; }

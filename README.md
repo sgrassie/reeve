@@ -36,6 +36,8 @@ Workspaces are decoupled from agent runs. Parallel workers get separate git work
 
 Shared project memory lives in pure-Go SQLite (`modernc.org/sqlite`) with FTS5 full-text search and is exposed via MCP (`memory_search`, `memory_get`, `memory_list`, `memory_put`, `memory_promote`). Worker writes default to `draft`; only the active orchestrator or the user can promote entries to `canonical`. Because smaller or local models do not always remember to call a memory tool, a byte-budgeted brief of canonical entries is also injected passively at worker startup.
 
+Agents can put a decision to you with the `ask_user` MCP tool: a question, two to four options, a recommendation and whether the step can be undone. The session shows as waiting on you, the Web UI shows a card with a button per option, and the TUI shows it in the transcript (`/decide 2` answers it). If the step is reversible the agent carries on with its recommendation; otherwise it stops. Your answer starts an orchestrator turn that tells it what you chose, or follows the current turn if one is running.
+
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
 
 ## Remote daemons over SSH
@@ -126,6 +128,9 @@ These commands drive a running `reeved` over its HTTP/SSE API, so they suit shel
 # Sessions with their state, active runs, locked worktrees and pending merges for the current project (--all for every project)
 reeve ls --json
 
+# Answer a question an agent asked (options are numbered from 1)
+reeve decide dec_123 2
+
 # Mark a session resolved, or reopen it
 reeve session resolve ses_123
 reeve session reopen ses_123
@@ -147,8 +152,9 @@ reeve wait run_123 --timeout 5m
 
 | `--json` output | Shape |
 | --- | --- |
-| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved` or `idle` |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...], "open_decisions": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved` or `idle` |
 | `session resolve`, `session reopen` | The session object |
+| `decide` | The answered decision |
 | `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
 | `prompt` | The run object; with `--wait`, the finished run |
 | `run read` | The run object; with `--events`, an array of `run_events` rows |

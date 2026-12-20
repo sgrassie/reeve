@@ -26,6 +26,7 @@ var reasonLabels = map[attention.Reason]string{
 	attention.RunFailed:    "run failed",
 	attention.RateLimited:  "quota limit reached",
 	attention.DraftMemory:  "draft memory to review",
+	attention.DecisionOpen: "question awaiting your answer",
 }
 
 func describeReasons(reasons []attention.Reason) string {

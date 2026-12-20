@@ -47,6 +47,9 @@ func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string)
 	return nil, nil
 }
 func (stubControlPlane) CancelRun(context.Context, string) error { return nil }
+func (stubControlPlane) AskUser(context.Context, RunScope, AskUserInput) (*store.Decision, error) {
+	return &store.Decision{ID: "dec_stub", Status: store.DecisionOpen}, nil
+}
 func (stubControlPlane) ListWorkspaces(context.Context, string) ([]*store.Workspace, error) {
 	return nil, nil
 }
@@ -461,5 +464,67 @@ func TestModelToolsForWorkers(t *testing.T) {
 	}
 	if plane.gotScope.RunID != "run_w" {
 		t.Errorf("model_map scope came from arguments, not the token: %+v", plane.gotScope)
+	}
+}
+
+type askPlane struct {
+	stubControlPlane
+	gotScope RunScope
+	gotIn    AskUserInput
+}
+
+func (p *askPlane) AskUser(_ context.Context, scope RunScope, in AskUserInput) (*store.Decision, error) {
+	p.gotScope, p.gotIn = scope, in
+	return &store.Decision{ID: "dec_1", Question: in.Question, Reversible: in.Reversible, Status: store.DecisionOpen}, nil
+}
+
+func TestAskUserIsOfferedToEveryRoleAndUsesTheTokenScope(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	for _, role := range []string{store.RoleWorker, store.RoleOrchestrator} {
+		plane := &askPlane{}
+		m := New(st, plane)
+		tok := m.RegisterRun(RunScope{ProjectID: "p1", SessionID: "s1", RunID: "run_" + role, AgentID: "codex", Role: role})
+		srv, _ := m.ScopedServer(tok)
+		sess := connectInMemory(t, srv)
+		for _, reversible := range []bool{true, false} {
+			res, err := sess.CallTool(ctx, &mcp.CallToolParams{Name: "ask_user", Arguments: map[string]any{
+				"question":    "Which database?",
+				"options":     []map[string]any{{"label": "SQLite"}, {"label": "Postgres", "consequence": "Needs a server"}},
+				"recommended": 0,
+				"reversible":  reversible,
+			}})
+			if err != nil || res.IsError {
+				t.Fatalf("%s ask_user: %v %v", role, res, err)
+			}
+			if plane.gotScope.RunID != "run_"+role || plane.gotScope.SessionID != "s1" {
+				t.Fatalf("scope = %+v", plane.gotScope)
+			}
+			if len(plane.gotIn.Options) != 2 || plane.gotIn.Options[1].Consequence != "Needs a server" {
+				t.Fatalf("input = %+v", plane.gotIn)
+			}
+			text := res.Content[0].(*mcp.TextContent).Text
+			var out struct {
+				DecisionID string `json:"decision_id"`
+				Guidance   string `json:"guidance"`
+			}
+			if err := json.Unmarshal([]byte(text), &out); err != nil {
+				t.Fatalf("result %q: %v", text, err)
+			}
+			if out.DecisionID != "dec_1" {
+				t.Fatalf("result = %+v", out)
+			}
+			wantWord := "Stop"
+			if reversible {
+				wantWord = "Carry on"
+			}
+			if !strings.Contains(out.Guidance, wantWord) {
+				t.Fatalf("reversible=%v guidance %q lacks %q", reversible, out.Guidance, wantWord)
+			}
+		}
 	}
 }

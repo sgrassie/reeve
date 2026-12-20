@@ -735,6 +735,7 @@ Usage:
 Scriptable commands (need a running reeved; all accept --json):
   reeve ls [--all]                          Sessions, active runs, locked worktrees and pending merges
   reeve session resolve|reopen <session_id> Mark a session resolved, or reopen it
+  reeve decide <decision_id> <option>        Answer a question an agent asked (options from 1)
   reeve events [--session <id>] [--run <id>]
                                              Stream live events until interrupted
   reeve prompt --session <id> [--wait] [--timeout 5m] "<message>"

@@ -210,3 +210,25 @@ ALTER TABLE runs ADD COLUMN escalated_at TEXT;
 const schemaV6 = `
 ALTER TABLE sessions ADD COLUMN resolved INTEGER NOT NULL DEFAULT 0;
 `
+
+const schemaV7 = `
+CREATE TABLE IF NOT EXISTS decisions (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    run_id       TEXT NOT NULL DEFAULT '',
+    agent_id     TEXT NOT NULL DEFAULT '',
+    role         TEXT NOT NULL,
+    question     TEXT NOT NULL,
+    options_json TEXT NOT NULL,
+    recommended  INTEGER NOT NULL,
+    reversible   INTEGER NOT NULL DEFAULT 0,
+    status       TEXT NOT NULL,
+    chosen       INTEGER,
+    created_at   TEXT NOT NULL,
+    answered_at  TEXT,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_session_status ON decisions(session_id, status);
+CREATE INDEX IF NOT EXISTS idx_decisions_project_status ON decisions(project_id, status);
+`

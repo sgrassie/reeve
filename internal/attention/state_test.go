@@ -140,3 +140,22 @@ func TestSnapshotsDifferWhenOnlyStateChanges(t *testing.T) {
 		t.Fatal("snapshots with different states compare equal")
 	}
 }
+
+func TestOpenDecisionPutsTheSessionWaitingOnYou(t *testing.T) {
+	snap := Derive(Inputs{
+		Sessions: []*store.Session{session("s1", "p1", "claude")},
+		Runs:     []*store.Run{orchestratorRun("r1", "s1", store.RunRunning, 0, nil)},
+		// A decision from a session that is not listed is ignored.
+		OpenDecisions: map[string]int{"s1": 1, "gone": 2},
+	})
+	got := snap.Sessions["s1"]
+	if got.State != StateWaitingOnYou || !got.NeedsAttention || len(got.Reasons) != 1 || got.Reasons[0] != DecisionOpen {
+		t.Fatalf("session = %+v", got)
+	}
+	if p := snap.Projects["p1"]; len(p.Reasons) != 1 || p.Reasons[0] != DecisionOpen {
+		t.Fatalf("project = %+v", p)
+	}
+	if _, ok := snap.Sessions["gone"]; ok {
+		t.Fatal("unknown session listed")
+	}
+}

@@ -463,6 +463,38 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
 }
 
+func (s *Server) handleListDecisions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.DecisionFilter{SessionID: q.Get("session_id"), ProjectID: q.Get("project_id"), Status: q.Get("status")}
+	if f.SessionID == "" && f.ProjectID == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("session_id or project_id is required"))
+		return
+	}
+	if f.Status != "" && f.Status != store.DecisionOpen && f.Status != store.DecisionAnswered {
+		writeErr(w, http.StatusBadRequest, fmt.Errorf("status must be %s or %s", store.DecisionOpen, store.DecisionAnswered))
+		return
+	}
+	list, err := s.coord.ListDecisions(r.Context(), f)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, DecisionListResponse{Decisions: nonNil(list)})
+}
+
+func (s *Server) handleAnswerDecision(w http.ResponseWriter, r *http.Request) {
+	var body AnswerDecisionRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	d, err := s.coord.AnswerDecision(r.Context(), r.PathValue("id"), body.Option)
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, DecisionResponse{Decision: d})
+}
+
 func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
 	var body ResolveSessionRequest
 	if !decodeJSON(w, r, &body, false) {

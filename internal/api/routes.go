@@ -70,6 +70,10 @@ func (s *Server) apiRoutes() []route {
 		r("GET", "/api/v1/sessions/{id}", "Get a session and its runs", nil, typeOf[SessionDetailResponse](), s.handleGetSession),
 		r("POST", "/api/v1/sessions/{id}/recommend", "Recommend agents for a task", typeOf[PromptRequest](), typeOf[coordinator.Recommendation](), s.handleRecommend),
 		r("POST", "/api/v1/sessions/{id}/prompt", "Send a prompt to the orchestrator and wait for the run", typeOf[PromptRequest](), typeOf[RunResponse](), s.handleSendPrompt),
+		r("GET", "/api/v1/decisions", "List decisions agents put to the user", nil, typeOf[DecisionListResponse](), s.handleListDecisions,
+			query(q("session_id", "Only this session's decisions"), q("project_id", "Only this project's decisions"),
+				q("status", "open or answered"))),
+		r("POST", "/api/v1/decisions/{id}/answer", "Answer a decision; the orchestrator hears it on its next turn", typeOf[AnswerDecisionRequest](), typeOf[DecisionResponse](), s.handleAnswerDecision),
 		r("POST", "/api/v1/sessions/{id}/resolve", "Mark a session resolved, or reopen it", typeOf[ResolveSessionRequest](), typeOf[SessionResponse](), s.handleResolveSession),
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 
