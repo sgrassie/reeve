@@ -54,6 +54,15 @@ type Coordinator struct {
 	runs         sync.WaitGroup
 	shuttingDown bool
 
+	// Live model discovery is cached per agent and refreshed in the
+	// background. discoveries tracks those refresh goroutines.
+	modelDiscoveryMu      sync.Mutex
+	modelDiscovery        map[string]*modelDiscoveryCache
+	modelDiscoveryClosed  bool
+	modelDiscoveryTTL     time.Duration
+	modelDiscoveryTimeout time.Duration
+	discoveries           sync.WaitGroup
+
 	// workerSlots caps concurrently executing worker runs. Orchestrator runs are
 	// not capped: they may block on synchronous delegations, so capping them
 	// could deadlock.
@@ -100,6 +109,10 @@ func New(
 		activeSessions:   make(map[string]struct{}),
 		attachedSessions: make(map[string]attachedSession),
 		projectMergeMu:   make(map[string]*sync.Mutex),
+		modelDiscovery:   make(map[string]*modelDiscoveryCache),
+		// Overridable in tests.
+		modelDiscoveryTTL:     defaultModelDiscoveryTTL,
+		modelDiscoveryTimeout: defaultModelDiscoveryTimeout,
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	if st != nil && bus != nil {
@@ -507,7 +520,13 @@ func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
 		status := a.Health(ctx)
 		settings := c.cfg.Agents[a.ID()]
 		status.DefaultModel = settings.DefaultModel
-		status.ModelChoices = settings.ModelChoices
+		var discovered []string
+		if status.Installed && !settings.DisableModelDiscovery {
+			if lister, ok := a.(adapter.ModelLister); ok {
+				discovered = c.discoveredModelChoices(a.ID(), lister)
+			}
+		}
+		status.ModelChoices = mergeModelChoices(settings.ModelChoices, discovered)
 		fleet.Agents = append(fleet.Agents, status)
 	}
 	if c.quota != nil {

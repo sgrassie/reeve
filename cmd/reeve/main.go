@@ -751,7 +751,8 @@ Scriptable commands (need a running reeved; all accept --json):
                                              Start a side quest, or fork from a checkpoint into a new worktree
   reeve instructions show|edit|history      Show, edit ($EDITOR, or --file <path>|-) or list versions of
                                              this project's instructions, which every agent brief includes
-  reeve chat [--wait] ["<message>"]          Talk to the project chat, the coordinator above this project's
+  reeve chat [--orchestrator <agent>] [--model <model-id>] [--wait] ["<message>"]
+                                             Talk to the project chat, the coordinator above this project's
                                              sessions; without a message, show recent session updates
   reeve pr on|off|ls|watch|unwatch           Watch pull requests: wake a session on failing checks
                                              and reviews (uses gh on this machine; per project)

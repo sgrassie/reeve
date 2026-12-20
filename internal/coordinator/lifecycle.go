@@ -20,12 +20,16 @@ import (
 func (c *Coordinator) Shutdown(ctx context.Context) error {
 	c.mu.Lock()
 	c.shuttingDown = true
-	c.mu.Unlock()
 	c.baseCancel()
+	c.mu.Unlock()
+	c.modelDiscoveryMu.Lock()
+	c.modelDiscoveryClosed = true
+	c.modelDiscoveryMu.Unlock()
 
 	done := make(chan struct{})
 	go func() {
 		c.runs.Wait()
+		c.discoveries.Wait()
 		close(done)
 	}()
 	select {

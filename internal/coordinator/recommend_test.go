@@ -68,6 +68,46 @@ func TestRecommendAgentRanksConfiguredInstalledOptions(t *testing.T) {
 	}
 }
 
+func TestRecommendAgentIgnoresDiscoveredModels(t *testing.T) {
+	ctx := context.Background()
+	c, project, _ := newTestCoordinator(t, 1, adapter.NewMock("codex", "codex-sub", nil))
+	settings := c.cfg.Agents["codex"]
+	settings.DefaultModel = "main"
+	settings.ModelChoices = []string{"specialist"}
+	c.cfg.Agents["codex"] = settings
+	lister := &fakeModelLister{id: "codex", installed: true}
+	lister.setList(func(context.Context) ([]string, error) {
+		return []string{"discovered-a", "discovered-b"}, nil
+	})
+	c.RegisterAdapter(lister)
+	waitFor(t, func() bool {
+		fleet, err := c.Fleet(ctx)
+		if err != nil {
+			return false
+		}
+		for _, agent := range fleet.Agents {
+			if agent.AgentID == "codex" {
+				return slices.Contains(agent.ModelChoices, "discovered-a")
+			}
+		}
+		return false
+	})
+	result, err := c.RecommendAgent(ctx, project.ID, "Add tests for the parser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var models []string
+	for _, candidate := range result.Candidates {
+		if candidate.AgentID == "codex" {
+			models = append(models, candidate.Model)
+		}
+	}
+	slices.Sort(models)
+	if !slices.Equal(models, []string{"main", "specialist"}) {
+		t.Fatalf("recommendation candidates = %v, want configured models only", models)
+	}
+}
+
 func TestRecommendAgentUsesRelevantProjectHistoryAndQuota(t *testing.T) {
 	ctx := context.Background()
 	c, project, session := newTestCoordinator(t, 1, adapter.NewMock("codex", "codex-sub", nil))

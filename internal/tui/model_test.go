@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -441,6 +442,72 @@ func TestTUIOrchestratorModalSelectsAndClearsModel(t *testing.T) {
 	m = runCmd(t, updated.(Model), cmd)
 	if m.session.OrchestratorModel != "" || !strings.Contains(m.View(), "orch:claude/CLI default") {
 		t.Fatalf("expected cleared selection to display CLI default, got %q", m.session.OrchestratorModel)
+	}
+}
+
+func TestTUIOrchestratorModelSuggestionsScrollAndFilter(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	updated, _ := m.Update(m.fetchStateCmd()())
+	m = updated.(Model)
+	if len(m.agents) == 0 {
+		t.Fatalf("expected agent health in state")
+	}
+	choices := make([]string, 0, 10)
+	for i := 1; i <= 10; i++ {
+		choices = append(choices, fmt.Sprintf("claude-discovered-%02d", i))
+	}
+	for i := range m.agents {
+		if m.agents[i].AgentID == "claude" {
+			m.agents[i].ModelChoices = choices
+		}
+	}
+
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlO})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+
+	view := m.View()
+	if !strings.Contains(view, "claude-discovered-01") || !strings.Contains(view, "claude-discovered-06") {
+		t.Fatalf("expected first window of suggestions:\n%s", view)
+	}
+	if strings.Contains(view, "claude-discovered-07") || !strings.Contains(view, "1–6 of 10") {
+		t.Fatalf("expected suggestions to be windowed at six rows:\n%s", view)
+	}
+
+	for i := 0; i < 7; i++ {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		m = updated.(Model)
+	}
+	view = m.View()
+	if !strings.Contains(view, "claude-discovered-07") || strings.Contains(view, "claude-discovered-01") || !strings.Contains(view, "2–7 of 10") {
+		t.Fatalf("expected Down to scroll the suggestion window:\n%s", view)
+	}
+
+	m.orchestratorModelInput.SetValue("03")
+	m.syncOrchestratorSuggestionOffset("claude")
+	view = m.View()
+	if !strings.Contains(view, "claude-discovered-03") || !strings.Contains(view, "1 of 10 models match") {
+		t.Fatalf("expected filter to narrow suggestions:\n%s", view)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = updated.(Model)
+	if m.orchestratorModelInput.Value() != "claude-discovered-03" {
+		t.Fatalf("expected filtered suggestion to be selected, got %q", m.orchestratorModelInput.Value())
+	}
+
+	m.orchestratorModelInput.SetValue("no-such-model")
+	m.syncOrchestratorSuggestionOffset("claude")
+	if view := m.View(); !strings.Contains(view, "No matching models") {
+		t.Fatalf("expected empty-filter hint:\n%s", view)
+	}
+
+	m.orchestratorModelInput.SetValue("claude-discovered-03")
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = runCmd(t, updated.(Model), cmd)
+	if m.session.OrchestratorModel != "claude-discovered-03" {
+		t.Fatalf("expected discovered model to be applied, got %q", m.session.OrchestratorModel)
 	}
 }
 

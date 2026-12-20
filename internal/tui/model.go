@@ -135,14 +135,15 @@ type Model struct {
 	drawerTab  drawerTab
 	selected   int
 
-	modal                    modalKind
-	modalChoices             []string
-	modalChoiceIdx           int
-	orchestratorEditingModel bool
-	orchestratorModelInput   textinput.Model
-	handoffWS                *store.Workspace
-	handoffInput             textinput.Model
-	handoffSelecting         bool // true = picking agent, false = typing instruction
+	modal                        modalKind
+	modalChoices                 []string
+	modalChoiceIdx               int
+	orchestratorEditingModel     bool
+	orchestratorModelInput       textinput.Model
+	orchestratorSuggestionOffset int
+	handoffWS                    *store.Workspace
+	handoffInput                 textinput.Model
+	handoffSelecting             bool // true = picking agent, false = typing instruction
 
 	promptInput textinput.Model
 	viewport    viewport.Model
@@ -669,6 +670,7 @@ func (m *Model) openOrchestratorModal() {
 	m.modalChoices = choices
 	m.modalChoiceIdx = idx
 	m.orchestratorEditingModel = false
+	m.orchestratorSuggestionOffset = 0
 	m.promptInput.Blur()
 }
 
@@ -734,6 +736,8 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				}
 				m.orchestratorModelInput.CursorEnd()
 				m.orchestratorModelInput.Placeholder = m.orchestratorDefaultModel(agent)
+				m.orchestratorSuggestionOffset = 0
+				m.syncOrchestratorSuggestionOffset(agent)
 				cmd := m.orchestratorModelInput.Focus()
 				return m, cmd
 			}
@@ -778,7 +782,8 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	agent := m.modalChoices[m.modalChoiceIdx]
-	switch msg.String() {
+	key := msg.String()
+	switch key {
 	case "enter":
 		m.modal = modalNone
 		m.orchestratorModelInput.Blur()
@@ -786,7 +791,7 @@ func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.promptInput.Focus()
 		return m.withOp("switch orchestrator to "+agent, m.switchOrchestratorCmd(agent, strings.TrimSpace(m.orchestratorModelInput.Value())))
 	case "tab":
-		choices := m.agentHealth(agent).ModelChoices
+		choices := m.orchestratorModelSuggestions(agent)
 		if len(choices) > 0 {
 			next := choices[0]
 			for i, choice := range choices {
@@ -800,12 +805,99 @@ func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			m.orchestratorModelInput.SetValue(next)
 			m.orchestratorModelInput.CursorEnd()
+			m.syncOrchestratorSuggestionOffset(agent)
+		}
+		return m, nil
+	case "up", "down":
+		choices := m.orchestratorModelSuggestions(agent)
+		if len(choices) > 0 {
+			idx := m.orchestratorSuggestionIndex(choices)
+			if key == "up" {
+				if idx < 0 {
+					idx = len(choices) - 1
+				} else if idx > 0 {
+					idx--
+				}
+			} else {
+				if idx < 0 {
+					idx = 0
+				} else if idx < len(choices)-1 {
+					idx++
+				}
+			}
+			m.orchestratorModelInput.SetValue(choices[idx])
+			m.orchestratorModelInput.CursorEnd()
+			m.syncOrchestratorSuggestionOffset(agent)
 		}
 		return m, nil
 	}
 	var cmd tea.Cmd
 	m.orchestratorModelInput, cmd = m.orchestratorModelInput.Update(msg)
+	m.syncOrchestratorSuggestionOffset(agent)
 	return m, cmd
+}
+
+const orchestratorModelRows = 6
+
+func (m Model) orchestratorModelSuggestions(agent string) []string {
+	choices := m.agentHealth(agent).ModelChoices
+	filter := strings.TrimSpace(m.orchestratorModelInput.Value())
+	if filter == "" {
+		return choices
+	}
+	// An exact selection shows every choice so the highlighted row can be scrolled.
+	for _, choice := range choices {
+		if choice == filter {
+			return choices
+		}
+	}
+	query := strings.ToLower(filter)
+	out := make([]string, 0, len(choices))
+	for _, choice := range choices {
+		if strings.Contains(strings.ToLower(choice), query) {
+			out = append(out, choice)
+		}
+	}
+	return out
+}
+
+func (m Model) orchestratorSuggestionIndex(choices []string) int {
+	value := strings.TrimSpace(m.orchestratorModelInput.Value())
+	for i, choice := range choices {
+		if choice == value {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Model) syncOrchestratorSuggestionOffset(agent string) {
+	choices := m.orchestratorModelSuggestions(agent)
+	if len(choices) == 0 {
+		m.orchestratorSuggestionOffset = 0
+		return
+	}
+	idx := m.orchestratorSuggestionIndex(choices)
+	if idx < 0 {
+		m.orchestratorSuggestionOffset = 0
+		return
+	}
+	if idx < m.orchestratorSuggestionOffset {
+		m.orchestratorSuggestionOffset = idx
+	}
+	if idx >= m.orchestratorSuggestionOffset+orchestratorModelRows {
+		m.orchestratorSuggestionOffset = idx - orchestratorModelRows + 1
+	}
+	maxOffset := len(choices) - orchestratorModelRows
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if m.orchestratorSuggestionOffset > maxOffset {
+		m.orchestratorSuggestionOffset = maxOffset
+	}
+	if m.orchestratorSuggestionOffset < 0 {
+		m.orchestratorSuggestionOffset = 0
+	}
 }
 
 func (m *Model) handleSSEEvent(env events.Envelope) {

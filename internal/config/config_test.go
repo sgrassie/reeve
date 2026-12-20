@@ -93,6 +93,53 @@ kind = "openai"
 	}
 }
 
+func TestDisableModelDiscoveryConfigMerge(t *testing.T) {
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.toml")
+	projectPath := filepath.Join(dir, "project.toml")
+	globalTOML := `
+[agents.codex]
+disable_model_discovery = true
+
+[agents.claude]
+disable_model_discovery = true
+`
+	projectTOML := `
+[agents.codex]
+disable_model_discovery = false
+
+[agents.claude]
+model_choices = []
+disable_model_discovery = false
+
+[agents.agy]
+disable_model_discovery = true
+`
+	if err := os.WriteFile(globalPath, []byte(globalTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(projectPath, []byte(projectTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadFiles(globalPath, projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Agents["codex"].DisableModelDiscovery {
+		t.Fatal("project config should override disable_model_discovery to false")
+	}
+	claude := cfg.Agents["claude"]
+	if claude.DisableModelDiscovery || len(claude.ModelChoices) != 0 {
+		t.Fatalf("empty model_choices should not disable discovery: %+v", claude)
+	}
+	if !cfg.Agents["agy"].DisableModelDiscovery {
+		t.Fatal("project config should be able to disable discovery")
+	}
+	if cfg.Agents["opencode"].DisableModelDiscovery {
+		t.Fatal("discovery should default to enabled")
+	}
+}
+
 func TestValidateRejectsUnknownPool(t *testing.T) {
 	cfg := Default()
 	cfg.Agents["claude"] = AgentConfig{Binary: "claude", Pool: "does-not-exist"}
