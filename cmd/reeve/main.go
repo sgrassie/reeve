@@ -744,6 +744,9 @@ Usage:
 Scriptable commands (need a running reeved; all accept --json):
   reeve ls [--all]                          Sessions, active runs, locked worktrees and pending merges
   reeve session resolve|reopen <session_id> Mark a session resolved, or reopen it
+  reeve session snooze <session_id> <2h|time> | unsnooze <session_id>
+                                             Hide a session from attention until a time
+  reeve pause | reeve resume                 Pause this project (cancel its runs, refuse new ones), or resume it
   reeve fork <session_id> [--from <checkpoint_id>] [--title <title>]
                                              Start a side quest, or fork from a checkpoint into a new worktree
   reeve instructions show|edit|history      Show, edit ($EDITOR, or --file <path>|-) or list versions of

@@ -367,6 +367,13 @@ func (c *Coordinator) StartPrompt(_ context.Context, sessionID, prompt string) (
 // returned function executes the turn and releases the session; it must be
 // called exactly once.
 func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func() (*store.Run, error), error) {
+	// A paused project refuses the prompt even while its last cancelled turn
+	// is still winding down, so the caller learns why rather than "busy".
+	if sess, err := c.store.GetSession(context.WithoutCancel(c.baseCtx), sessionID); err == nil {
+		if err := c.checkNotPaused(context.WithoutCancel(c.baseCtx), sess.ProjectID); err != nil {
+			return nil, nil, err
+		}
+	}
 	release, err := c.acquireSession(sessionID)
 	if err != nil {
 		return nil, nil, err
@@ -384,6 +391,9 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := c.checkNotPaused(ctx, sess.ProjectID); err != nil {
+		return nil, nil, err
+	}
 	ad, err := c.getAdapter(sess.OrchestratorAgent)
 	if err != nil {
 		return nil, nil, err
@@ -398,6 +408,11 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 	}
 	if sess.Resolved {
 		if err := c.store.SetSessionResolved(ctx, sess.ID, false); err != nil {
+			return nil, nil, err
+		}
+	}
+	if sess.SnoozedUntil != nil {
+		if err := c.store.SetSessionSnooze(ctx, sess.ID, nil); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -631,6 +646,9 @@ func (c *Coordinator) checkFullSafety(agentID, tier string) error {
 }
 
 func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, req mcpserver.DelegateInput) (any, error) {
+	if err := c.checkNotPaused(ctx, scope.ProjectID); err != nil {
+		return nil, err
+	}
 	ad, err := c.getAdapter(req.Agent)
 	if err != nil {
 		return nil, err
@@ -725,6 +743,9 @@ func (c *Coordinator) Delegate(ctx context.Context, scope mcpserver.RunScope, re
 // Handoff checkpoints an existing worktree and starts a different agent inside that same worktree
 // with a structured Handoff Packet describing previous runs, diffs, and worktree notes.
 func (c *Coordinator) Handoff(ctx context.Context, scope mcpserver.RunScope, req mcpserver.HandoffInput) (any, error) {
+	if err := c.checkNotPaused(ctx, scope.ProjectID); err != nil {
+		return nil, err
+	}
 	ad, err := c.getAdapter(req.ToAgent)
 	if err != nil {
 		return nil, err

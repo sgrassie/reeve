@@ -342,6 +342,44 @@ func (s *Server) handleUnwatchPR(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, PRWatchResponse{Watch: watch})
 }
 
+func (s *Server) handleSnoozeSession(w http.ResponseWriter, r *http.Request) {
+	var body SnoozeSessionRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	id := r.PathValue("id")
+	var sess *store.Session
+	var err error
+	if body.Until == "" {
+		sess, err = s.coord.UnsnoozeSession(r.Context(), id)
+	} else {
+		until, perr := time.Parse(time.RFC3339, body.Until)
+		if perr != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("until must be an RFC 3339 time: %w", perr))
+			return
+		}
+		sess, err = s.coord.SnoozeSession(r.Context(), id, until)
+	}
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
+}
+
+func (s *Server) handlePauseProject(w http.ResponseWriter, r *http.Request) {
+	var body PauseProjectRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	proj, err := s.coord.PauseProject(r.Context(), r.PathValue("id"), body.Paused)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ProjectResponse{Project: proj})
+}
+
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	var body AddProjectRequest
 	if !decodeJSON(w, r, &body, false) {
@@ -560,7 +598,7 @@ func (s *Server) handleSendPrompt(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, err)
 			return
 		}
-		if errors.Is(err, coordinator.ErrSessionBusy) {
+		if errors.Is(err, coordinator.ErrSessionBusy) || errors.Is(err, coordinator.ErrProjectPaused) {
 			writeErr(w, http.StatusConflict, err)
 			return
 		}

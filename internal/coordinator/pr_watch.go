@@ -149,7 +149,7 @@ func (c *Coordinator) PollPRs(ctx context.Context) {
 		on, seen := optedIn[w.ProjectID]
 		if !seen {
 			if p, err := c.store.GetProject(ctx, w.ProjectID); err == nil {
-				on = p.WatchPRs
+				on = p.WatchPRs && !p.Paused
 			}
 			optedIn[w.ProjectID] = on
 		}

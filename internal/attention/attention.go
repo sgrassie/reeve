@@ -5,6 +5,7 @@ package attention
 
 import (
 	"slices"
+	"time"
 
 	"github.com/stuart/reeve/internal/store"
 )
@@ -43,6 +44,9 @@ const (
 	StateWorking State = "working"
 	// StateResolved: the user marked the session as needing nothing more.
 	StateResolved State = "resolved"
+	// StateSnoozed: the user put the session aside until a time; it needs
+	// nothing until then, whatever its reasons.
+	StateSnoozed State = "snoozed"
 	// StateIdle: none of the above.
 	StateIdle State = "idle"
 )
@@ -94,6 +98,8 @@ type Inputs struct {
 	OpenDecisions map[string]int
 	// ReadyPRs holds the session IDs whose watched pull request is green.
 	ReadyPRs map[string]bool
+	// Now decides which snoozes have ended; zero means time.Now().
+	Now time.Time
 }
 
 // Derive computes the attention snapshot.
@@ -162,7 +168,21 @@ func Derive(in Inputs) Snapshot {
 		}
 	}
 
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	snoozed := map[string]bool{}
+	for _, s := range in.Sessions {
+		if s.SnoozedUntil != nil && now.Before(*s.SnoozedUntil) {
+			snoozed[s.ID] = true
+		}
+	}
+
 	for sid, rs := range sessionReasons {
+		if snoozed[sid] {
+			continue
+		}
 		for r := range rs {
 			add(projectReasons, sessionProject[sid], r)
 		}
@@ -172,6 +192,9 @@ func Derive(in Inputs) Snapshot {
 	for _, sess := range in.Sessions {
 		st := sessions[sess.ID]
 		st.State = sessionState(st.Reasons, active(runsBySession[sess.ID]), sess.Resolved)
+		if snoozed[sess.ID] {
+			st.State, st.NeedsAttention = StateSnoozed, false
+		}
 		sessions[sess.ID] = st
 	}
 	return Snapshot{Sessions: sessions, Projects: toStatuses(projectReasons)}

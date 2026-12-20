@@ -214,6 +214,7 @@ function createIn(project: Project) {
 .state-dot[data-state=ready_for_review] { background: var(--green); }
 .state-dot[data-state=working] { background: var(--primary); animation: state-pulse 1.4s ease-in-out infinite; }
 .state-dot[data-state=resolved] { border: 1.5px solid var(--text-muted); }
+.state-dot[data-state=snoozed] { border: 1.5px dashed var(--text-muted); }
 @keyframes state-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .state-dot[data-state=working] { animation: none; } }
 .project-dot { margin-left: auto; }

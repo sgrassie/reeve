@@ -3,7 +3,7 @@
 
 export type AttentionReason = 'decision_open' | 'pending_merge' | 'pr_ready' | 'run_failed' | 'rate_limited' | 'draft_memory' | string
 
-export type SessionState = 'waiting_on_you' | 'ready_for_review' | 'working' | 'resolved' | 'idle'
+export type SessionState = 'waiting_on_you' | 'ready_for_review' | 'working' | 'resolved' | 'snoozed' | 'idle'
 
 export interface AttentionStatus {
   needs_attention: boolean
@@ -46,6 +46,7 @@ const stateLabels: Record<SessionIndicator['state'], string> = {
   ready_for_review: 'Ready for review',
   working: 'Working',
   resolved: 'Resolved',
+  snoozed: 'Snoozed',
 }
 
 // sessionIndicator says which state marker a session shows in the sidebar,

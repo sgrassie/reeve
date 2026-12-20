@@ -294,3 +294,8 @@ CREATE TABLE IF NOT EXISTS pr_watches (
     UNIQUE (session_id, owner, repo, number)
 );
 `
+
+const schemaV13 = `
+ALTER TABLE sessions ADD COLUMN snoozed_until TEXT NOT NULL DEFAULT '';
+ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
+`

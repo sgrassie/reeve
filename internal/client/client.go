@@ -493,6 +493,33 @@ func (c *Client) ListPRWatches(ctx context.Context, projectID string, activeOnly
 	return out.Watches, nil
 }
 
+// SnoozeSession snoozes a session until a time, or ends its snooze when
+// until is nil.
+func (c *Client) SnoozeSession(ctx context.Context, sessionID string, until *time.Time) (*store.Session, error) {
+	body := map[string]any{}
+	if until != nil {
+		body["until"] = until.UTC().Format(time.RFC3339)
+	}
+	var out struct {
+		Session *store.Session `json:"session"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/snooze", body, &out); err != nil {
+		return nil, err
+	}
+	return out.Session, nil
+}
+
+// PauseProject pauses a project, cancelling its runs, or resumes it.
+func (c *Client) PauseProject(ctx context.Context, projectID string, paused bool) (*store.Project, error) {
+	var out struct {
+		Project *store.Project `json:"project"`
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(projectID)+"/pause", map[string]any{"paused": paused}, &out); err != nil {
+		return nil, err
+	}
+	return out.Project, nil
+}
+
 func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
 }

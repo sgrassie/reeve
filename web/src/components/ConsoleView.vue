@@ -8,6 +8,7 @@ import type { Checklist, Decision, PRWatch, SessionReport } from '../api.generat
 import { prWatchView } from '../prWatch'
 import { reportView } from '../projectChat'
 import { checklistView } from '../checklist'
+import { snoozeLabel, snoozeOptions } from '../snooze'
 import type {
   AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope, WorkflowTemplate,
 } from '../types'
@@ -57,12 +58,35 @@ function formatReportTime(value: string) {
 
 const progress = computed(() => checklistView(props.checklist))
 
+const snoozedLabel = computed(() => snoozeLabel(props.session?.snoozed_until))
+const snoozeChoices = ref(snoozeOptions())
+function refreshSnoozeChoices() { snoozeChoices.value = snoozeOptions() }
+function chooseSnooze(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const choice = snoozeChoices.value[Number(select.value)]
+  select.value = ''
+  if (choice) emit('snooze', choice.until)
+}
+async function togglePause() {
+  if (!props.project) return
+  if (props.project.paused) { emit('pause', false); return }
+  const { confirmed } = await askConfirm({
+    title: 'Pause this project?',
+    message: 'Every running agent in this project is cancelled, and no new runs start until you resume it. Conversations and worktrees are kept.',
+    confirmLabel: 'Pause Project',
+    cancelLabel: 'Keep Running',
+  })
+  if (confirmed) emit('pause', true)
+}
+
 const emit = defineEmits<{
   refresh: []
   sent: [run: Run]
   notify: [text: string, kind?: 'info' | 'error']
   switchOrchestrator: [agent: string, model: string]
   resolve: [resolved: boolean]
+  snooze: [until: Date | null]
+  pause: [paused: boolean]
   answer: [decisionId: string, option: number]
   openProject: []
   fork: []
@@ -367,6 +391,22 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
             :title="session.resolved ? 'Reopen this conversation' : 'Mark this conversation resolved: it needs nothing more from you'"
             @click="emit('resolve', !session.resolved)"
           >{{ session.resolved ? 'Reopen' : 'Resolve' }}</button>
+          <button
+            v-if="session && snoozedLabel" type="button" class="resolve-button" :title="`${snoozedLabel}. Unsnooze to bring it back now.`"
+            @click="emit('snooze', null)"
+          >Unsnooze</button>
+          <select
+            v-else-if="session && !session.resolved" class="snooze-select" aria-label="Snooze this conversation"
+            title="Snooze: hide this conversation from what needs your attention until later" @focus="refreshSnoozeChoices" @change="chooseSnooze"
+          >
+            <option value="" selected disabled hidden>Snooze</option>
+            <option v-for="(choice, i) in snoozeChoices" :key="choice.label" :value="i">{{ choice.label }}</option>
+          </select>
+          <button
+            v-if="project" type="button" class="resolve-button"
+            :title="project.paused ? 'Let agents in this project run again' : 'Stop every agent run in this project until you resume it'"
+            @click="togglePause"
+          >{{ project.paused ? 'Resume project' : 'Pause project' }}</button>
           <button type="button" class="icon-button" title="Refresh conversation" aria-label="Refresh conversation" :disabled="!session" @click="emit('refresh')">
             <AppIcon name="refresh" :size="17" />
           </button>
@@ -376,6 +416,13 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
         </div>
       </header>
 
+      <div v-if="project?.paused" class="paused-banner" role="status">
+        This project is paused: no agent runs start until you resume it.
+        <button type="button" class="link-button" @click="emit('pause', false)">Resume project</button>
+      </div>
+      <div v-else-if="snoozedLabel" class="paused-banner snoozed" role="status">
+        {{ snoozedLabel }}. Sending a message wakes it.
+      </div>
       <div
         ref="transcript" class="transcript" :class="{ following }" tabindex="0" aria-label="Conversation history"
         @scroll.passive="onScroll" @click="onTranscriptClick"
@@ -666,6 +713,9 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .update-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; flex-shrink: 0; }
 .update-new { color: var(--primary); font-weight: 600; }
 .resolve-button { padding: 4px 10px; font-size: 12.5px; color: var(--text-muted); }
+.snooze-select { padding: 4px 8px; font-size: 12.5px; color: var(--text-muted); background: transparent; border: 1px solid var(--border); border-radius: 6px; }
+.paused-banner { padding: 8px 16px; font-size: 13px; background: var(--amber-bg); border-bottom: 1px solid var(--border); }
+.paused-banner.snoozed { background: transparent; color: var(--text-muted); }
 .console { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .console.inspector-open { grid-template-columns: minmax(0, 1fr) 267px; }
 .chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }

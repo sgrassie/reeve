@@ -78,7 +78,7 @@ const defaultAttentionRefresh = 30 * time.Second
 // attentionTrigger reports whether an event can change attention state.
 func attentionTrigger(eventType string) bool {
 	return eventType == "run.status" || eventType == "quota.updated" || eventType == "workspace.merged" ||
-		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "memory.") || strings.HasPrefix(eventType, "session.") || strings.HasPrefix(eventType, "decision.") || strings.HasPrefix(eventType, "pr.")
+		strings.HasPrefix(eventType, "merge.") || strings.HasPrefix(eventType, "memory.") || strings.HasPrefix(eventType, "session.") || strings.HasPrefix(eventType, "decision.") || strings.HasPrefix(eventType, "pr.") || strings.HasPrefix(eventType, "project.")
 }
 
 // StartAttentionWatcher recomputes attention after relevant events (waiting

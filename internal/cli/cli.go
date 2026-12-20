@@ -65,6 +65,8 @@ type Daemon interface {
 	WatchPR(ctx context.Context, sessionID, pr string) (*store.PRWatch, error)
 	UnwatchPR(ctx context.Context, watchID string) (*store.PRWatch, error)
 	ListPRWatches(ctx context.Context, projectID string, activeOnly bool) ([]*store.PRWatch, error)
+	SnoozeSession(ctx context.Context, sessionID string, until *time.Time) (*store.Session, error)
+	PauseProject(ctx context.Context, projectID string, paused bool) (*store.Project, error)
 	ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error)
 	AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error)
 	Attention(ctx context.Context) (attention.Snapshot, error)
@@ -88,7 +90,7 @@ type App struct {
 }
 
 // Commands lists the top-level commands App.Run handles.
-var Commands = []string{"ls", "session", "fork", "instructions", "chat", "pr", "decide", "events", "prompt", "run", "wait", "template"}
+var Commands = []string{"ls", "session", "fork", "instructions", "chat", "pr", "pause", "resume", "decide", "events", "prompt", "run", "wait", "template"}
 
 // Handles reports whether App.Run handles the top-level command.
 func Handles(command string) bool {
@@ -119,6 +121,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.chat(ctx, rest)
 	case "pr":
 		return a.pr(ctx, rest)
+	case "pause", "resume":
+		return a.pause(ctx, args[0] == "pause", rest)
 	case "decide":
 		return a.decide(ctx, rest)
 	case "events":
