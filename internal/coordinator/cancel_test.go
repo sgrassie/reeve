@@ -29,6 +29,7 @@ func newTestCoordinatorWith(t *testing.T, maxRuns int, worker *adapter.MockAdapt
 	repo := initRepo(t)
 	cfg := config.Default()
 	cfg.Daemon.WorktreeRoot = t.TempDir()
+	cfg.Daemon.OutputsRoot = t.TempDir()
 	cfg.Daemon.MaxConcurrentRuns = maxRuns
 	if mutate != nil {
 		mutate(cfg)

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -518,6 +519,71 @@ func (c *Client) PauseProject(ctx context.Context, projectID string, paused bool
 		return nil, err
 	}
 	return out.Project, nil
+}
+
+func (c *Client) outputsPath(projectID string) string {
+	return "/api/v1/projects/" + url.PathEscape(projectID) + "/outputs"
+}
+
+// ListOutputs lists a project's outputs and the folder they live in on the daemon's machine.
+func (c *Client) ListOutputs(ctx context.Context, projectID string) ([]*store.Output, string, error) {
+	var out struct {
+		Outputs []*store.Output `json:"outputs"`
+		Dir     string          `json:"dir"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, c.outputsPath(projectID), nil, &out); err != nil {
+		return nil, "", err
+	}
+	return out.Outputs, out.Dir, nil
+}
+
+// UploadOutput saves a file to a project's outputs.
+func (c *Client) UploadOutput(ctx context.Context, projectID, path string, content []byte) (*store.Output, error) {
+	var out struct {
+		Output *store.Output `json:"output"`
+	}
+	body := map[string]string{"path": path, "content_base64": base64.StdEncoding.EncodeToString(content)}
+	if err := c.doJSON(ctx, http.MethodPost, c.outputsPath(projectID), body, &out); err != nil {
+		return nil, err
+	}
+	return out.Output, nil
+}
+
+// DeleteOutput removes a file from a project's outputs.
+func (c *Client) DeleteOutput(ctx context.Context, projectID, path string) error {
+	return c.doJSON(ctx, http.MethodDelete, c.outputsPath(projectID)+"/file?path="+url.QueryEscape(path), nil, nil)
+}
+
+// DownloadOutput returns an output's bytes.
+func (c *Client) DownloadOutput(ctx context.Context, projectID, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+c.outputsPath(projectID)+"/file?path="+url.QueryEscape(path), nil)
+	if err != nil {
+		return nil, err
+	}
+	c.authorize(req)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", path, err)
+	}
+	defer resp.Body.Close()
+	const limit = 16 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("download %s: %w", path, err)
+	}
+	if len(raw) > limit {
+		return nil, fmt.Errorf("download %s exceeds %d bytes", path, limit)
+	}
+	if resp.StatusCode >= 300 {
+		var errPayload struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(raw, &errPayload) == nil && errPayload.Error != "" {
+			return nil, fmt.Errorf("%s", errPayload.Error)
+		}
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, nil
 }
 
 func (c *Client) CancelRun(ctx context.Context, runID string) error {

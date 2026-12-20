@@ -46,6 +46,8 @@ func (s *Server) apiRoutes() []route {
 		return func(rt *route) { rt.Query = params }
 	}
 	stream := func(rt *route) { rt.Stream = true }
+	binary := func(rt *route) { rt.Binary = true }
+	noContent := func(rt *route) { rt.Status = http.StatusNoContent }
 	projectID := required("project_id", "Project ID")
 
 	return []route{
@@ -76,6 +78,12 @@ func (s *Server) apiRoutes() []route {
 			query(q("project_id", "Project ID"), q("session_id", "Session ID"), q("active", "true for active watches only"))),
 		r("POST", "/api/v1/sessions/{id}/prs", "Watch a pull request for a session", typeOf[WatchPRRequest](), typeOf[PRWatchResponse](), s.handleWatchPR, created),
 		r("POST", "/api/v1/prs/{id}/unwatch", "Stop watching a pull request", nil, typeOf[PRWatchResponse](), s.handleUnwatchPR),
+		r("GET", "/api/v1/projects/{id}/outputs", "List a project's outputs", nil, typeOf[OutputsResponse](), s.handleListOutputs),
+		r("POST", "/api/v1/projects/{id}/outputs", "Save a file to a project's outputs", typeOf[UploadOutputRequest](), typeOf[OutputResponse](), s.handleUploadOutput, created),
+		r("GET", "/api/v1/projects/{id}/outputs/file", "Download an output", nil, nil, s.handleDownloadOutput,
+			binary, query(required("path", "The output's path"))),
+		r("DELETE", "/api/v1/projects/{id}/outputs/file", "Delete an output", nil, nil, s.handleDeleteOutput,
+			query(required("path", "The output's path")), noContent),
 		r("PUT", "/api/v1/projects/{id}/pause", "Pause a project, cancelling its runs, or resume it", typeOf[PauseProjectRequest](), typeOf[ProjectResponse](), s.handlePauseProject),
 		r("PUT", "/api/v1/projects/active", "Set the active project", typeOf[SetActiveProjectRequest](), typeOf[SetActiveProjectResponse](), s.handleSetActiveProject),
 		r("GET", "/api/v1/sessions", "List a project's sessions", nil, typeOf[SessionListResponse](), s.handleListSessions, query(projectID)),

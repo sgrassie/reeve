@@ -243,6 +243,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /snooze <duration> | /unsnooze                     Hide this session until later (e.g. 2h, 30m)",
 				"  /pause | /resume                                   Stop or restart all agent runs in this project",
 				"  /instructions                                      Show this project's standing instructions",
+				"  /outputs                                           List this project's outputs (reports and other deliverables)",
 				"  /btw <title...>                                    Start a side quest session for a separate question",
 				"  /fork <checkpoint_id> [title...]                   Start a session in a new worktree from a checkpoint",
 				"  /refresh                                           Reload state from daemon",
@@ -321,6 +322,28 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			}
 			return actionResultMsg{notice: "Project resumed"}
 		})
+
+	case "/outputs":
+		return m, func() tea.Msg {
+			list, dir, err := m.cl.ListOutputs(m.ctx, m.project.ID)
+			if err != nil {
+				return actionResultMsg{err: err}
+			}
+			if len(list) == 0 {
+				return actionResultMsg{notice: "No outputs yet. Agents save reports and other deliverables there with files_put. Folder: " + dir}
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "Project outputs (%s):\n", dir)
+			for _, o := range list {
+				by := o.AgentID
+				if by == "" {
+					by = "you"
+				}
+				fmt.Fprintf(&b, "  %s  %d bytes  by %s\n", o.Path, o.Size, by)
+			}
+			b.WriteString("Download one with: reeve outputs get <path> -o <file>, or from the Web UI's Outputs view")
+			return actionResultMsg{notice: b.String()}
+		}
 
 	case "/instructions":
 		return m, func() tea.Msg {

@@ -296,6 +296,30 @@ export interface OffloadSummary {
   local_share_pct: number | null
 }
 
+export interface Output {
+  id: string
+  project_id: string
+  path: string
+  size: number
+  content_type: string
+  sha256: string
+  session_id?: string
+  run_id?: string
+  agent_id?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface OutputResponse {
+  output: Output
+}
+
+export interface OutputsResponse {
+  outputs: Output[]
+  dir: string
+  max_file_bytes: number
+}
+
 export interface PRWatch {
   id: string
   project_id: string
@@ -572,6 +596,11 @@ export interface TemplateListResponse {
 export interface UpdateInstructionsRequest {
   body: string
   base_version: number
+}
+
+export interface UploadOutputRequest {
+  path: string
+  content_base64: string
 }
 
 export interface UsageTotals {

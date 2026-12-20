@@ -755,6 +755,8 @@ Scriptable commands (need a running reeved; all accept --json):
                                              sessions; without a message, show recent session updates
   reeve pr on|off|ls|watch|unwatch           Watch pull requests: wake a session on failing checks
                                              and reviews (uses gh on this machine; per project)
+  reeve outputs [ls|get|put|rm]              List, download, add or remove this project's outputs
+                                             (reports and other files agents save with files_put)
   reeve decide <decision_id> <option>        Answer a question an agent asked (options from 1)
   reeve events [--session <id>] [--run <id>]
                                              Stream live events until interrupted

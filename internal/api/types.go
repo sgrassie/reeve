@@ -343,3 +343,23 @@ type RenderTemplateRequest struct {
 type RenderTemplateResponse struct {
 	Prompt string `json:"prompt"`
 }
+
+// OutputsResponse lists a project's outputs.
+type OutputsResponse struct {
+	Outputs []*store.Output `json:"outputs"`
+	// Dir is the project's outputs folder on the daemon's machine.
+	Dir          string `json:"dir"`
+	MaxFileBytes int    `json:"max_file_bytes"`
+}
+
+// OutputResponse is one saved output.
+type OutputResponse struct {
+	Output *store.Output `json:"output"`
+}
+
+// UploadOutputRequest saves a file to the project's outputs.
+type UploadOutputRequest struct {
+	// Path is slash-separated, relative to the outputs folder.
+	Path          string `json:"path"`
+	ContentBase64 string `json:"content_base64"`
+}

@@ -93,3 +93,22 @@ func TestTUIInstructionsShowsTheProjectBrief(t *testing.T) {
 		t.Fatalf("notice = %q", got)
 	}
 }
+
+func TestTUIOutputsListsTheProjectOutputs(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+
+	u, cmd := m.executeSlashCommand("/outputs")
+	m = runCmd(t, u.(Model), cmd)
+	if got := lastTranscript(m); !strings.Contains(got, "No outputs yet") {
+		t.Fatalf("empty notice = %q", got)
+	}
+	if _, err := m.cl.UploadOutput(context.Background(), m.project.ID, "reports/perf.md", []byte("# Perf")); err != nil {
+		t.Fatal(err)
+	}
+	u, cmd = m.executeSlashCommand("/outputs")
+	m = runCmd(t, u.(Model), cmd)
+	if got := lastTranscript(m); !strings.Contains(got, "reports/perf.md") || !strings.Contains(got, "reeve outputs get") {
+		t.Fatalf("notice = %q", got)
+	}
+}

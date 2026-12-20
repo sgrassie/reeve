@@ -41,9 +41,11 @@ type Config struct {
 }
 
 type DaemonConfig struct {
-	Listen               string `toml:"listen"`
-	DBPath               string `toml:"db_path"`
-	WorktreeRoot         string `toml:"worktree_root"`
+	Listen       string `toml:"listen"`
+	DBPath       string `toml:"db_path"`
+	WorktreeRoot string `toml:"worktree_root"`
+	// OutputsRoot holds each project's outputs folder. Global config only.
+	OutputsRoot          string `toml:"outputs_root"`
 	DefaultOrchestrator  string `toml:"default_orchestrator"`
 	RequireMergeApproval *bool  `toml:"require_merge_approval"`
 	// APITokenPath overrides where the daemon API token is stored
@@ -229,6 +231,7 @@ func Default() *Config {
 			Listen:               "127.0.0.1:7420",
 			DBPath:               "~/.local/share/reeve/reeve.db",
 			WorktreeRoot:         "~/.local/share/reeve/worktrees",
+			OutputsRoot:          "~/.local/share/reeve/outputs",
 			DefaultOrchestrator:  "claude",
 			RequireMergeApproval: boolPtr(true),
 		},
@@ -370,6 +373,7 @@ func LoadFiles(paths ...string) (*Config, error) {
 	}
 	cfg.Daemon.DBPath = expandHome(cfg.Daemon.DBPath)
 	cfg.Daemon.WorktreeRoot = expandHome(cfg.Daemon.WorktreeRoot)
+	cfg.Daemon.OutputsRoot = expandHome(cfg.Daemon.OutputsRoot)
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -488,6 +492,9 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 	}
 	if src.Daemon.WorktreeRoot != "" {
 		dst.Daemon.WorktreeRoot = src.Daemon.WorktreeRoot
+	}
+	if src.Daemon.OutputsRoot != "" {
+		dst.Daemon.OutputsRoot = src.Daemon.OutputsRoot
 	}
 	if src.Daemon.DefaultOrchestrator != "" {
 		dst.Daemon.DefaultOrchestrator = src.Daemon.DefaultOrchestrator

@@ -64,6 +64,18 @@ func (stubControlPlane) ReadSession(context.Context, RunScope, string) (*Session
 	return nil, nil
 }
 
+func (stubControlPlane) PutOutputFile(context.Context, RunScope, FilesPutInput) (*store.Output, error) {
+	return nil, nil
+}
+
+func (stubControlPlane) ListOutputFiles(context.Context, RunScope) ([]*store.Output, error) {
+	return nil, nil
+}
+
+func (stubControlPlane) ReadOutputFile(context.Context, RunScope, string) (*FileContent, error) {
+	return nil, nil
+}
+
 func (stubControlPlane) UpdateChecklist(_ context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error) {
 	return &store.Checklist{SessionID: scope.SessionID, Title: in.Title, Steps: in.Steps}, nil
 }

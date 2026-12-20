@@ -54,6 +54,7 @@ func setupTestTUI(t *testing.T) (Model, *store.Store) {
 
 	cfg := config.Default()
 	cfg.Daemon.WorktreeRoot = t.TempDir()
+	cfg.Daemon.OutputsRoot = t.TempDir()
 	cfg.Pools["ws-team"] = config.PoolConfig{
 		DisplayName: "Workspace Team",
 		Provider:    "google",

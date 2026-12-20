@@ -46,6 +46,9 @@ import type {
   ResolveSessionRequest,
   SnoozeSessionRequest,
   PauseProjectRequest,
+  OutputsResponse,
+  OutputResponse,
+  UploadOutputRequest,
   ForkSessionRequest,
   InstructionsResponse,
   PRWatchListResponse,
@@ -189,6 +192,15 @@ export const api = {
       method: 'PUT',
       body: body<PauseProjectRequest>({ paused }),
     }).then((r) => r.project),
+  listOutputs: (projectId: string) =>
+    req<OutputsResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/outputs`),
+  uploadOutput: (projectId: string, path: string, contentBase64: string) =>
+    req<OutputResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/outputs`, {
+      method: 'POST',
+      body: body<UploadOutputRequest>({ path, content_base64: contentBase64 }),
+    }).then((r) => r.output),
+  deleteOutput: (projectId: string, path: string) =>
+    req<unknown>(`/api/v1/projects/${encodeURIComponent(projectId)}/outputs/file?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   setPRWatching: (projectId: string, enabled: boolean) =>
     req<ProjectResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/pr-watching`, {
       method: 'PUT',

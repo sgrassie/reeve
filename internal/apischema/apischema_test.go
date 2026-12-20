@@ -51,6 +51,7 @@ func sampleRoutes() []Route {
 			Request: reflect.TypeFor[SampleRequest](), Response: reflect.TypeFor[SampleResponse](),
 			Query: []Param{{Name: "dry_run", Description: "Validate only"}}},
 		{Method: "GET", Path: "/api/v1/events", Summary: "Stream events", Stream: true, Response: reflect.TypeFor[SampleChild]()},
+		{Method: "GET", Path: "/api/v1/files/{id}", Summary: "Download a file", Binary: true},
 	}
 }
 
@@ -113,6 +114,8 @@ func TestOpenAPIOutput(t *testing.T) {
 		`"201"`,
 		`"$ref": "#/components/schemas/SampleResponse"`,
 		`"text/event-stream"`,
+		`"application/octet-stream"`,
+		`"format": "binary"`,
 		`"format": "date-time"`,
 		`"additionalProperties"`,
 	} {

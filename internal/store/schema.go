@@ -299,3 +299,20 @@ const schemaV13 = `
 ALTER TABLE sessions ADD COLUMN snoozed_until TEXT NOT NULL DEFAULT '';
 ALTER TABLE projects ADD COLUMN paused INTEGER NOT NULL DEFAULT 0;
 `
+
+const schemaV14 = `
+CREATE TABLE project_outputs (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    content_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    session_id TEXT NOT NULL DEFAULT '',
+    run_id TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (project_id, path)
+);
+`
