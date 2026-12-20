@@ -392,12 +392,10 @@ func (m Model) renderModalOverlay(_ string) string {
 				maxW := max(20, m.width-10)
 				content.WriteString("\n")
 				for i := offset; i < end; i++ {
-					prefix := "  "
-					line := truncateLine(prefix+choices[i], maxW)
 					if i == selected {
 						content.WriteString(selectedRowStyle.Render(truncateLine("▸ "+choices[i], maxW)) + "\n")
 					} else {
-						content.WriteString(line + "\n")
+						content.WriteString(truncateLine("  "+choices[i], maxW) + "\n")
 					}
 				}
 				switch {

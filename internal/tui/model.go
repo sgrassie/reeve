@@ -141,6 +141,9 @@ type Model struct {
 	orchestratorEditingModel     bool
 	orchestratorModelInput       textinput.Model
 	orchestratorSuggestionOffset int
+	// orchestratorModelFilter is the text the user typed. It narrows the
+	// suggestions and stays applied while arrows and Tab change the selection.
+	orchestratorModelFilter string
 	handoffWS                    *store.Workspace
 	handoffInput                 textinput.Model
 	handoffSelecting             bool // true = picking agent, false = typing instruction
@@ -671,6 +674,7 @@ func (m *Model) openOrchestratorModal() {
 	m.modalChoiceIdx = idx
 	m.orchestratorEditingModel = false
 	m.orchestratorSuggestionOffset = 0
+	m.orchestratorModelFilter = ""
 	m.promptInput.Blur()
 }
 
@@ -737,6 +741,7 @@ func (m Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.orchestratorModelInput.CursorEnd()
 				m.orchestratorModelInput.Placeholder = m.orchestratorDefaultModel(agent)
 				m.orchestratorSuggestionOffset = 0
+				m.orchestratorModelFilter = ""
 				m.syncOrchestratorSuggestionOffset(agent)
 				cmd := m.orchestratorModelInput.Focus()
 				return m, cmd
@@ -831,8 +836,12 @@ func (m Model) handleOrchestratorModelKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	before := m.orchestratorModelInput.Value()
 	var cmd tea.Cmd
 	m.orchestratorModelInput, cmd = m.orchestratorModelInput.Update(msg)
+	if value := m.orchestratorModelInput.Value(); value != before {
+		m.orchestratorModelFilter = strings.TrimSpace(value)
+	}
 	m.syncOrchestratorSuggestionOffset(agent)
 	return m, cmd
 }
@@ -841,17 +850,10 @@ const orchestratorModelRows = 6
 
 func (m Model) orchestratorModelSuggestions(agent string) []string {
 	choices := m.agentHealth(agent).ModelChoices
-	filter := strings.TrimSpace(m.orchestratorModelInput.Value())
-	if filter == "" {
+	if m.orchestratorModelFilter == "" {
 		return choices
 	}
-	// An exact selection shows every choice so the highlighted row can be scrolled.
-	for _, choice := range choices {
-		if choice == filter {
-			return choices
-		}
-	}
-	query := strings.ToLower(filter)
+	query := strings.ToLower(m.orchestratorModelFilter)
 	out := make([]string, 0, len(choices))
 	for _, choice := range choices {
 		if strings.Contains(strings.ToLower(choice), query) {
