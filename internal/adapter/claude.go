@@ -252,7 +252,7 @@ func allowedReeveMCPTools(role string, mergeNeedsApproval bool) []string {
 		names = append(names,
 			"fleet_list_agents", "fleet_recommend_agent", "fleet_delegate", "fleet_handoff",
 			"fleet_task_status", "fleet_wait", "fleet_message_worker", "fleet_cancel",
-			"memory_promote",
+			"memory_promote", "update_checklist",
 			"workspace_checkpoint", "workspace_rollback",
 		)
 		if mergeNeedsApproval {

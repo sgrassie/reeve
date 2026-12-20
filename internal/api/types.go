@@ -81,6 +81,8 @@ type CreateSessionResponse struct {
 type SessionDetailResponse struct {
 	Session *store.Session `json:"session"`
 	Runs    []*store.Run   `json:"runs"`
+	// Checklist is the orchestrator's latest progress checklist, if any.
+	Checklist *store.Checklist `json:"checklist,omitempty"`
 }
 
 type SessionResponse struct {

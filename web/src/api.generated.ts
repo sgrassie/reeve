@@ -57,6 +57,20 @@ export interface CancelRunResponse {
   cancelled: boolean
 }
 
+export interface Checklist {
+  session_id: string
+  run_id?: string
+  agent_id?: string
+  title: string
+  steps: ChecklistStep[]
+  updated_at: string
+}
+
+export interface ChecklistStep {
+  text: string
+  status: string
+}
+
 export interface Checkpoint {
   id: string
   workspace_id: string
@@ -427,6 +441,7 @@ export interface Session {
 export interface SessionDetailResponse {
   session: Session
   runs: Run[]
+  checklist?: Checklist
 }
 
 export interface SessionListResponse {

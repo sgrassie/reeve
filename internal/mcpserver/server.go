@@ -47,6 +47,13 @@ type ControlPlane interface {
 	MergeWorkspace(ctx context.Context, projectID, workspaceName, runID, strategy string) (any, error)
 
 	AskUser(ctx context.Context, scope RunScope, in AskUserInput) (*store.Decision, error)
+	UpdateChecklist(ctx context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error)
+}
+
+// ChecklistInput is the whole progress checklist for the session.
+type ChecklistInput struct {
+	Title string                `json:"title,omitempty" jsonschema:"Short header naming the work"`
+	Steps []store.ChecklistStep `json:"steps" jsonschema:"Every step in the order the work happens; status is done, active or pending"`
 }
 
 // AskUserOption is one answer offered to the user.
@@ -525,6 +532,19 @@ func (s *Server) registerOrchestratorTools(srv *mcp.Server, scope RunScope) {
 			return nil, nil, err
 		}
 		return jsonResult(map[string]any{"cancelled": true, "run_id": in.RunID})
+	})
+
+	mcp.AddTool(srv, &mcp.Tool{
+		Name: "update_checklist",
+		Description: "Show the user a progress checklist for this session. Each call replaces the whole checklist. " +
+			"Post one when work has several steps, and update it as each step finishes.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ChecklistInput) (*mcp.CallToolResult, any, error) {
+		c, err := s.cp.UpdateChecklist(ctx, scope, in)
+		if err != nil {
+			return nil, nil, err
+		}
+		done, total := c.Progress()
+		return jsonResult(map[string]any{"updated": true, "done": done, "total": total})
 	})
 
 	type promoteArgs struct {
