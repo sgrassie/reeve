@@ -12,16 +12,24 @@ import (
 	"text/tabwriter"
 	"time"
 
+	"github.com/stuart/reeve/internal/attention"
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/store"
 )
 
 // Listing is the `reeve ls --json` output. Every list is present, empty or not.
 type Listing struct {
-	Sessions        []*store.Session      `json:"sessions"`
+	Sessions        []*ListedSession      `json:"sessions"`
 	ActiveRuns      []*store.Run          `json:"active_runs"`
 	LockedWorktrees []*store.Workspace    `json:"locked_worktrees"`
 	PendingMerges   []*store.PendingMerge `json:"pending_merges"`
+}
+
+// ListedSession is a session with its overview state, flattened into one
+// JSON object.
+type ListedSession struct {
+	*store.Session
+	State attention.State `json:"state"`
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -54,10 +62,14 @@ func (a *App) ls(ctx context.Context, args []string) error {
 	}
 
 	listing := Listing{
-		Sessions:        []*store.Session{},
+		Sessions:        []*ListedSession{},
 		ActiveRuns:      []*store.Run{},
 		LockedWorktrees: []*store.Workspace{},
 		PendingMerges:   []*store.PendingMerge{},
+	}
+	snap, err := a.Daemon.Attention(ctx)
+	if err != nil {
+		return err
 	}
 	inScope := map[string]bool{}
 	for _, proj := range projects {
@@ -67,8 +79,8 @@ func (a *App) ls(ctx context.Context, args []string) error {
 		}
 		for _, s := range sessions {
 			inScope[s.ID] = true
+			listing.Sessions = append(listing.Sessions, &ListedSession{Session: s, State: sessionState(snap, s)})
 		}
-		listing.Sessions = append(listing.Sessions, sessions...)
 		workspaces, err := a.Daemon.ListWorkspaces(ctx, proj.ID)
 		if err != nil {
 			return err
@@ -98,6 +110,18 @@ func (a *App) ls(ctx context.Context, args []string) error {
 		return writeJSON(a.Out, listing)
 	}
 	return writeListing(a.Out, listing)
+}
+
+// sessionState reads a session's state from the snapshot. A session created
+// after the snapshot was taken is idle, or resolved if already marked so.
+func sessionState(snap attention.Snapshot, s *store.Session) attention.State {
+	if st := snap.Sessions[s.ID].State; st != "" {
+		return st
+	}
+	if s.Resolved {
+		return attention.StateResolved
+	}
+	return attention.StateIdle
 }
 
 // projectForDir returns the project whose root contains dir, preferring the
@@ -136,7 +160,7 @@ func writeListing(w io.Writer, l Listing) error {
 		if s.OrchestratorModel != "" {
 			orch += "/" + s.OrchestratorModel
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", s.ID, s.Status, orch, s.Title)
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", s.ID, s.State, orch, s.Title)
 	}
 	fmt.Fprintln(tw, "\nACTIVE RUNS")
 	if len(l.ActiveRuns) == 0 {
@@ -164,6 +188,46 @@ func writeListing(w io.Writer, l Listing) error {
 		fmt.Fprintf(tw, "  %s\t%s\tworkspace %s\n", m.ID, m.Strategy, m.WorkspaceID)
 	}
 	return tw.Flush()
+}
+
+// --- session ---
+
+const sessionUsage = "usage: reeve session resolve|reopen <session_id> [--json]"
+
+func (a *App) session(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return usageError(sessionUsage)
+	}
+	var resolved bool
+	switch args[0] {
+	case "resolve":
+		resolved = true
+	case "reopen":
+	default:
+		return usageError(sessionUsage)
+	}
+	fs := flag.NewFlagSet("session "+args[0], flag.ContinueOnError)
+	asJSON := fs.Bool("json", false, "print the session as JSON")
+	positional, err := parseFlags(fs, args[1:])
+	if err != nil {
+		return err
+	}
+	if len(positional) != 1 {
+		return usageError(sessionUsage)
+	}
+	sess, err := a.Daemon.ResolveSession(ctx, positional[0], resolved)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return writeJSON(a.Out, sess)
+	}
+	verb := "reopened"
+	if sess.Resolved {
+		verb = "resolved"
+	}
+	_, err = fmt.Fprintf(a.Out, "%s %s\n", verb, sess.ID)
+	return err
 }
 
 // --- events ---

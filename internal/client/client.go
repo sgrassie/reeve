@@ -287,6 +287,20 @@ func (c *Client) SwitchOrchestrator(ctx context.Context, sessionID, agent, model
 	return out.Session, nil
 }
 
+// ResolveSession marks a session resolved, or reopens it.
+func (c *Client) ResolveSession(ctx context.Context, sessionID string, resolved bool) (*store.Session, error) {
+	var out struct {
+		Session *store.Session `json:"session"`
+	}
+	err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/resolve", map[string]any{
+		"resolved": resolved,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Session, nil
+}
+
 func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
 }

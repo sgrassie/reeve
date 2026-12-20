@@ -19,6 +19,7 @@ import (
 
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/api"
+	"github.com/stuart/reeve/internal/attention"
 	"github.com/stuart/reeve/internal/client"
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/coordinator"
@@ -256,6 +257,9 @@ func TestLsJSONListsSessionsAndActiveRuns(t *testing.T) {
 	if len(listing.Sessions) != 1 || listing.Sessions[0].ID != f.session.ID {
 		t.Fatalf("sessions = %+v", listing.Sessions)
 	}
+	if got := listing.Sessions[0].State; got != attention.StateWorking {
+		t.Fatalf("session state = %q, want working", got)
+	}
 	if len(listing.ActiveRuns) != 1 || listing.ActiveRuns[0].ID != run.ID {
 		t.Fatalf("active runs = %+v", listing.ActiveRuns)
 	}
@@ -269,6 +273,52 @@ func TestLsJSONListsSessionsAndActiveRuns(t *testing.T) {
 	}
 	if !strings.Contains(f.out.String(), run.ID) || !strings.Contains(f.out.String(), "CLI") {
 		t.Fatalf("text ls = %s", f.out)
+	}
+}
+
+func TestSessionResolveAndReopen(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if err := f.app.Run(ctx, []string{"session", "resolve", f.session.ID, "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var sess store.Session
+	if err := json.Unmarshal(f.out.Bytes(), &sess); err != nil {
+		t.Fatalf("resolve output: %v\n%s", err, f.out)
+	}
+	if sess.ID != f.session.ID || !sess.Resolved {
+		t.Fatalf("session = %+v", sess)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"ls", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var listing Listing
+	if err := json.Unmarshal(f.out.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if got := listing.Sessions[0].State; got != attention.StateResolved {
+		t.Fatalf("state after resolve = %q", got)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"session", "reopen", f.session.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "reopened") {
+		t.Fatalf("reopen output = %q", f.out)
+	}
+	if got, _, _ := f.client.GetSession(ctx, f.session.ID); got.Resolved {
+		t.Fatal("session still resolved after reopen")
+	}
+
+	for _, args := range [][]string{{"session"}, {"session", "resolve"}, {"session", "close", f.session.ID}} {
+		var exit *ExitError
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
 	}
 }
 
