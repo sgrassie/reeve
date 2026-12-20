@@ -43,6 +43,24 @@ type ProjectListResponse struct {
 	Projects []*store.Project `json:"projects"`
 }
 
+type InstructionsResponse struct {
+	Instructions *store.Instructions `json:"instructions"`
+	// MaxBytes is the size limit for the body.
+	MaxBytes int `json:"max_bytes"`
+}
+
+type UpdateInstructionsRequest struct {
+	// Body replaces the instructions; empty clears them.
+	Body string `json:"body"`
+	// BaseVersion is the version the edit started from (0 for none). If
+	// another edit has landed since, the request fails with 409.
+	BaseVersion int `json:"base_version"`
+}
+
+type InstructionVersionsResponse struct {
+	Versions []*store.Instructions `json:"versions"`
+}
+
 type AddProjectRequest struct {
 	RootPath     string `json:"root_path"`
 	Orchestrator string `json:"orchestrator,omitempty"`

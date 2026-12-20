@@ -580,3 +580,87 @@ func TestForkStartsSideQuestsAndCheckpointForks(t *testing.T) {
 		}
 	}
 }
+
+func TestInstructionsShowEditAndHistory(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if err := f.app.Run(ctx, []string{"instructions", "show"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "No instructions") {
+		t.Fatalf("empty show = %q", f.out)
+	}
+
+	// From a file argument, as a script would.
+	path := filepath.Join(t.TempDir(), "brief.md")
+	if err := os.WriteFile(path, []byte("Goal: ship v2.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "edit", "--file", path}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "version 1") {
+		t.Fatalf("edit output = %q", f.out)
+	}
+
+	// From standard input.
+	f.app.In = strings.NewReader("Goal: ship v2.\nUse British English.\n")
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "edit", "--file", "-"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Through the editor, which sees the current text.
+	var seen string
+	f.app.Editor = func(_ context.Context, file string) error {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		seen = string(b)
+		return os.WriteFile(file, append(b, []byte("Keep PRs small.\n")...), 0o644)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(seen, "British English") || !strings.Contains(f.out.String(), "version 3") {
+		t.Fatalf("editor saw %q; output %q", seen, f.out)
+	}
+
+	// An editor that changes nothing saves nothing.
+	f.app.Editor = func(context.Context, string) error { return nil }
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "edit"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "unchanged") {
+		t.Fatalf("no-op edit output = %q", f.out)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "show", "--version", "1", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var in store.Instructions
+	if err := json.Unmarshal(f.out.Bytes(), &in); err != nil || in.Version != 1 || in.Body != "Goal: ship v2." {
+		t.Fatalf("show v1 = %+v, %v (%s)", in, err, f.out)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"instructions", "history"}); err != nil {
+		t.Fatal(err)
+	}
+	if lines := strings.Count(f.out.String(), "\n"); lines != 3 {
+		t.Fatalf("history has %d lines:\n%s", lines, f.out)
+	}
+
+	for _, args := range [][]string{{"instructions"}, {"instructions", "wipe"}, {"instructions", "show", "extra"}} {
+		var exit *ExitError
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
+	}
+}

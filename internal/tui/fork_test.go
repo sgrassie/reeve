@@ -74,3 +74,22 @@ func TestTUIForkFromACheckpoint(t *testing.T) {
 		t.Fatalf("notice = %q", got)
 	}
 }
+
+func TestTUIInstructionsShowsTheProjectBrief(t *testing.T) {
+	m, st := setupTestTUI(t)
+	defer m.cancel()
+
+	u, cmd := m.executeSlashCommand("/instructions")
+	m = runCmd(t, u.(Model), cmd)
+	if got := lastTranscript(m); !strings.Contains(got, "reeve instructions edit") {
+		t.Fatalf("empty notice = %q", got)
+	}
+	if _, err := st.PutInstructions(context.Background(), m.project.ID, "Use British English.", 0); err != nil {
+		t.Fatal(err)
+	}
+	u, cmd = m.executeSlashCommand("/instructions")
+	m = runCmd(t, u.(Model), cmd)
+	if got := lastTranscript(m); !strings.Contains(got, "Use British English.") || !strings.Contains(got, "version 1") {
+		t.Fatalf("notice = %q", got)
+	}
+}

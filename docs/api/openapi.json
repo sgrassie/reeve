@@ -655,6 +655,58 @@
         ],
         "type": "object"
       },
+      "InstructionVersionsResponse": {
+        "properties": {
+          "versions": {
+            "items": {
+              "$ref": "#/components/schemas/Instructions"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "versions"
+        ],
+        "type": "object"
+      },
+      "Instructions": {
+        "properties": {
+          "body": {
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id",
+          "version",
+          "body"
+        ],
+        "type": "object"
+      },
+      "InstructionsResponse": {
+        "properties": {
+          "instructions": {
+            "$ref": "#/components/schemas/Instructions"
+          },
+          "max_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "instructions",
+          "max_bytes"
+        ],
+        "type": "object"
+      },
       "InteractiveLease": {
         "properties": {
           "agent_id": {
@@ -1634,6 +1686,21 @@
         ],
         "type": "object"
       },
+      "UpdateInstructionsRequest": {
+        "properties": {
+          "base_version": {
+            "type": "integer"
+          },
+          "body": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "body",
+          "base_version"
+        ],
+        "type": "object"
+      },
       "UsageTotals": {
         "properties": {
           "cache_read_tokens": {
@@ -2524,6 +2591,137 @@
           }
         },
         "summary": "Set the active project"
+      }
+    },
+    "/api/v1/projects/{id}/instructions": {
+      "get": {
+        "operationId": "getApiV1ProjectsIdInstructions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "A past version; omit for the latest",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstructionsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get a project's instructions"
+      },
+      "put": {
+        "operationId": "putApiV1ProjectsIdInstructions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateInstructionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstructionsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Save a new version of a project's instructions"
+      }
+    },
+    "/api/v1/projects/{id}/instructions/versions": {
+      "get": {
+        "operationId": "getApiV1ProjectsIdInstructionsVersions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstructionVersionsResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List every version of a project's instructions"
       }
     },
     "/api/v1/quota": {
