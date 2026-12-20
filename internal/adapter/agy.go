@@ -70,7 +70,7 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
 	}
 	if req.MCPURL != "" && safety != config.SafetyFull {
-		for _, name := range allowedReeveMCPTools(req.Role, req.MergeNeedsApproval) {
+		for _, name := range allowedReeveMCPTools(req.Role, req.MergeNeedsApproval, req.ProjectCoordinator) {
 			allowRules = append(allowRules, "mcp(reeve/"+name+")")
 		}
 		// Deny rules win over auto mode, so a direct workspace_merge always

@@ -125,6 +125,7 @@ func (s *Store) migrate() error {
 		{8, schemaV8},
 		{9, schemaV9},
 		{10, schemaV10},
+		{11, schemaV11},
 	}
 	for _, m := range migrations {
 		var count int
@@ -541,14 +542,14 @@ func (s *Store) CreateSession(ctx context.Context, projectID, title, orchAgent, 
 
 func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id)
 	return scanSession(row)
 }
 
 func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, created_at, updated_at
 		 FROM sessions WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -627,7 +628,7 @@ func (s *Store) SetSessionResolved(ctx context.Context, sessionID string, resolv
 func scanSession(r scanner) (*Session, error) {
 	var sess Session
 	var created, updated string
-	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &sess.ParentSessionID, &sess.ForkCheckpointID, &sess.ForkWorkspaceID, &created, &updated); err != nil {
+	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &sess.ParentSessionID, &sess.ForkCheckpointID, &sess.ForkWorkspaceID, &sess.Kind, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}

@@ -24,6 +24,9 @@ type RunScope struct {
 	WorkspaceID string
 	AgentID     string
 	Role        string // store.RoleOrchestrator or store.RoleWorker
+	// ProjectCoordinator is set for the orchestrator of a project's
+	// coordinator conversation, which gets the project_* tools.
+	ProjectCoordinator bool
 }
 
 // ControlPlane defines the coordinator actions exposed through MCP tools.
@@ -48,6 +51,57 @@ type ControlPlane interface {
 
 	AskUser(ctx context.Context, scope RunScope, in AskUserInput) (*store.Decision, error)
 	UpdateChecklist(ctx context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error)
+
+	ProjectSessions(ctx context.Context, scope RunScope) ([]SessionSummary, error)
+	StartProjectSession(ctx context.Context, scope RunScope, in StartSessionInput) (*StartedSession, error)
+	MessageSession(ctx context.Context, scope RunScope, sessionID, message string) (*StartedSession, error)
+	ReadSession(ctx context.Context, scope RunScope, sessionID string) (*SessionReadout, error)
+}
+
+// SessionSummary is one work session as the project coordinator sees it.
+type SessionSummary struct {
+	ID              string    `json:"id"`
+	Title           string    `json:"title"`
+	State           string    `json:"state"`
+	Reasons         []string  `json:"reasons,omitempty"`
+	Orchestrator    string    `json:"orchestrator"`
+	Model           string    `json:"model,omitempty"`
+	Progress        string    `json:"progress,omitempty"`
+	OpenDecisions   int       `json:"open_decisions,omitempty"`
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// StartSessionInput starts a work session from the project coordinator.
+type StartSessionInput struct {
+	Title        string `json:"title" jsonschema:"Short title naming the work, as the user would"`
+	Prompt       string `json:"prompt" jsonschema:"The first message to the session's orchestrator: the goal, scope, constraints and what done looks like"`
+	Orchestrator string `json:"orchestrator,omitempty" jsonschema:"Optional orchestrator agent; omit for the project default"`
+	Model        string `json:"model,omitempty" jsonschema:"Optional orchestrator model; omit for the agent's default"`
+}
+
+// StartedSession is a session and the orchestrator turn just started in it.
+type StartedSession struct {
+	Session *store.Session `json:"session"`
+	RunID   string         `json:"run_id"`
+}
+
+// SessionTurn is one orchestrator turn, clipped.
+type SessionTurn struct {
+	RunID  string    `json:"run_id"`
+	Status string    `json:"status"`
+	Prompt string    `json:"prompt"`
+	Output string    `json:"output,omitempty"`
+	At     time.Time `json:"at"`
+}
+
+// SessionReadout is what the coordinator reads about one session.
+type SessionReadout struct {
+	Session       *store.Session    `json:"session"`
+	State         string            `json:"state"`
+	Checklist     *store.Checklist  `json:"checklist,omitempty"`
+	OpenDecisions []*store.Decision `json:"open_decisions,omitempty"`
+	RecentTurns   []SessionTurn     `json:"recent_turns"`
 }
 
 // ChecklistInput is the whole progress checklist for the session.
@@ -228,6 +282,9 @@ func (s *Server) buildScopedServer(scope RunScope) *mcp.Server {
 
 	if scope.Role == store.RoleOrchestrator {
 		s.registerOrchestratorTools(srv, scope)
+		if scope.ProjectCoordinator {
+			s.registerProjectTools(srv, scope)
+		}
 	}
 	return srv
 }

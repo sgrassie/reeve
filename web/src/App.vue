@@ -22,7 +22,8 @@ import WorktreesView from './components/WorktreesView.vue'
 import {
   forEachLimited, liveProtected, mergeSessionList, mostRecentlyUpdated, upsertConversation, withoutListed,
 } from './sidebarTree'
-import type { Checklist, Decision } from './api.generated'
+import type { Checklist, Decision, SessionReport } from './api.generated'
+import { mergeReports } from './projectChat'
 import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
 } from './types'
@@ -54,6 +55,8 @@ const decisions = ref<Decision[]>([])
 const answering = ref(false)
 // The orchestrator's latest progress checklist for the open session.
 const checklist = ref<Checklist | null>(null)
+// Session updates for the project chat, when it is the open conversation.
+const reports = ref<SessionReport[]>([])
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
@@ -218,6 +221,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     activeSession.value = detail.session
     checklist.value = detail.checklist ?? null
     void loadDecisions(id, version)
+    if (detail.session.kind === 'project') void loadReports(detail.session.project_id, id, version)
     const previous = new Map(runs.value.map(run => [run.id, run.status]))
     runs.value = detail.runs || []
     loadError.value = ''
@@ -231,6 +235,15 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     if (loading.value) loadError.value = (err as Error).message
     else report(err)
     loading.value = false
+  }
+}
+
+async function loadReports(projectId: string, sessionId: string, version = contextVersion) {
+  try {
+    const list = await api.listReports(projectId)
+    if (version === contextVersion && activeSession.value?.id === sessionId) reports.value = mergeReports(reports.value, list)
+  } catch (err) {
+    if (version === contextVersion) report(err)
   }
 }
 
@@ -405,6 +418,13 @@ function attachSSE(sessionId: string) {
       applyAttention(env.payload as unknown as AttentionSnapshot)
       return
     }
+    if (env.type === 'report.created') {
+      const next = env.payload as unknown as SessionReport
+      if (activeSession.value?.kind === 'project' && next.project_id === activeSession.value.project_id) {
+        reports.value = mergeReports(reports.value, [next])
+      }
+      return
+    }
     if (env.type === 'checklist.updated') {
       const next = env.payload as unknown as Checklist
       if (next.session_id === activeSession.value?.id) checklist.value = next
@@ -450,6 +470,7 @@ function resetSession() {
   runs.value = []
   decisions.value = []
   checklist.value = null
+  reports.value = []
   if (eventFlushRAF !== undefined) {
     window.cancelAnimationFrame(eventFlushRAF)
     eventFlushRAF = undefined
@@ -532,6 +553,33 @@ function openConversation(session: Session) {
   }
   const project = projects.value.find(p => p.id === session.project_id)
   if (project) void selectProject(project, true, session)
+}
+
+/** Opens the project's coordinator conversation, creating it the first time. */
+async function openProjectChat(project: Project) {
+  try {
+    const session = await api.projectChat(project.id)
+    if (!(sessionsByProject.value[project.id] || []).some(s => s.id === session.id)) addCreated(project, session)
+    openConversation(session)
+  } catch (err) {
+    report(err)
+  }
+}
+
+/** Opens a conversation of the active project by id, as the project chat links to them. */
+function openSessionById(sessionId: string) {
+  const project = activeProject.value
+  if (!project) return
+  const find = () => (sessionsByProject.value[project.id] || []).find(s => s.id === sessionId)
+  const session = find()
+  if (session) {
+    openConversation(session)
+    return
+  }
+  void loadSessionList(project.id).then(() => {
+    const found = find()
+    if (found) openConversation(found)
+  })
 }
 
 async function createSession(opts: { projectDir: string; orchestrator?: string; model?: string }) {
@@ -932,7 +980,7 @@ onBeforeUnmount(() => {
         :active-session-id="activeSession?.id" :attention="attention" :creating="creating" :can-create="!!(projects.length || defaultProjectDir)"
         @select-tab="selectTab($event as Tab)" @new-conversation="openNewConversation"
         @new-project="showProjectBrowser = true" @create-in-project="createInProject"
-        @select-conversation="openConversation" @retry-conversations="retryConversations"
+        @select-conversation="openConversation" @retry-conversations="retryConversations" @open-project-chat="openProjectChat"
       />
 
       <main class="content">
@@ -945,7 +993,7 @@ onBeforeUnmount(() => {
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
           @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
-          :parent="parentSession" :forking="forking" @fork="forkSession()" @open-session="openConversation"
+          :parent="parentSession" :forking="forking" :reports="reports" @open-session-id="openSessionById" @fork="forkSession()" @open-session="openConversation"
           :decisions="decisions" :answering="answering" :checklist="checklist" @answer="answerDecision"
           @open-project="showProjectBrowser = true" @notify="notify"
         />

@@ -59,6 +59,8 @@ type Daemon interface {
 	GetInstructions(ctx context.Context, projectID string, version int) (*store.Instructions, error)
 	UpdateInstructions(ctx context.Context, projectID, body string, baseVersion int) (*store.Instructions, error)
 	ListInstructionVersions(ctx context.Context, projectID string) ([]*store.Instructions, error)
+	ProjectChat(ctx context.Context, projectID string) (*store.Session, error)
+	ListReports(ctx context.Context, projectID string, limit int) ([]*store.SessionReport, error)
 	ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error)
 	AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error)
 	Attention(ctx context.Context) (attention.Snapshot, error)
@@ -82,7 +84,7 @@ type App struct {
 }
 
 // Commands lists the top-level commands App.Run handles.
-var Commands = []string{"ls", "session", "fork", "instructions", "decide", "events", "prompt", "run", "wait", "template"}
+var Commands = []string{"ls", "session", "fork", "instructions", "chat", "decide", "events", "prompt", "run", "wait", "template"}
 
 // Handles reports whether App.Run handles the top-level command.
 func Handles(command string) bool {
@@ -109,6 +111,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.fork(ctx, rest)
 	case "instructions":
 		return a.instructions(ctx, rest)
+	case "chat":
+		return a.chat(ctx, rest)
 	case "decide":
 		return a.decide(ctx, rest)
 	case "events":

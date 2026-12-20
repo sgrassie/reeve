@@ -428,18 +428,31 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 		defer func() { go c.deliverAnswers(sess.ID) }()
 		defer release()
 		defer cleanup()
-		systemAppend := c.buildOrchestratorSystemBrief(ctx, sess)
+		var systemAppend string
+		var reportIDs []string
+		if sess.Kind == store.SessionKindProject {
+			systemAppend, reportIDs = c.buildProjectCoordinatorBrief(ctx, sess)
+		} else {
+			systemAppend = c.buildOrchestratorSystemBrief(ctx, sess)
+		}
 		result, runErr := c.executeRun(runCtx, ad, run, mainWS, sess.OrchestratorExtID, systemAppend)
 		extID, output := adapterOutput(result)
 		runErr = c.finishRun(run, mainWS, extID, output, runErr)
 
 		if runErr != nil {
+			c.report(ctx, sess, store.ReportTurnFailed, run.ID, "Asked: "+clip(prompt, 200)+"\nError: "+runErr.Error())
 			_ = c.store.UpdateSessionState(ctx, sess.ID, store.SessionError, "")
 			if updated, err := c.store.GetRun(context.Background(), run.ID); err == nil {
 				return updated, runErr
 			}
 			return run, runErr
 		}
+		if len(reportIDs) > 0 {
+			if err := c.store.MarkReportsDelivered(ctx, reportIDs); err != nil {
+				slog.Warn("mark reports delivered", "session", sess.ID, "err", err)
+			}
+		}
+		c.report(ctx, sess, store.ReportTurnFinished, run.ID, "Asked: "+clip(prompt, 200)+"\nAnswered: "+clip(output, 400))
 		if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
 			return run, err
 		}
@@ -1272,13 +1285,15 @@ func (c *Coordinator) executeRun(
 		defer release()
 	}
 
+	projectCoordinator := c.isProjectCoordinatorRun(run)
 	tok := c.mcp.RegisterRun(mcpserver.RunScope{
-		ProjectID:   ws.ProjectID,
-		SessionID:   run.SessionID,
-		RunID:       run.ID,
-		WorkspaceID: ws.ID,
-		AgentID:     ad.ID(),
-		Role:        run.Role,
+		ProjectID:          ws.ProjectID,
+		SessionID:          run.SessionID,
+		RunID:              run.ID,
+		WorkspaceID:        ws.ID,
+		AgentID:            ad.ID(),
+		Role:               run.Role,
+		ProjectCoordinator: projectCoordinator,
 	})
 	defer c.mcp.UnregisterRun(tok)
 
@@ -1314,6 +1329,7 @@ func (c *Coordinator) executeRun(
 		SystemAppend:       systemAppend,
 		EnsureExclude:      c.git.EnsurePrivateExclude,
 		MergeNeedsApproval: c.cfg.Daemon.MergeApprovalRequired(),
+		ProjectCoordinator: projectCoordinator,
 	}, func(ev adapter.StreamEvent) {
 		if ev.Kind == "model" {
 			c.recordReportedModel(run, ev.Model)

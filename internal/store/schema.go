@@ -259,3 +259,19 @@ CREATE TABLE IF NOT EXISTS project_instructions (
     PRIMARY KEY (project_id, version)
 );
 `
+
+const schemaV11 = `
+ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_project_chat ON sessions(project_id) WHERE kind = 'project';
+CREATE TABLE IF NOT EXISTS session_reports (
+    id           TEXT PRIMARY KEY,
+    project_id   TEXT NOT NULL REFERENCES projects(id),
+    session_id   TEXT NOT NULL REFERENCES sessions(id),
+    kind         TEXT NOT NULL,
+    run_id       TEXT NOT NULL DEFAULT '',
+    summary      TEXT NOT NULL,
+    created_at   TEXT NOT NULL,
+    delivered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_session_reports_project ON session_reports(project_id, created_at);
+`

@@ -42,6 +42,8 @@ A session can branch without losing its place. A side quest is a new session in 
 
 Each project can have instructions: a short brief of its goal, constraints and conventions that you write and agents follow. Unlike memory they are not searched; every orchestrator and worker brief includes them, ahead of canonical memory. They are versioned, so an edit never loses the old text, and capped at 8 KB because they are paid for on every turn. Edit them in the Web UI's Memory view or with `reeve instructions edit`; `/instructions` in the TUI shows them.
 
+Each project also has a project chat: a conversation with a coordinator that sits above the project's sessions. Tell it what you need and it passes each ask to the session it belongs to, or starts a new one, using the `project_list_sessions`, `project_read_session`, `project_message_session` and `project_start_session` tools. When a session finishes a turn, fails or asks you something, a short update is queued in the project chat. The coordinator reads new updates at the start of its next turn, so it spends nothing until you write to it. It runs on whichever orchestrator and model you pick, like any session. Open it from the top of a project's list in the Web UI, where the run inspector shows the updates, or use `reeve chat`.
+
 The orchestrator can also post a progress checklist with `update_checklist`. Each call replaces the session's checklist. It shows at the top of the Web UI's Run inspector, as `☑ 2/5 <current step>` in the TUI header (`/progress` prints all of it), and after the session's title in `reeve ls`.
 
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
@@ -146,6 +148,10 @@ reeve instructions show
 reeve instructions edit
 reeve instructions edit --file docs/agent-brief.md
 reeve instructions history
+
+# Talk to the project chat; without a message, show its ID and recent session updates
+reeve chat
+reeve chat --wait "Start a session to upgrade Go, and tell me how the login fix is going"
 
 # Start a side quest: a new session for a separate question, briefed with the parent's recent turns
 reeve fork ses_123 --title "Why is the build slow?"

@@ -46,6 +46,7 @@ import type {
   ResolveSessionRequest,
   ForkSessionRequest,
   InstructionsResponse,
+  ReportListResponse,
   InstructionVersionsResponse,
   UpdateInstructionsRequest,
   ForkSessionResponse,
@@ -171,6 +172,10 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  projectChat: (projectId: string) =>
+    req<SessionResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/chat`, { method: 'POST' }).then((r) => r.session),
+  listReports: (projectId: string, limit = 50) =>
+    req<ReportListResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/reports?limit=${limit}`).then((r) => r.reports),
   getInstructions: (projectId: string, version?: number) =>
     req<InstructionsResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/instructions${version ? `?version=${version}` : ''}`),
   updateInstructions: (projectId: string, request: UpdateInstructionsRequest) =>

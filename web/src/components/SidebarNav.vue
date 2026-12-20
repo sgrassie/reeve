@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { agentName, readPreference, savePreference } from '../chat'
 import { isProjectExpanded, nestForks, parseExpanded, pruneExpanded } from '../sidebarTree'
+import { splitProjectChat } from '../projectChat'
 import { sessionIndicator, type AttentionSnapshot } from '../attention'
 import type { Project, Session } from '../types'
 import AppIcon from './AppIcon.vue'
@@ -30,11 +31,20 @@ const emit = defineEmits<{
   'new-project': []
   'create-in-project': [project: Project]
   'select-conversation': [session: Session]
+  'open-project-chat': [project: Project]
   'retry-conversations': [project: Project]
 }>()
 
 const PREFERENCE = 'sidebar-expanded-projects'
 const explicit = ref<Readonly<Record<string, boolean>>>(parseExpanded(readPreference<unknown>(PREFERENCE, {})))
+
+function chatOf(project: Project): Session | undefined {
+  return splitProjectChat(props.conversations[project.id] || []).chat
+}
+
+function workRows(project: Project) {
+  return nestForks(splitProjectChat(props.conversations[project.id] || []).work)
+}
 
 function indicator(sessionId: string) {
   return sessionIndicator(props.attention?.sessions[sessionId])
@@ -130,8 +140,23 @@ function createIn(project: Project) {
               <button type="button" class="retry" @click="emit('retry-conversations', project)">Retry</button>
             </li>
             <li v-else-if="!conversations[project.id]" class="empty">Loading conversations…</li>
-            <li v-else-if="!conversations[project.id].length" class="empty">No conversations yet.</li>
-            <li v-for="{ session: s, depth } in nestForks(conversations[project.id] || [])" :key="s.id" :style="depth ? { paddingInlineStart: `${Math.min(depth, 3) * 12}px` } : undefined">
+            <li v-if="conversations[project.id]">
+              <button
+                type="button" class="session-btn project-chat" :class="{ active: !!chatOf(project) && activeSessionId === chatOf(project)!.id }"
+                :aria-current="chatOf(project) && activeSessionId === chatOf(project)!.id ? 'true' : undefined"
+                title="Talk to the coordinator that routes work to this project's conversations"
+                @click="emit('open-project-chat', project)"
+              >
+                <span class="session-title">Project chat</span>
+                <span
+                  v-if="chatOf(project) && indicator(chatOf(project)!.id)" class="state-dot" :data-state="indicator(chatOf(project)!.id)!.state" role="img"
+                  :aria-label="indicator(chatOf(project)!.id)!.label" :title="indicator(chatOf(project)!.id)!.label"
+                />
+                <span class="session-agent">{{ chatOf(project) ? agentName(chatOf(project)!.orchestrator_agent) : 'Coordinator' }}</span>
+              </button>
+            </li>
+            <li v-if="conversations[project.id] && !workRows(project).length" class="empty">No conversations yet.</li>
+            <li v-for="{ session: s, depth } in workRows(project)" :key="s.id" :style="depth ? { paddingInlineStart: `${Math.min(depth, 3) * 12}px` } : undefined">
               <button
                 type="button" class="session-btn" :class="{ active: activeSessionId === s.id, forked: depth > 0 }"
                 :aria-current="activeSessionId === s.id ? 'true' : undefined" :title="s.title"
@@ -194,6 +219,7 @@ function createIn(project: Project) {
 .project-dot { margin-left: auto; }
 .session-title { font-size: 13px; }
 .fork-mark { color: var(--text-muted); }
+.project-chat .session-title { font-weight: 600; }
 .session-agent { color: var(--text-muted); font-size: 11px; }
 .empty { margin: 0; padding: 3px 8px; color: var(--text-muted); font-size: 12px; }
 .retry { margin-left: 4px; padding: 1px 7px; font-size: 11px; }

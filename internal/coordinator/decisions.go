@@ -33,6 +33,9 @@ func (c *Coordinator) AskUser(ctx context.Context, scope mcpserver.RunScope, in 
 		return nil, err
 	}
 	c.bus.Publish("decision.created", d.SessionID, d)
+	if sess, err := c.store.GetSession(ctx, d.SessionID); err == nil {
+		c.report(ctx, sess, store.ReportDecisionOpened, d.RunID, d.Question)
+	}
 	return d, nil
 }
 

@@ -4,7 +4,8 @@ import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
 import { insertTemplatePrompt, templateLabel } from '../templates'
 import { describeDecision } from '../decisions'
-import type { Checklist, Decision } from '../api.generated'
+import type { Checklist, Decision, SessionReport } from '../api.generated'
+import { reportView } from '../projectChat'
 import { checklistView } from '../checklist'
 import type {
   AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope, WorkflowTemplate,
@@ -32,7 +33,16 @@ const props = defineProps<{
   checklist?: Checklist | null
   parent?: Session | null
   forking?: boolean
+  reports?: SessionReport[]
 }>()
+
+const isProjectChat = computed(() => props.session?.kind === 'project')
+const updates = computed(() => [...(props.reports || [])].reverse().map(r => ({ report: r, view: reportView(r) })))
+const reportTime = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+function formatReportTime(value: string) {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? '' : reportTime.format(date)
+}
 
 const progress = computed(() => checklistView(props.checklist))
 
@@ -46,6 +56,7 @@ const emit = defineEmits<{
   openProject: []
   fork: []
   openSession: [session: Session]
+  openSessionId: [sessionId: string]
 }>()
 
 const userPlatform = navigator.platform
@@ -333,7 +344,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
         </div>
         <div class="chat-tools">
           <button
-            v-if="session" type="button" class="resolve-button" :disabled="forking"
+            v-if="session && !isProjectChat" type="button" class="resolve-button" :disabled="forking"
             title="Start a side quest: a new conversation for a separate question, so this one stays on track"
             @click="emit('fork')"
           >Side quest</button>
@@ -363,8 +374,9 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
           <div v-else-if="loading && !turns.length" class="empty-state muted" role="status">Opening conversation…</div>
           <div v-else-if="!turns.length && !pendingPrompt" class="empty-state">
             <AppIcon class="empty-icon" name="terminal" :size="31" />
-            <h2>{{ session ? 'Start with a task' : 'Open a project' }}</h2>
-            <p v-if="session">Ask {{ agentName(session.orchestrator_agent) }} to investigate a bug, plan a change or coordinate a worker.</p>
+            <h2>{{ isProjectChat ? 'Project chat' : session ? 'Start with a task' : 'Open a project' }}</h2>
+            <p v-if="isProjectChat">Tell {{ agentName(session!.orchestrator_agent) }} what you need. It sends each ask to the right conversation, or starts a new one, and keeps track of how they are going.</p>
+            <p v-else-if="session">Ask {{ agentName(session.orchestrator_agent) }} to investigate a bug, plan a change or coordinate a worker.</p>
             <p v-else>Choose a Git repository to start a conversation.</p>
             <button v-if="!session" type="button" @click="emit('openProject')"><AppIcon name="folder" :size="15" /> Open project</button>
           </div>
@@ -512,6 +524,26 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
         <button type="button" class="icon-button" title="Hide run inspector" aria-label="Hide run inspector" @click="inspect = false"><AppIcon name="x" :size="16" /></button>
       </header>
       <div class="inspector-body">
+        <section v-if="isProjectChat" class="inspector-section updates-section" aria-labelledby="updates-heading">
+          <h3 id="updates-heading">Session updates</h3>
+          <p v-if="!updates.length" class="inspector-empty">
+            When a conversation in this project finishes a turn or needs you, a short update appears here. The coordinator reads new ones on its next turn.
+          </p>
+          <ol v-else class="updates">
+            <li v-for="{ report: r, view } in updates" :key="r.id" :data-tone="view.tone">
+              <button type="button" class="inspector-row update-row" :title="`Open ${r.session_title}`" @click="emit('openSessionId', r.session_id)">
+                <span class="row-copy">
+                  <strong>{{ r.session_title }} <span class="update-verb">{{ view.verb }}</span></strong>
+                  <span class="update-summary">{{ r.summary }}</span>
+                </span>
+                <span class="update-meta">
+                  <time :datetime="r.created_at">{{ formatReportTime(r.created_at) }}</time>
+                  <span v-if="view.fresh" class="update-new" title="The coordinator has not read this yet">new</span>
+                </span>
+              </button>
+            </li>
+          </ol>
+        </section>
         <section v-if="progress" class="inspector-section progress-section" aria-labelledby="progress-heading">
           <h3 id="progress-heading">{{ progress.title }} <span class="active-count">{{ progress.summary }}</span></h3>
           <ol class="progress-steps">
@@ -575,6 +607,15 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 </template>
 
 <style scoped>
+.updates { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.updates li { border-inline-start: 2px solid var(--border); }
+.updates li[data-tone="attention"] { border-inline-start-color: var(--amber); }
+.updates li[data-tone="error"] { border-inline-start-color: var(--red); }
+.update-row { align-items: flex-start; }
+.update-verb { font-weight: 400; color: var(--text-muted); }
+.update-summary { white-space: pre-line; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.update-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: 11px; flex-shrink: 0; }
+.update-new { color: var(--primary); font-weight: 600; }
 .resolve-button { padding: 4px 10px; font-size: 12.5px; color: var(--text-muted); }
 .console { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .console.inspector-open { grid-template-columns: minmax(0, 1fr) 267px; }
