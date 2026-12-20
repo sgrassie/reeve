@@ -73,6 +73,7 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 		b.WriteString("Use workspace_merge when the user requests integration; it merges into the base branch immediately. If the tool is not available to you, tell the user so they can merge the worktree themselves.\n")
 	}
 	b.WriteString(orchestratorAskLine)
+	b.WriteString(orchestratorChecklistLine)
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)
@@ -90,6 +91,8 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 }
 
 const orchestratorAskLine = "Use ask_user when a choice would change the user's goal or a step cannot be undone, not for what you can decide yourself. Offer 2 to 4 options and recommend one. When the step is reversible, carry on with your recommendation; otherwise end the turn. The answer arrives as a later message.\n"
+
+const orchestratorChecklistLine = "When work has several steps, post them with update_checklist so the user can follow along, and update it as each step finishes.\n"
 
 const orchestratorDelegateLine = "Use fleet_delegate for repo inspection and implementation. Your CLI run is read-only. Pass the chosen agent and model when specified with a prompt containing the scope, inputs, constraints, acceptance criteria and evidence to return. Assign edits and tests to a worker in its own worktree, or use fleet_handoff to continue in that worktree.\n"
 

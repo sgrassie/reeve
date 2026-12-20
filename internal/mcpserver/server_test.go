@@ -47,6 +47,9 @@ func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string)
 	return nil, nil
 }
 func (stubControlPlane) CancelRun(context.Context, string) error { return nil }
+func (stubControlPlane) UpdateChecklist(_ context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error) {
+	return &store.Checklist{SessionID: scope.SessionID, Title: in.Title, Steps: in.Steps}, nil
+}
 func (stubControlPlane) AskUser(context.Context, RunScope, AskUserInput) (*store.Decision, error) {
 	return &store.Decision{ID: "dec_stub", Status: store.DecisionOpen}, nil
 }
@@ -526,5 +529,52 @@ func TestAskUserIsOfferedToEveryRoleAndUsesTheTokenScope(t *testing.T) {
 				t.Fatalf("reversible=%v guidance %q lacks %q", reversible, out.Guidance, wantWord)
 			}
 		}
+	}
+}
+
+type checklistPlane struct {
+	stubControlPlane
+	gotScope RunScope
+	gotIn    ChecklistInput
+}
+
+func (p *checklistPlane) UpdateChecklist(_ context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error) {
+	p.gotScope, p.gotIn = scope, in
+	return &store.Checklist{SessionID: scope.SessionID, Title: in.Title}, nil
+}
+
+func TestUpdateChecklistIsForTheOrchestratorOnly(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	plane := &checklistPlane{}
+	m := New(st, plane)
+
+	workerTok := m.RegisterRun(RunScope{ProjectID: "p1", SessionID: "s1", RunID: "run_w", Role: store.RoleWorker})
+	wsrv, _ := m.ScopedServer(workerTok)
+	tools, err := connectInMemory(t, wsrv).ListTools(ctx, &mcp.ListToolsParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "update_checklist" {
+			t.Fatal("workers must not see update_checklist")
+		}
+	}
+
+	orchTok := m.RegisterRun(RunScope{ProjectID: "p1", SessionID: "s1", RunID: "run_o", AgentID: "claude", Role: store.RoleOrchestrator})
+	osrv, _ := m.ScopedServer(orchTok)
+	res, err := connectInMemory(t, osrv).CallTool(ctx, &mcp.CallToolParams{Name: "update_checklist", Arguments: map[string]any{
+		"title": "Fix login",
+		"steps": []map[string]any{{"text": "Reproduce", "status": "done"}, {"text": "Fix", "status": "active"}},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("update_checklist: %v %v", res, err)
+	}
+	if plane.gotScope.RunID != "run_o" || plane.gotIn.Title != "Fix login" || len(plane.gotIn.Steps) != 2 || plane.gotIn.Steps[1].Status != "active" {
+		t.Fatalf("scope %+v input %+v", plane.gotScope, plane.gotIn)
 	}
 }

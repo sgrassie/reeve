@@ -22,7 +22,7 @@ import WorktreesView from './components/WorktreesView.vue'
 import {
   forEachLimited, liveProtected, mergeSessionList, mostRecentlyUpdated, upsertConversation, withoutListed,
 } from './sidebarTree'
-import type { Decision } from './api.generated'
+import type { Checklist, Decision } from './api.generated'
 import type {
   AgentHealth, MemoryEntry, ModelInfo, PendingMerge, PoolStatus, Project, Run, Session, SSEEnvelope, Workspace,
 } from './types'
@@ -51,6 +51,8 @@ const activeSession = ref<Session | null>(null)
 // The open session's unanswered decisions, oldest first.
 const decisions = ref<Decision[]>([])
 const answering = ref(false)
+// The orchestrator's latest progress checklist for the open session.
+const checklist = ref<Checklist | null>(null)
 const runs = ref<Run[]>([])
 const liveEvents = ref<SSEEnvelope[]>([])
 const runEvents = shallowRef<Record<string, Map<number, SSEEnvelope>>>({})
@@ -213,6 +215,7 @@ async function refreshSession(replay = false, repairs = new Set<string>()) {
     if (version !== contextVersion || request < appliedDetail) return
     appliedDetail = request
     activeSession.value = detail.session
+    checklist.value = detail.checklist ?? null
     void loadDecisions(id, version)
     const previous = new Map(runs.value.map(run => [run.id, run.status]))
     runs.value = detail.runs || []
@@ -401,6 +404,11 @@ function attachSSE(sessionId: string) {
       applyAttention(env.payload as unknown as AttentionSnapshot)
       return
     }
+    if (env.type === 'checklist.updated') {
+      const next = env.payload as unknown as Checklist
+      if (next.session_id === activeSession.value?.id) checklist.value = next
+      return
+    }
     if (env.type.startsWith('decision.')) {
       if (activeSession.value) void loadDecisions(activeSession.value.id)
       return
@@ -440,6 +448,7 @@ function resetSession() {
   activeSession.value = null
   runs.value = []
   decisions.value = []
+  checklist.value = null
   if (eventFlushRAF !== undefined) {
     window.cancelAnimationFrame(eventFlushRAF)
     eventFlushRAF = undefined
@@ -905,7 +914,7 @@ onBeforeUnmount(() => {
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
           @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
-          :decisions="decisions" :answering="answering" @answer="answerDecision"
+          :decisions="decisions" :answering="answering" :checklist="checklist" @answer="answerDecision"
           @open-project="showProjectBrowser = true" @notify="notify"
         />
 

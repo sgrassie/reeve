@@ -41,8 +41,13 @@ func (m Model) fetchStateCmd() tea.Cmd {
 		if err != nil {
 			return stateSnapshotMsg{err: fmt.Errorf("list decisions: %w", err)}
 		}
+		checklist, err := m.cl.Checklist(m.ctx, m.session.ID)
+		if err != nil {
+			return stateSnapshotMsg{err: fmt.Errorf("load checklist: %w", err)}
+		}
 		return stateSnapshotMsg{
 			decisions:  decisions,
+			checklist:  checklist,
 			agents:     health.Fleet.Agents,
 			models:     health.Fleet.Models,
 			quotas:     health.Fleet.Quotas,
@@ -232,6 +237,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
 				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
 				"  /template [<name> [extra instructions...]]         List templates, or ask the orchestrator to run one",
+				"  /progress                                          Show the orchestrator's progress checklist",
 				"  /decide [<decision_id>] <option>                   Answer a question an agent asked (options from 1)",
 				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
 				"  /refresh                                           Reload state from daemon",
@@ -251,6 +257,10 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		name := fields[1]
 		extra := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0])), name))
 		return m, m.renderTemplateCmd(name, extra)
+
+	case "/progress":
+		m.appendTranscript(transcriptItem{Role: "system", Text: checklistText(m.checklist), Created: time.Now()})
+		return m, nil
 
 	case "/decide":
 		return m.decide(fields[1:])

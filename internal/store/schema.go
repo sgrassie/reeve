@@ -232,3 +232,14 @@ CREATE TABLE IF NOT EXISTS decisions (
 CREATE INDEX IF NOT EXISTS idx_decisions_session_status ON decisions(session_id, status);
 CREATE INDEX IF NOT EXISTS idx_decisions_project_status ON decisions(project_id, status);
 `
+
+const schemaV8 = `
+CREATE TABLE IF NOT EXISTS checklists (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(id),
+    run_id     TEXT NOT NULL DEFAULT '',
+    agent_id   TEXT NOT NULL DEFAULT '',
+    title      TEXT NOT NULL DEFAULT '',
+    steps_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+`

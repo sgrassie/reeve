@@ -76,6 +76,7 @@ type stateSnapshotMsg struct {
 	merges     []*store.PendingMerge
 	memory     []*store.MemoryEntry
 	decisions  []*store.Decision
+	checklist  *store.Checklist
 	err        error
 }
 
@@ -181,8 +182,10 @@ type Model struct {
 	// decisions are this session's open decisions, oldest first.
 	decisions      []*store.Decision
 	shownDecisions map[string]bool
-	notifyMode     string
-	notifyOut      io.Writer
+	// checklist is the orchestrator's latest progress checklist, if any.
+	checklist  *store.Checklist
+	notifyMode string
+	notifyOut  io.Writer
 }
 
 func NewModel(cl *client.Client, proj *store.Project, sess *store.Session) Model {
@@ -291,6 +294,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.merges = msg.merges
 			m.memory = msg.memory
 			m.applyDecisions(msg.decisions)
+			m.checklist = msg.checklist
 			m.clampSelection()
 		}
 		return m, nil
@@ -314,7 +318,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.fetchAttentionCmd())
 		}
 		if msg.env.Type == "quota.updated" || msg.env.Type == "merge.pending" || msg.env.Type == "workspace.merged" ||
-			strings.HasPrefix(msg.env.Type, "decision.") {
+			strings.HasPrefix(msg.env.Type, "decision.") || msg.env.Type == "checklist.updated" {
 			cmds = append(cmds, m.fetchStateCmd())
 		}
 		return m, tea.Batch(cmds...)

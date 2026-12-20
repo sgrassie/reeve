@@ -72,7 +72,7 @@ func (m Model) renderTopBar() string {
 		attentionBadge = quotaWarnStyle.Render(fmt.Sprintf("⚑ %d", n)) + mutedStyle.Render(" Ctrl+G")
 	}
 
-	left := fmt.Sprintf("%s %s  %s %s %s", title, projName, orchBadge, pendingBadge, attentionBadge)
+	left := fmt.Sprintf("%s %s  %s %s %s%s", title, projName, orchBadge, pendingBadge, attentionBadge, m.checklistBadge())
 
 	var pills []string
 	for _, ps := range m.quotas {
