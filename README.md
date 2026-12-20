@@ -40,6 +40,8 @@ Agents can put a decision to you with the `ask_user` MCP tool: a question, two t
 
 A session can branch without losing its place. A side quest is a new session in the same project for a separate question, so the original stays on track. A fork starts from a checkpoint: Reeve creates a new worktree holding that checkpoint's files and tells the new session's orchestrator to delegate there. Either way the new session gets a short brief naming where it came from and the parent's last few turns, uses the parent's orchestrator and model, and leaves the parent untouched. Start one with the Web UI's Side quest button or a checkpoint's Fork button, `/btw` or `/fork` in the TUI, or `reeve fork`. The sidebar lists forks under their parent.
 
+Each project can have instructions: a short brief of its goal, constraints and conventions that you write and agents follow. Unlike memory they are not searched; every orchestrator and worker brief includes them, ahead of canonical memory. They are versioned, so an edit never loses the old text, and capped at 8 KB because they are paid for on every turn. Edit them in the Web UI's Memory view or with `reeve instructions edit`; `/instructions` in the TUI shows them.
+
 The orchestrator can also post a progress checklist with `update_checklist`. Each call replaces the session's checklist. It shows at the top of the Web UI's Run inspector, as `☑ 2/5 <current step>` in the TUI header (`/progress` prints all of it), and after the session's title in `reeve ls`.
 
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
@@ -139,6 +141,12 @@ reeve decide dec_123 2
 reeve session resolve ses_123
 reeve session reopen ses_123
 
+# Show, edit (in $VISUAL or $EDITOR, or from a file or - for stdin) or list versions of this project's instructions
+reeve instructions show
+reeve instructions edit
+reeve instructions edit --file docs/agent-brief.md
+reeve instructions history
+
 # Start a side quest: a new session for a separate question, briefed with the parent's recent turns
 reeve fork ses_123 --title "Why is the build slow?"
 
@@ -186,7 +194,7 @@ Ctrl-C goes to the shell or CLI, not to Reeve. If the terminal closes or Reeve r
 
 Commands run inside a Reeve worktree act on the worktree's project.
 
-Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`, `/decide`, `/progress`, `/btw`, `/fork`).
+Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`, `/decide`, `/progress`, `/btw`, `/fork`, `/instructions`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 

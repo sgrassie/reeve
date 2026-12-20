@@ -740,6 +740,8 @@ Scriptable commands (need a running reeved; all accept --json):
   reeve session resolve|reopen <session_id> Mark a session resolved, or reopen it
   reeve fork <session_id> [--from <checkpoint_id>] [--title <title>]
                                              Start a side quest, or fork from a checkpoint into a new worktree
+  reeve instructions show|edit|history      Show, edit ($EDITOR, or --file <path>|-) or list versions of
+                                             this project's instructions, which every agent brief includes
   reeve decide <decision_id> <option>        Answer a question an agent asked (options from 1)
   reeve events [--session <id>] [--run <id>]
                                              Stream live events until interrupted

@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -220,6 +221,46 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ProjectListResponse{Projects: nonNil(projs)})
+}
+
+func (s *Server) handleGetInstructions(w http.ResponseWriter, r *http.Request) {
+	version := 0
+	if raw := r.URL.Query().Get("version"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("version must be a positive whole number"))
+			return
+		}
+		version = n
+	}
+	in, err := s.coord.Instructions(r.Context(), r.PathValue("id"), version)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, InstructionsResponse{Instructions: in, MaxBytes: store.MaxInstructionsBytes})
+}
+
+func (s *Server) handleUpdateInstructions(w http.ResponseWriter, r *http.Request) {
+	var body UpdateInstructionsRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	in, err := s.coord.UpdateInstructions(r.Context(), r.PathValue("id"), body.Body, body.BaseVersion)
+	if err != nil {
+		writeStoreOrBadReq(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, InstructionsResponse{Instructions: in, MaxBytes: store.MaxInstructionsBytes})
+}
+
+func (s *Server) handleListInstructionVersions(w http.ResponseWriter, r *http.Request) {
+	versions, err := s.coord.InstructionVersions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, InstructionVersionsResponse{Versions: nonNil(versions)})
 }
 
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {

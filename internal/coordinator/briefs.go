@@ -75,6 +75,7 @@ func (c *Coordinator) buildOrchestratorSystemBrief(ctx context.Context, sess *st
 	b.WriteString(orchestratorAskLine)
 	b.WriteString(orchestratorChecklistLine)
 	b.WriteString(c.forkBrief(ctx, sess))
+	b.WriteString(c.instructionsBrief(ctx, sess.ProjectID))
 	if brief, err := c.store.ProjectBrief(ctx, sess.ProjectID, 3072); err == nil && brief != "" {
 		b.WriteString("\n")
 		b.WriteString(brief)
@@ -153,5 +154,16 @@ func (c *Coordinator) buildWorkerSystemBrief(ctx context.Context, projectID, age
 		budget = min(budget, localWorkerBriefBudget)
 	}
 	brief, _ := c.store.ProjectBrief(ctx, projectID, budget)
-	return strings.TrimSpace(c.workerInstructions(ctx, agentID, model) + "\n\n" + brief)
+	return strings.TrimSpace(c.workerInstructions(ctx, agentID, model) + c.instructionsBrief(ctx, projectID) + "\n\n" + brief)
+}
+
+// instructionsBrief renders the user's standing project instructions, or ""
+// when there are none. They come before memory: memory records what was
+// decided, instructions say what the user wants.
+func (c *Coordinator) instructionsBrief(ctx context.Context, projectID string) string {
+	in, err := c.store.GetInstructions(ctx, projectID)
+	if err != nil || in.Body == "" {
+		return ""
+	}
+	return "\n## Project instructions\nThe user's standing instructions for this project. Follow them unless the user's current request says otherwise.\n" + in.Body + "\n"
 }

@@ -46,7 +46,7 @@ func cmdScript(cfg *config.Config, cwd string, args []string) error {
 	}
 	base := daemonURL(cfg)
 	cl := client.New(base).WithToken(token)
-	app := &cli.App{Daemon: cl, Out: os.Stdout, Cwd: cwd}
+	app := &cli.App{Daemon: cl, Out: os.Stdout, Cwd: cwd, In: os.Stdin, Editor: cli.TerminalEditor}
 	// Usage errors are reported before any request, so only a failed
 	// connection needs explaining here.
 	err = app.Run(ctx, args)

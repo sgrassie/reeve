@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -370,6 +371,50 @@ func (c *Client) ForkSession(ctx context.Context, sessionID, title, checkpointID
 		return nil, nil, err
 	}
 	return out.Session, out.Workspace, nil
+}
+
+// GetInstructions returns a project's latest instructions, or a past version
+// when version > 0.
+func (c *Client) GetInstructions(ctx context.Context, projectID string, version int) (*store.Instructions, error) {
+	path := "/api/v1/projects/" + url.PathEscape(projectID) + "/instructions"
+	if version > 0 {
+		path += "?version=" + strconv.Itoa(version)
+	}
+	var out struct {
+		Instructions *store.Instructions `json:"instructions"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Instructions, nil
+}
+
+// UpdateInstructions saves a new version of a project's instructions. It
+// fails with a conflict when baseVersion is no longer the latest.
+func (c *Client) UpdateInstructions(ctx context.Context, projectID, body string, baseVersion int) (*store.Instructions, error) {
+	var out struct {
+		Instructions *store.Instructions `json:"instructions"`
+	}
+	err := c.doJSON(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(projectID)+"/instructions", map[string]any{
+		"body":         body,
+		"base_version": baseVersion,
+	}, &out)
+	if err != nil {
+		return nil, err
+	}
+	return out.Instructions, nil
+}
+
+// ListInstructionVersions lists every version of a project's instructions,
+// newest first.
+func (c *Client) ListInstructionVersions(ctx context.Context, projectID string) ([]*store.Instructions, error) {
+	var out struct {
+		Versions []*store.Instructions `json:"versions"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/projects/"+url.PathEscape(projectID)+"/instructions/versions", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Versions, nil
 }
 
 func (c *Client) CancelRun(ctx context.Context, runID string) error {

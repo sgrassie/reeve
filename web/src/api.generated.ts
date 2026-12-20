@@ -203,6 +203,22 @@ export interface HealthStatus {
   model_choices?: string[]
 }
 
+export interface InstructionVersionsResponse {
+  versions: Instructions[]
+}
+
+export interface Instructions {
+  project_id: string
+  version: number
+  body: string
+  created_at?: string
+}
+
+export interface InstructionsResponse {
+  instructions: Instructions
+  max_bytes: number
+}
+
 export interface InteractiveLease {
   lease_id: string
   workspace_id: string
@@ -492,6 +508,11 @@ export interface SwitchOrchestratorRequest {
 
 export interface TemplateListResponse {
   templates: NamedTemplate[]
+}
+
+export interface UpdateInstructionsRequest {
+  body: string
+  base_version: number
 }
 
 export interface UsageTotals {

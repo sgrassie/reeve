@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { api } from '../api'
 import { askConfirm } from '../composables/useConfirm'
+import InstructionsCard from './InstructionsCard.vue'
 import type { MemoryEntry, Project } from '../types'
 
 const props = defineProps<{
@@ -123,6 +124,7 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
 
 <template>
   <div class="mem-grid">
+    <InstructionsCard class="span-all" :project="project" @notify="(text, kind) => emit('notify', text, kind)" />
     <section class="card">
       <div class="head-row">
         <strong>Shared Project Memory (FTS5)</strong>
@@ -199,6 +201,9 @@ async function setStatus(id: string, status: 'canonical' | 'archived') {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) 360px;
   gap: 14px;
+}
+.span-all {
+  grid-column: 1 / -1;
 }
 .head-row {
   display: flex;

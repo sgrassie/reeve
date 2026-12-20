@@ -56,6 +56,9 @@ type Daemon interface {
 	GetSession(ctx context.Context, sessionID string) (*store.Session, []*store.Run, error)
 	ResolveSession(ctx context.Context, sessionID string, resolved bool) (*store.Session, error)
 	ForkSession(ctx context.Context, sessionID, title, checkpointID string) (*store.Session, *store.Workspace, error)
+	GetInstructions(ctx context.Context, projectID string, version int) (*store.Instructions, error)
+	UpdateInstructions(ctx context.Context, projectID, body string, baseVersion int) (*store.Instructions, error)
+	ListInstructionVersions(ctx context.Context, projectID string) ([]*store.Instructions, error)
 	ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error)
 	AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error)
 	Attention(ctx context.Context) (attention.Snapshot, error)
@@ -72,10 +75,14 @@ type App struct {
 	Cwd string
 	// PollInterval is how often waits check a run; zero means 500ms.
 	PollInterval time.Duration
+	// In is read by commands given "-" for a file.
+	In io.Reader
+	// Editor opens a file for the user to edit and returns once they close it.
+	Editor func(ctx context.Context, path string) error
 }
 
 // Commands lists the top-level commands App.Run handles.
-var Commands = []string{"ls", "session", "fork", "decide", "events", "prompt", "run", "wait", "template"}
+var Commands = []string{"ls", "session", "fork", "instructions", "decide", "events", "prompt", "run", "wait", "template"}
 
 // Handles reports whether App.Run handles the top-level command.
 func Handles(command string) bool {
@@ -100,6 +107,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.session(ctx, rest)
 	case "fork":
 		return a.fork(ctx, rest)
+	case "instructions":
+		return a.instructions(ctx, rest)
 	case "decide":
 		return a.decide(ctx, rest)
 	case "events":

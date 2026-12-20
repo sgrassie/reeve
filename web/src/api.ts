@@ -45,6 +45,9 @@ import type {
   SetActiveProjectResponse,
   ResolveSessionRequest,
   ForkSessionRequest,
+  InstructionsResponse,
+  InstructionVersionsResponse,
+  UpdateInstructionsRequest,
   ForkSessionResponse,
   SwitchOrchestratorRequest,
   TemplateListResponse,
@@ -168,6 +171,15 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  getInstructions: (projectId: string, version?: number) =>
+    req<InstructionsResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/instructions${version ? `?version=${version}` : ''}`),
+  updateInstructions: (projectId: string, request: UpdateInstructionsRequest) =>
+    req<InstructionsResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/instructions`, {
+      method: 'PUT',
+      body: body<UpdateInstructionsRequest>(request),
+    }),
+  listInstructionVersions: (projectId: string) =>
+    req<InstructionVersionsResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/instructions/versions`).then((r) => r.versions),
   forkSession: (sessionId: string, opts: ForkSessionRequest = {}) =>
     req<ForkSessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/fork`, {
       method: 'POST',

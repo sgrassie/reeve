@@ -240,6 +240,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /progress                                          Show the orchestrator's progress checklist",
 				"  /decide [<decision_id>] <option>                   Answer a question an agent asked (options from 1)",
 				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
+				"  /instructions                                      Show this project's standing instructions",
 				"  /btw <title...>                                    Start a side quest session for a separate question",
 				"  /fork <checkpoint_id> [title...]                   Start a session in a new worktree from a checkpoint",
 				"  /refresh                                           Reload state from daemon",
@@ -280,6 +281,18 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			}
 			return actionResultMsg{notice: "Session " + verb}
 		})
+
+	case "/instructions":
+		return m, func() tea.Msg {
+			in, err := m.cl.GetInstructions(m.ctx, m.project.ID, 0)
+			if err != nil {
+				return actionResultMsg{err: err}
+			}
+			if in.Body == "" {
+				return actionResultMsg{notice: "No project instructions yet. Add them in the Web UI's Memory view or with: reeve instructions edit"}
+			}
+			return actionResultMsg{notice: fmt.Sprintf("Project instructions (version %d):\n%s", in.Version, in.Body)}
+		}
 
 	case "/btw":
 		title := strings.Join(fields[1:], " ")
