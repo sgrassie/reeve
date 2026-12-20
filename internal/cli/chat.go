@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-const chatUsage = `usage: reeve chat [--wait] [--timeout 5m] [--json] ["<message>"]`
+const chatUsage = `usage: reeve chat [--orchestrator <agent>] [--model <model-id>] [--wait] [--timeout 5m] [--json] ["<message>"]`
 
 // chatUpdates is how many recent session updates `reeve chat` prints.
 const chatUpdates = 10
@@ -17,6 +17,8 @@ const chatUpdates = 10
 // one it sends it like `reeve prompt`.
 func (a *App) chat(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("chat", flag.ContinueOnError)
+	orchestrator := fs.String("orchestrator", "", "switch the project chat's orchestrator agent (claude, codex, opencode, agy)")
+	model := fs.String("model", "", "model ID for the orchestrator; empty uses its CLI default")
 	wait := fs.Bool("wait", false, "wait for the coordinator's reply and print it")
 	timeout := fs.Duration("timeout", 0, "with --wait, give up after this long (exit 124)")
 	asJSON := fs.Bool("json", false, "print JSON")
@@ -34,6 +36,17 @@ func (a *App) chat(ctx context.Context, args []string) error {
 	sess, err := a.Daemon.ProjectChat(ctx, proj.ID)
 	if err != nil {
 		return err
+	}
+	agent := strings.TrimSpace(*orchestrator)
+	modelID := strings.TrimSpace(*model)
+	if agent != "" || modelID != "" {
+		if agent == "" {
+			agent = sess.OrchestratorAgent
+		}
+		sess, err = a.Daemon.SwitchOrchestrator(ctx, sess.ID, agent, modelID)
+		if err != nil {
+			return err
+		}
 	}
 	if message := strings.TrimSpace(strings.Join(positional, " ")); message != "" {
 		return a.sendPrompt(ctx, sess.ID, message, *wait, *timeout, *asJSON)

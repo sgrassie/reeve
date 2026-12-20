@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { agentName, modelName, readPreference, savePreference } from '../chat'
 import type { AgentHealth, Session } from '../types'
 import AppIcon from './AppIcon.vue'
+import ModelSelect from './ModelSelect.vue'
 
 const props = defineProps<{ session: Session | null; agents: AgentHealth[]; disabled: boolean; switching: boolean }>()
 const emit = defineEmits<{ change: [agent: string, model: string] }>()
@@ -13,7 +14,6 @@ const custom = ref(false)
 const root = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
 const agentSelect = ref<HTMLSelectElement>()
-const customInput = ref<HTMLInputElement>()
 const remembered = readPreference<Record<string, string>>('orchestrator-models', {}) || {}
 const currentAgent = computed(() => props.agents.find(a => a.agent_id === props.session?.orchestrator_agent))
 const currentModel = computed(() => props.session?.orchestrator_model || currentAgent.value?.default_model || '')
@@ -55,18 +55,6 @@ async function toggle() {
 function close(restoreFocus = false) {
   open.value = false
   if (restoreFocus) trigger.value?.focus()
-}
-
-async function onModelChange(ev: Event) {
-  const value = (ev.target as HTMLSelectElement).value
-  if (value !== 'custom') {
-    selectModel(value.startsWith('model:') ? value.slice('model:'.length) : '')
-    return
-  }
-  model.value = ''
-  custom.value = true
-  await nextTick()
-  customInput.value?.focus()
 }
 
 function apply() {
@@ -116,17 +104,10 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outsideClick))
           {{ agentName(choice.agent_id) }}{{ choice.installed ? '' : ' (not installed)' }}
         </option>
       </select>
-      <label for="orchestrator-model">CLI model</label>
-      <select id="orchestrator-model" :value="custom ? 'custom' : model ? 'model:' + model : ''" :disabled="switching" @change="onModelChange">
-        <option value="">{{ selected?.default_model ? 'Default (' + modelName(selected.default_model) + ')' : 'CLI default' }}</option>
-        <option v-for="choice in choices" :key="choice" :value="'model:' + choice">
-          {{ modelName(choice) === choice ? choice : modelName(choice) + ' (' + choice + ')' }}
-        </option>
-        <option value="custom">Custom model ID…</option>
-      </select>
-      <input
-        v-if="custom" ref="customInput" v-model="model" aria-label="Custom model ID" placeholder="Enter a model ID"
-        :disabled="switching" required spellcheck="false"
+      <ModelSelect
+        :key="selected?.agent_id || 'none'" id="orchestrator-model" :model-value="model"
+        :choices="choices" :default-model="selected?.default_model" :disabled="switching" :custom="custom"
+        @update:model-value="selectModel" @update:custom="custom = $event"
       />
       <button class="primary" type="submit" :disabled="switching || disabled || (custom && !model.trim())">
         {{ switching ? 'Applying…' : 'Apply' }}
@@ -166,6 +147,6 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', outsideClick))
   padding: 14px;
 }
 .picker-menu label { color: var(--text-muted); font-size: 12px; }
-.picker-menu input, .picker-menu select { width: 100%; }
+.picker-menu > input, .picker-menu > select { width: 100%; }
 .picker-menu button { justify-self: end; margin-top: 4px; }
 </style>

@@ -184,7 +184,7 @@ reeve pr ls
 
 # Talk to the project chat; without a message, show its ID and recent session updates
 reeve chat
-reeve chat --wait "Start a session to upgrade Go, and tell me how the login fix is going"
+reeve chat --orchestrator codex --model gpt-6.3-astra --wait "Start a session to upgrade Go, and tell me how the login fix is going"
 
 # Start a side quest: a new session for a separate question, briefed with the parent's recent turns
 reeve fork ses_123 --title "Why is the build slow?"
@@ -236,9 +236,9 @@ Commands run inside a Reeve worktree act on the worktree's project.
 
 Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`, `/decide`, `/progress`, `/btw`, `/fork`, `/instructions`).
 
-In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
+In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle model choices, type to filter a long list, use Up and Down to move through and scroll it, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 
-In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
+In the Web UI, use the picker below the prompt to select an orchestrator and a CLI model, including a custom ID. Long model lists have a filter field and are grouped by provider. Expand tool activity or worker and model-call panels in the chat to inspect their details and live output. Open the Run inspector to see delegation activity. Selecting an available worker or model drafts a request in the prompt for you to edit and send.
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
@@ -415,7 +415,9 @@ provider = "openai"
 plan_type = "api"
 ```
 
-The session's explicit CLI model takes precedence over `default_model`, followed by the CLI's own default. `model_choices` supplies suggestions and permits custom IDs. Project settings override global settings. Set the named environment variable in the daemon's environment for authenticated endpoints.
+The session's explicit CLI model takes precedence over `default_model`, followed by the CLI's own default. `model_choices` supplies configured suggestions and permits custom IDs. Agents with a non-interactive listing command also discover their available models: Codex runs `codex debug models`, OpenCode runs `opencode models`, and Antigravity runs `agy models`. Claude has no listing command and uses configured choices only. Reeve merges choices with configured models first in configuration order, then discovered models, trimming blanks and removing duplicates, and keeps the "CLI default" and custom ID options. Set `disable_model_discovery = true` under an agent to opt out; discovery is on by default.
+
+The daemon starts the listings when it starts. Listings are cached per agent for about ten minutes and refresh in the background with a ten-second timeout. A failed or timed-out refresh logs a warning and keeps the last successful list; an agent whose CLI is not installed is skipped. Discovery runs only the resolved agent binary, so a repository's `.reeve/config.toml` cannot make it run another command. Recommendations rank configured choices only, not discovered models. Project settings override global settings. Set the named environment variable in the daemon's environment for authenticated endpoints.
 
 Native CLI session resumption can retain CLI state. Clearing a model override to return to the CLI default starts a fresh native session when needed. The Reeve history and workspaces remain available. `model_list` lists configured endpoint aliases with each one's context size, whether it is free and whether its server is reachable. `model_complete` sends a bounded completion to an endpoint, and `model_map` runs one prompt over many files. Attached files share 60% of the model's context; the result lists any file that was cut (`truncated_files`) or left out (`omitted_files`). A `llama_server` model has a default `timeout_sec` of 300. CLI model selectors choose the model used by a coding CLI and use that CLI's authentication.
 

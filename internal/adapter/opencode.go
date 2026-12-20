@@ -28,6 +28,25 @@ func (a *OpenCodeAdapter) Health(_ context.Context) HealthStatus {
 	return checkBinaryHealth("opencode", a.cfg.Pool, a.cfg.Binary)
 }
 
+// ListModels runs `opencode models`, which prints one model ID per line.
+func (a *OpenCodeAdapter) ListModels(ctx context.Context) ([]string, error) {
+	binary, err := resolveBinary(a.cfg.Binary)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runCapturedCommand(ctx, binary, []string{"models"}, a.cfg.Env)
+	if err != nil {
+		return nil, fmt.Errorf("list opencode models: %w", err)
+	}
+	return parseLineModels(out), nil
+}
+
+func parseLineModels(stdout string) []string {
+	return DedupeModels(strings.Split(stdout, "\n"))
+}
+
+var _ ModelLister = (*OpenCodeAdapter)(nil)
+
 func (a *OpenCodeAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (*RunResult, error) {
 	prompt := req.Prompt
 	if strings.TrimSpace(req.SystemAppend) != "" {

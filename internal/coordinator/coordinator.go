@@ -54,6 +54,15 @@ type Coordinator struct {
 	runs         sync.WaitGroup
 	shuttingDown bool
 
+	// Live model discovery is cached per agent and refreshed in the
+	// background. discoveries tracks those refresh goroutines.
+	modelDiscoveryMu      sync.Mutex
+	modelDiscovery        map[string]*modelDiscoveryCache
+	modelDiscoveryClosed  bool
+	modelDiscoveryTTL     time.Duration
+	modelDiscoveryTimeout time.Duration
+	discoveries           sync.WaitGroup
+
 	// workerSlots caps concurrently executing worker runs. Orchestrator runs are
 	// not capped: they may block on synchronous delegations, so capping them
 	// could deadlock.
@@ -100,6 +109,10 @@ func New(
 		activeSessions:   make(map[string]struct{}),
 		attachedSessions: make(map[string]attachedSession),
 		projectMergeMu:   make(map[string]*sync.Mutex),
+		modelDiscovery:   make(map[string]*modelDiscoveryCache),
+		// Tests shorten these.
+		modelDiscoveryTTL:     defaultModelDiscoveryTTL,
+		modelDiscoveryTimeout: defaultModelDiscoveryTimeout,
 	}
 	c.baseCtx, c.baseCancel = context.WithCancel(context.Background())
 	if st != nil && bus != nil {
@@ -488,16 +501,21 @@ type Fleet struct {
 	Quotas []quota.PoolStatus     `json:"quotas"`
 }
 
-// Fleet reports adapter health, declared models and quota pools. A quota
-// summary failure is logged and leaves Quotas empty.
-func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
+// adapterList returns a snapshot of the registered adapters.
+func (c *Coordinator) adapterList() []adapter.AgentAdapter {
 	c.mu.RLock()
+	defer c.mu.RUnlock()
 	adapters := make([]adapter.AgentAdapter, 0, len(c.adapters))
 	for _, a := range c.adapters {
 		adapters = append(adapters, a)
 	}
-	c.mu.RUnlock()
+	return adapters
+}
 
+// Fleet reports adapter health, declared models and quota pools. A quota
+// summary failure is logged and leaves Quotas empty.
+func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
+	adapters := c.adapterList()
 	fleet := Fleet{
 		Agents: make([]adapter.HealthStatus, 0, len(adapters)),
 		Models: c.ListModels(),
@@ -505,9 +523,8 @@ func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
 	}
 	for _, a := range adapters {
 		status := a.Health(ctx)
-		settings := c.cfg.Agents[a.ID()]
-		status.DefaultModel = settings.DefaultModel
-		status.ModelChoices = settings.ModelChoices
+		status.DefaultModel = c.cfg.Agents[a.ID()].DefaultModel
+		status.ModelChoices = c.agentModelChoices(a, status)
 		fleet.Agents = append(fleet.Agents, status)
 	}
 	if c.quota != nil {

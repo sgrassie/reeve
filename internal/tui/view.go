@@ -381,11 +381,35 @@ func (m Model) renderModalOverlay(_ string) string {
 		if m.orchestratorEditingModel {
 			agent := m.modalChoices[m.modalChoiceIdx]
 			content.WriteString(orchStyle.Render("Model for "+agent) + "\n\n")
-			content.WriteString(m.orchestratorModelInput.View() + "\n\n")
-			if len(m.agentHealth(agent).ModelChoices) > 0 {
-				content.WriteString(mutedStyle.Render("Tab cycles suggested models") + "\n")
+			content.WriteString(m.orchestratorModelInput.View() + "\n")
+			choices := m.orchestratorModelSuggestions(agent)
+			allChoices := m.agentHealth(agent).ModelChoices
+			if len(choices) > 0 {
+				offset := m.orchestratorSuggestionOffset
+				offset = max(0, min(offset, len(choices)-1))
+				end := min(offset+orchestratorModelRows, len(choices))
+				selected := m.orchestratorSuggestionIndex(choices)
+				maxW := max(20, m.width-10)
+				content.WriteString("\n")
+				for i := offset; i < end; i++ {
+					if i == selected {
+						content.WriteString(selectedRowStyle.Render(truncateLine("▸ "+choices[i], maxW)) + "\n")
+					} else {
+						content.WriteString(truncateLine("  "+choices[i], maxW) + "\n")
+					}
+				}
+				switch {
+				case len(allChoices) > orchestratorModelRows && len(choices) == len(allChoices):
+					content.WriteString(mutedStyle.Render(fmt.Sprintf("%d–%d of %d • ↑/↓ to scroll • type to filter", offset+1, end, len(choices))) + "\n")
+				case len(choices) < len(allChoices):
+					content.WriteString(mutedStyle.Render(fmt.Sprintf("%d of %d models match • ↑/↓ to select", len(choices), len(allChoices))) + "\n")
+				default:
+					content.WriteString(mutedStyle.Render("↑/↓ select • Tab cycles • type to filter") + "\n")
+				}
+			} else if len(allChoices) > 0 {
+				content.WriteString("\n" + mutedStyle.Render("No matching models • type a custom ID or clear the filter") + "\n")
 			}
-			content.WriteString(mutedStyle.Render("Type a model ID or leave blank for the default") + "\n")
+			content.WriteString("\n" + mutedStyle.Render("Type a model ID or leave blank for the default") + "\n")
 			content.WriteString(mutedStyle.Render("Enter to apply • Esc to cancel"))
 			break
 		}

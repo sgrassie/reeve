@@ -86,6 +86,9 @@ type AgentConfig struct {
 	DefaultSafety  string              `toml:"default_safety"`
 	ExtraArgs      []string            `toml:"extra_args"`
 	Env            map[string]string   `toml:"env"`
+	// DisableModelDiscovery stops the daemon asking the agent's CLI for its
+	// available models. Discovery is on by default where the CLI supports it.
+	DisableModelDiscovery bool `toml:"disable_model_discovery"`
 }
 
 type ModelConfig struct {
@@ -455,6 +458,9 @@ func mergeProjectConfig(dst, src *Config, metadata toml.MetaData) {
 		if metadata.IsDefined("agents", k, "model_choices") {
 			existing.ModelChoices = append([]string(nil), v.ModelChoices...)
 		}
+		if metadata.IsDefined("agents", k, "disable_model_discovery") {
+			existing.DisableModelDiscovery = v.DisableModelDiscovery
+		}
 		for model, strengths := range v.ModelStrengths {
 			if existing.ModelStrengths == nil {
 				existing.ModelStrengths = make(map[string][]string)
@@ -546,6 +552,9 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 		}
 		if metadata.IsDefined("agents", k, "model_choices") {
 			existing.ModelChoices = append([]string(nil), v.ModelChoices...)
+		}
+		if metadata.IsDefined("agents", k, "disable_model_discovery") {
+			existing.DisableModelDiscovery = v.DisableModelDiscovery
 		}
 		for model, strengths := range v.ModelStrengths {
 			if existing.ModelStrengths == nil {

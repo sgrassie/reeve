@@ -32,6 +32,36 @@ func (a *AntigravityAdapter) Health(_ context.Context) HealthStatus {
 	return checkBinaryHealth("agy", a.cfg.Pool, a.cfg.Binary)
 }
 
+// ListModels runs `agy models`, which prints "id<TAB>Display Name" per line.
+func (a *AntigravityAdapter) ListModels(ctx context.Context) ([]string, error) {
+	binary, err := resolveBinary(a.cfg.Binary)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runCapturedCommand(ctx, binary, []string{"models"}, a.cfg.Env)
+	if err != nil {
+		return nil, fmt.Errorf("list agy models: %w", err)
+	}
+	return parseAgyModels(out), nil
+}
+
+func parseAgyModels(stdout string) []string {
+	models := make([]string, 0)
+	for _, line := range strings.Split(stdout, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if tab := strings.IndexByte(line, '\t'); tab >= 0 {
+			line = line[:tab]
+		}
+		models = append(models, line)
+	}
+	return DedupeModels(models)
+}
+
+var _ ModelLister = (*AntigravityAdapter)(nil)
+
 func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (_ *RunResult, runErr error) {
 	prompt := req.Prompt
 	if strings.TrimSpace(req.SystemAppend) != "" {

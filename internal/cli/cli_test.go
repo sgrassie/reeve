@@ -697,6 +697,37 @@ func TestChatTalksToTheProjectCoordinator(t *testing.T) {
 	}
 }
 
+func TestChatSelectsOrchestratorAndModel(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if err := f.app.Run(ctx, []string{"chat", "--orchestrator", "claude", "--model", "claude-fable-5-2"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err := f.client.ProjectChat(ctx, f.session.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chat.OrchestratorAgent != "claude" || chat.OrchestratorModel != "claude-fable-5-2" {
+		t.Fatalf("chat orchestrator = %s/%s, want claude/claude-fable-5-2", chat.OrchestratorAgent, chat.OrchestratorModel)
+	}
+
+	if err := f.app.Run(ctx, []string{"chat", "--model", "custom-model"}); err != nil {
+		t.Fatal(err)
+	}
+	chat, err = f.client.ProjectChat(ctx, f.session.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if chat.OrchestratorAgent != "claude" || chat.OrchestratorModel != "custom-model" {
+		t.Fatalf("model-only switch = %s/%s, want claude/custom-model", chat.OrchestratorAgent, chat.OrchestratorModel)
+	}
+
+	if err := f.app.Run(ctx, []string{"chat", "--orchestrator", "missing"}); err == nil {
+		t.Fatal("expected an error for an unknown orchestrator")
+	}
+}
+
 func TestPRCommandsTurnWatchingOnAndManageWatches(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()

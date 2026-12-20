@@ -106,6 +106,60 @@ type AgentAdapter interface {
 	Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (*RunResult, error)
 }
 
+// ModelLister is an optional capability for adapters whose CLI can list its
+// available models non-interactively. Listing runs in its own process group so
+// a timeout or cancellation terminates the whole subprocess tree.
+type ModelLister interface {
+	ListModels(ctx context.Context) ([]string, error)
+}
+
+// resolveBinary resolves an agent binary through PATH before discovery runs it.
+func resolveBinary(binary string) (string, error) {
+	if strings.TrimSpace(binary) == "" {
+		return "", fmt.Errorf("binary not configured")
+	}
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		return "", fmt.Errorf("%s not found in PATH: %w", binary, err)
+	}
+	return path, nil
+}
+
+// runCapturedCommand runs a short listing command and returns its stdout. It
+// reuses runJSONLCommand for process-group cancellation and stderr diagnostics.
+func runCapturedCommand(ctx context.Context, binary string, args []string, extraEnv map[string]string) (string, error) {
+	var lines []string
+	_, err := runJSONLCommand(ctx, binary, args, "", extraEnv, func(line string) {
+		lines = append(lines, line)
+	}, nil)
+	if err != nil {
+		return "", err
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+// DedupeModels trims model IDs and drops blanks and repeats, keeping the first
+// occurrence. It returns nil when nothing is left.
+func DedupeModels(models []string) []string {
+	out := make([]string, 0, len(models))
+	seen := make(map[string]struct{}, len(models))
+	for _, raw := range models {
+		model := strings.TrimSpace(raw)
+		if model == "" {
+			continue
+		}
+		if _, ok := seen[model]; ok {
+			continue
+		}
+		seen[model] = struct{}{}
+		out = append(out, model)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func checkBinaryHealth(agentID, pool, binary string) HealthStatus {
 	path, err := exec.LookPath(binary)
 	if err != nil {

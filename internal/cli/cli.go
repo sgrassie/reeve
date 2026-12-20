@@ -60,6 +60,7 @@ type Daemon interface {
 	UpdateInstructions(ctx context.Context, projectID, body string, baseVersion int) (*store.Instructions, error)
 	ListInstructionVersions(ctx context.Context, projectID string) ([]*store.Instructions, error)
 	ProjectChat(ctx context.Context, projectID string) (*store.Session, error)
+	SwitchOrchestrator(ctx context.Context, sessionID, agent, model string) (*store.Session, error)
 	ListReports(ctx context.Context, projectID string, limit int) ([]*store.SessionReport, error)
 	SetPRWatching(ctx context.Context, projectID string, enabled bool) (*store.Project, error)
 	WatchPR(ctx context.Context, sessionID, pr string) (*store.PRWatch, error)

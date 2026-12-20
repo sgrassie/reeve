@@ -41,6 +41,42 @@ func (a *CodexAdapter) Health(_ context.Context) HealthStatus {
 	return checkBinaryHealth("codex", a.cfg.Pool, a.cfg.Binary)
 }
 
+// ListModels runs `codex debug models` and returns the models visible in the
+// picker (visibility == "list"). The bundled catalog has hidden entries too.
+func (a *CodexAdapter) ListModels(ctx context.Context) ([]string, error) {
+	binary, err := resolveBinary(a.cfg.Binary)
+	if err != nil {
+		return nil, err
+	}
+	out, err := runCapturedCommand(ctx, binary, []string{"debug", "models"}, a.cfg.Env)
+	if err != nil {
+		return nil, fmt.Errorf("list codex models: %w", err)
+	}
+	return parseCodexModels(out)
+}
+
+func parseCodexModels(stdout string) ([]string, error) {
+	var payload struct {
+		Models []struct {
+			Slug       string `json:"slug"`
+			Visibility string `json:"visibility"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &payload); err != nil {
+		return nil, fmt.Errorf("parse codex models: %w", err)
+	}
+	models := make([]string, 0, len(payload.Models))
+	for _, model := range payload.Models {
+		if model.Visibility != "list" {
+			continue
+		}
+		models = append(models, model.Slug)
+	}
+	return DedupeModels(models), nil
+}
+
+var _ ModelLister = (*CodexAdapter)(nil)
+
 func (a *CodexAdapter) Run(ctx context.Context, req RunRequest, emit func(StreamEvent)) (*RunResult, error) {
 	prompt := req.Prompt
 	if strings.TrimSpace(req.SystemAppend) != "" {
