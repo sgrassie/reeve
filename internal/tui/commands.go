@@ -227,6 +227,7 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /merge approve <id> | /merge reject <id>           Resolve a pending merge",
 				"  /quota calibrate <pool> <resets_in> [5h|7d]        Snap quota reset countdown",
 				"  /template [<name> [extra instructions...]]         List templates, or ask the orchestrator to run one",
+				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
 				"  /refresh                                           Reload state from daemon",
 			}, "\n"),
 			Created: time.Now(),
@@ -244,6 +245,20 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		name := fields[1]
 		extra := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), fields[0])), name))
 		return m, m.renderTemplateCmd(name, extra)
+
+	case "/resolve", "/reopen":
+		resolved := fields[0] == "/resolve"
+		return m.withOp(strings.TrimPrefix(fields[0], "/")+" session", func() tea.Msg {
+			sess, err := m.cl.ResolveSession(m.ctx, m.session.ID, resolved)
+			if err != nil {
+				return actionResultMsg{err: err}
+			}
+			verb := "reopened"
+			if sess.Resolved {
+				verb = "resolved"
+			}
+			return actionResultMsg{notice: "Session " + verb}
+		})
 
 	case "/refresh":
 		m.statusMsg = "Refreshing state..."

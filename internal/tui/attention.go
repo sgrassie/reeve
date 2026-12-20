@@ -149,11 +149,23 @@ func (m Model) attentionCount() int {
 	return n
 }
 
-// attentionLines lists flagged sessions, this one first, then by title.
-func (m Model) attentionLines() []string {
+// overviewGroups are the states the overview lists, in order. Idle and
+// resolved sessions need nothing, so they are left out.
+var overviewGroups = []struct {
+	state attention.State
+	title string
+}{
+	{attention.StateWaitingOnYou, "Waiting on you"},
+	{attention.StateReadyForReview, "Ready for review"},
+	{attention.StateWorking, "Working"},
+}
+
+// overviewLines lists the sessions in one state, this one first, then by
+// title. Sessions with reasons show them on a second line.
+func (m Model) overviewLines(state attention.State) []string {
 	var ids []string
 	for id, st := range m.attention.Sessions {
-		if st.NeedsAttention {
+		if st.State == state {
 			ids = append(ids, id)
 		}
 	}
@@ -165,23 +177,34 @@ func (m Model) attentionLines() []string {
 	})
 	lines := make([]string, 0, len(ids))
 	for _, id := range ids {
-		title := sanitizeText(m.sessionTitle(id), false)
+		line := sanitizeText(m.sessionTitle(id), false)
 		if id == m.session.ID {
-			title += " (This session)"
+			line += " (This session)"
 		}
-		lines = append(lines, fmt.Sprintf("%s\n    %s", title, describeReasons(m.attention.Sessions[id].Reasons)))
+		if reasons := describeReasons(m.attention.Sessions[id].Reasons); reasons != "" {
+			line += "\n    " + reasons
+		}
+		lines = append(lines, line)
 	}
 	return lines
 }
 
 func (m Model) renderAttentionModal(b *strings.Builder) {
-	b.WriteString(orchStyle.Render("Needs Attention") + "\n\n")
-	lines := m.attentionLines()
-	if len(lines) == 0 {
-		b.WriteString("Nothing needs your attention.\n")
+	b.WriteString(orchStyle.Render("Needs Attention") + "\n")
+	empty := true
+	for _, g := range overviewGroups {
+		lines := m.overviewLines(g.state)
+		if len(lines) == 0 {
+			continue
+		}
+		empty = false
+		b.WriteString("\n" + orchStyle.Render(g.title) + "\n")
+		for _, line := range lines {
+			b.WriteString(quotaWarnStyle.Render("⚑ ") + line + "\n")
+		}
 	}
-	for _, line := range lines {
-		b.WriteString(quotaWarnStyle.Render("⚑ ") + line + "\n")
+	if empty {
+		b.WriteString("\nNothing needs your attention.\n")
 	}
-	b.WriteString("\n" + mutedStyle.Render("Open other sessions in the Web UI • Esc to close"))
+	b.WriteString("\n" + mutedStyle.Render("/resolve marks this session done • Open other sessions in the Web UI • Esc to close"))
 }

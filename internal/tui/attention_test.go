@@ -2,6 +2,8 @@ package tui
 
 import (
 	"bytes"
+	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -32,8 +34,16 @@ func attentionEvent(snap attention.Snapshot) events.Envelope {
 	return events.Envelope{Type: "attention.changed", Payload: snap}
 }
 
+// flagged builds a status with the state the daemon would derive for it.
 func flagged(reasons ...attention.Reason) attention.Status {
-	return attention.Status{NeedsAttention: len(reasons) > 0, Reasons: reasons}
+	state := attention.StateIdle
+	switch {
+	case slices.Contains(reasons, attention.RunFailed) || slices.Contains(reasons, attention.RateLimited):
+		state = attention.StateWaitingOnYou
+	case slices.Contains(reasons, attention.PendingMerge):
+		state = attention.StateReadyForReview
+	}
+	return attention.Status{NeedsAttention: len(reasons) > 0, Reasons: reasons, State: state}
 }
 
 func TestTUIShowsAttentionBadgeAndList(t *testing.T) {
@@ -63,6 +73,58 @@ func TestTUIShowsAttentionBadgeAndList(t *testing.T) {
 	m = updated.(Model)
 	if strings.Contains(m.View(), "Needs Attention") {
 		t.Fatal("Esc should close the attention list")
+	}
+}
+
+func TestTUIOverviewGroupsSessionsByState(t *testing.T) {
+	m, _ := setupTestTUI(t)
+	defer m.cancel()
+	m.sessionTitles = map[string]string{"failed": "Fix login", "review": "Add docs", "busy": "Refactor auth", "done": "Old work", "quiet": "Idle chat"}
+	m.handleSSEEvent(attentionEvent(attention.Snapshot{
+		Sessions: map[string]attention.Status{
+			"failed": {NeedsAttention: true, Reasons: []attention.Reason{attention.RunFailed}, State: attention.StateWaitingOnYou},
+			"review": {NeedsAttention: true, Reasons: []attention.Reason{attention.PendingMerge}, State: attention.StateReadyForReview},
+			"busy":   {Reasons: []attention.Reason{}, State: attention.StateWorking},
+			"done":   {Reasons: []attention.Reason{}, State: attention.StateResolved},
+			"quiet":  {Reasons: []attention.Reason{}, State: attention.StateIdle},
+		},
+	}))
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyCtrlG})
+	view := updated.(Model).View()
+
+	order := []string{"Waiting on you", "Fix login", "Ready for review", "Add docs", "Working", "Refactor auth"}
+	last := -1
+	for _, want := range order {
+		i := strings.Index(view, want)
+		if i < 0 {
+			t.Fatalf("overview missing %q:\n%s", want, view)
+		}
+		if i < last {
+			t.Fatalf("%q is out of order:\n%s", want, view)
+		}
+		last = i
+	}
+	for _, hidden := range []string{"Old work", "Idle chat"} {
+		if strings.Contains(view, hidden) {
+			t.Fatalf("overview lists %q, which needs nothing:\n%s", hidden, view)
+		}
+	}
+}
+
+func TestTUIResolveAndReopenThisSession(t *testing.T) {
+	m, st := setupTestTUI(t)
+	defer m.cancel()
+
+	u, cmd := m.executeSlashCommand("/resolve")
+	m = runCmd(t, u.(Model), cmd)
+	if got, _ := st.GetSession(context.Background(), m.session.ID); !got.Resolved {
+		t.Fatal("/resolve did not resolve the session")
+	}
+
+	u, cmd = m.executeSlashCommand("/reopen")
+	m = runCmd(t, u.(Model), cmd)
+	if got, _ := st.GetSession(context.Background(), m.session.ID); got.Resolved {
+		t.Fatal("/reopen did not reopen the session")
 	}
 }
 
