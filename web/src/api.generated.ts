@@ -319,6 +319,10 @@ export interface PRWatchResponse {
   watch: PRWatch
 }
 
+export interface PauseProjectRequest {
+  paused: boolean
+}
+
 export interface PendingMerge {
   id: string
   project_id: string
@@ -350,6 +354,7 @@ export interface Project {
   default_branch: string
   default_orchestrator: string
   watch_prs: boolean
+  paused: boolean
   created_at: string
 }
 
@@ -496,6 +501,7 @@ export interface Session {
   fork_checkpoint_id?: string
   fork_workspace_id?: string
   kind?: string
+  snoozed_until?: string
   created_at: string
   updated_at: string
 }
@@ -542,6 +548,10 @@ export interface SetPRWatchingRequest {
 export interface Snapshot {
   sessions: Record<string, Status>
   projects: Record<string, Status>
+}
+
+export interface SnoozeSessionRequest {
+  until?: string
 }
 
 export interface Status {

@@ -1048,6 +1048,17 @@
         ],
         "type": "object"
       },
+      "PauseProjectRequest": {
+        "properties": {
+          "paused": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "paused"
+        ],
+        "type": "object"
+      },
       "PendingMerge": {
         "properties": {
           "created_at": {
@@ -1149,6 +1160,9 @@
           "name": {
             "type": "string"
           },
+          "paused": {
+            "type": "boolean"
+          },
           "root_path": {
             "type": "string"
           },
@@ -1163,6 +1177,7 @@
           "default_branch",
           "default_orchestrator",
           "watch_prs",
+          "paused",
           "created_at"
         ],
         "type": "object"
@@ -1634,6 +1649,10 @@
           "resolved": {
             "type": "boolean"
           },
+          "snoozed_until": {
+            "format": "date-time",
+            "type": "string"
+          },
           "status": {
             "type": "string"
           },
@@ -1802,6 +1821,14 @@
           "sessions",
           "projects"
         ],
+        "type": "object"
+      },
+      "SnoozeSessionRequest": {
+        "properties": {
+          "until": {
+            "type": "string"
+          }
+        },
         "type": "object"
       },
       "Status": {
@@ -2940,6 +2967,54 @@
         "summary": "List every version of a project's instructions"
       }
     },
+    "/api/v1/projects/{id}/pause": {
+      "put": {
+        "operationId": "putApiV1ProjectsIdPause",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PauseProjectRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Pause a project, cancelling its runs, or resume it"
+      }
+    },
     "/api/v1/projects/{id}/pr-watching": {
       "put": {
         "operationId": "putApiV1ProjectsIdPrWatching",
@@ -3815,6 +3890,54 @@
           }
         },
         "summary": "Mark a session resolved, or reopen it"
+      }
+    },
+    "/api/v1/sessions/{id}/snooze": {
+      "post": {
+        "operationId": "postApiV1SessionsIdSnooze",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SnoozeSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Snooze a session until a time, or end its snooze"
       }
     },
     "/api/v1/templates": {

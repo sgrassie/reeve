@@ -54,7 +54,9 @@ type Project struct {
 	DefaultBranch       string `json:"default_branch"`
 	DefaultOrchestrator string `json:"default_orchestrator"`
 	// WatchPRs turns on the pull request watcher for this project's sessions.
-	WatchPRs  bool      `json:"watch_prs"`
+	WatchPRs bool `json:"watch_prs"`
+	// Paused stops every run in the project and refuses new ones until resumed.
+	Paused    bool      `json:"paused"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -100,9 +102,11 @@ type Session struct {
 	ForkWorkspaceID  string `json:"fork_workspace_id,omitempty"`
 	// Kind is SessionKindProject for the project conversation, the one
 	// session per project that routes work to the others; empty otherwise.
-	Kind      string    `json:"kind,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	Kind string `json:"kind,omitempty"`
+	// SnoozedUntil hides the session from attention until that time.
+	SnoozedUntil *time.Time `json:"snoozed_until,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
 }
 
 type Run struct {

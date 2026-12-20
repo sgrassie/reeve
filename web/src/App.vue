@@ -705,6 +705,36 @@ async function resolveSession(resolved: boolean) {
   }
 }
 
+async function snoozeSession(until: Date | null) {
+  const session = activeSession.value
+  if (!session) return
+  try {
+    const updated = await api.snoozeSession(session.id, until)
+    noteLocalMutation(updated.project_id)
+    sessionsByProject.value = {
+      ...sessionsByProject.value,
+      [updated.project_id]: (sessionsByProject.value[updated.project_id] || []).map(s => s.id === updated.id ? updated : s),
+    }
+    if (activeSession.value?.id === updated.id) activeSession.value = updated
+    notify(until ? 'Conversation snoozed.' : 'Conversation unsnoozed.')
+  } catch (err) {
+    report(err)
+  }
+}
+
+async function pauseProject(paused: boolean) {
+  const project = activeProject.value
+  if (!project) return
+  try {
+    const updated = await api.pauseProject(project.id, paused)
+    projects.value = projects.value.map(p => p.id === updated.id ? updated : p)
+    if (activeProject.value?.id === updated.id) activeProject.value = updated
+    notify(paused ? 'Project paused. Running agents were stopped.' : 'Project resumed.')
+  } catch (err) {
+    report(err)
+  }
+}
+
 /**
  * Starts a side quest from the open conversation, or, with a checkpoint, a fork in
  * a new worktree holding that checkpoint's files, and opens it.
@@ -1044,7 +1074,7 @@ onBeforeUnmount(() => {
           v-show="activeTab === 'console'" :project="activeProject" :session="activeSession" :runs="runs"
           :run-events="runEvents" :live-events="liveEvents" :agents="agents" :models="models"
           :connected="connected" :loading="loading" :load-error="loadError" :switching="switching"
-          @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession"
+          @refresh="refreshConversation" @sent="acceptRun" @switch-orchestrator="switchOrchestrator" @resolve="resolveSession" @snooze="snoozeSession" @pause="pauseProject"
           :parent="parentSession" :forking="forking" :reports="reports" @open-session-id="openSessionById"
           :pr-watches="prWatches" @set-pr-watching="setPRWatching" @watch-pr="watchPR" @unwatch-pr="unwatchPR" @fork="forkSession()" @open-session="openConversation"
           :decisions="decisions" :answering="answering" :checklist="checklist" @answer="answerDecision"

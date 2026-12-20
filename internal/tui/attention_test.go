@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/stuart/reeve/internal/attention"
@@ -163,5 +164,40 @@ func TestTUINotifiesOnlyForOtherSessionsNewlyFlagged(t *testing.T) {
 	}}))
 	if out.String() != "\a" {
 		t.Fatalf("notification = %q", out.String())
+	}
+}
+
+func TestTUISnoozeAndPause(t *testing.T) {
+	m, st := setupTestTUI(t)
+	defer m.cancel()
+	ctx := context.Background()
+
+	u, cmd := m.executeSlashCommand("/snooze 2h")
+	m = runCmd(t, u.(Model), cmd)
+	got, _ := st.GetSession(ctx, m.session.ID)
+	if got.SnoozedUntil == nil || time.Until(*got.SnoozedUntil) < time.Hour {
+		t.Fatalf("/snooze 2h did not snooze the session: %+v", got.SnoozedUntil)
+	}
+
+	u, cmd = m.executeSlashCommand("/unsnooze")
+	m = runCmd(t, u.(Model), cmd)
+	if got, _ := st.GetSession(ctx, m.session.ID); got.SnoozedUntil != nil {
+		t.Fatal("/unsnooze did not clear the snooze")
+	}
+
+	u, _ = m.executeSlashCommand("/snooze soon")
+	if view := u.(Model).View(); !strings.Contains(view, "Usage: /snooze") {
+		t.Fatalf("bad duration gave no usage:\n%s", view)
+	}
+
+	u, cmd = m.executeSlashCommand("/pause")
+	m = runCmd(t, u.(Model), cmd)
+	if p, _ := st.GetProject(ctx, m.project.ID); !p.Paused {
+		t.Fatal("/pause did not pause the project")
+	}
+	u, cmd = m.executeSlashCommand("/resume")
+	m = runCmd(t, u.(Model), cmd)
+	if p, _ := st.GetProject(ctx, m.project.ID); p.Paused {
+		t.Fatal("/resume did not resume the project")
 	}
 }

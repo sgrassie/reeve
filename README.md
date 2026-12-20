@@ -44,6 +44,8 @@ Each project can have instructions: a short brief of its goal, constraints and c
 
 Each project also has a project chat: a conversation with a coordinator that sits above the project's sessions. Tell it what you need and it passes each ask to the session it belongs to, or starts a new one, using the `project_list_sessions`, `project_read_session`, `project_message_session` and `project_start_session` tools. When a session finishes a turn, fails or asks you something, a short update is queued in the project chat. The coordinator reads new updates at the start of its next turn, so it spends nothing until you write to it. It runs on whichever orchestrator and model you pick, like any session. Open it from the top of a project's list in the Web UI, where the run inspector shows the updates, or use `reeve chat`.
 
+You can snooze a session you don't want to deal with yet: it shows as snoozed and drops out of what needs your attention until the time passes, though anything it was waiting on is kept. Sending it a prompt wakes it early. Pausing a project goes further: every running agent in it is cancelled, and no new runs start, including PR wake-ups and delegations, until you resume it. Use the Snooze menu and the Pause project button in the Web UI, `/snooze 2h`, `/unsnooze`, `/pause` and `/resume` in the TUI, or `reeve session snooze`, `reeve pause` and `reeve resume`.
+
 Reeve can watch a session's pull requests. Turn it on per project, with the checkbox in the Web UI's run inspector or `reeve pr on`. When an orchestrator turn links a GitHub pull request, Reeve starts watching it, or you can add one with `reeve pr watch`. Every poll interval it reads the PR with the `gh` CLI on the daemon's machine, using gh's own sign-in. Failing checks, new reviews and new comments wake the session's orchestrator with the details, so it can push a fix. When every check on the head commit passes, the session shows as ready for review. Comments that its own agents post during a turn, through the same gh account, are not fed back to it. Watching stops when the PR is merged or closed. The `gh` path and the poll interval are global settings, never read from a repository's `.reeve/config.toml`:
 
 ```toml
@@ -151,6 +153,14 @@ reeve decide dec_123 2
 reeve session resolve ses_123
 reeve session reopen ses_123
 
+# Snooze a session for a duration or until a time (RFC 3339), or wake it now
+reeve session snooze ses_123 2h
+reeve session unsnooze ses_123
+
+# Pause the current project (cancels its runs, refuses new ones), then resume it
+reeve pause
+reeve resume
+
 # Show, edit (in $VISUAL or $EDITOR, or from a file or - for stdin) or list versions of this project's instructions
 reeve instructions show
 reeve instructions edit
@@ -189,8 +199,8 @@ reeve wait run_123 --timeout 5m
 
 | `--json` output | Shape |
 | --- | --- |
-| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...], "open_decisions": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved` or `idle` |
-| `session resolve`, `session reopen` | The session object |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...], "open_decisions": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved`, `snoozed` or `idle` |
+| `session resolve`, `session reopen`, `session snooze`, `session unsnooze` | The session object |
 | `decide` | The answered decision |
 | `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
 | `prompt` | The run object; with `--wait`, the finished run |

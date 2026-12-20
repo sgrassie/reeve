@@ -76,6 +76,7 @@ func (s *Server) apiRoutes() []route {
 			query(q("project_id", "Project ID"), q("session_id", "Session ID"), q("active", "true for active watches only"))),
 		r("POST", "/api/v1/sessions/{id}/prs", "Watch a pull request for a session", typeOf[WatchPRRequest](), typeOf[PRWatchResponse](), s.handleWatchPR, created),
 		r("POST", "/api/v1/prs/{id}/unwatch", "Stop watching a pull request", nil, typeOf[PRWatchResponse](), s.handleUnwatchPR),
+		r("PUT", "/api/v1/projects/{id}/pause", "Pause a project, cancelling its runs, or resume it", typeOf[PauseProjectRequest](), typeOf[ProjectResponse](), s.handlePauseProject),
 		r("PUT", "/api/v1/projects/active", "Set the active project", typeOf[SetActiveProjectRequest](), typeOf[SetActiveProjectResponse](), s.handleSetActiveProject),
 		r("GET", "/api/v1/sessions", "List a project's sessions", nil, typeOf[SessionListResponse](), s.handleListSessions, query(projectID)),
 		r("POST", "/api/v1/sessions", "Create a session", typeOf[CreateSessionRequest](), typeOf[CreateSessionResponse](), s.handleCreateSession, created),
@@ -87,6 +88,7 @@ func (s *Server) apiRoutes() []route {
 				q("status", "open or answered"))),
 		r("POST", "/api/v1/decisions/{id}/answer", "Answer a decision; the orchestrator hears it on its next turn", typeOf[AnswerDecisionRequest](), typeOf[DecisionResponse](), s.handleAnswerDecision),
 		r("POST", "/api/v1/sessions/{id}/resolve", "Mark a session resolved, or reopen it", typeOf[ResolveSessionRequest](), typeOf[SessionResponse](), s.handleResolveSession),
+		r("POST", "/api/v1/sessions/{id}/snooze", "Snooze a session until a time, or end its snooze", typeOf[SnoozeSessionRequest](), typeOf[SessionResponse](), s.handleSnoozeSession),
 		r("POST", "/api/v1/sessions/{id}/fork", "Start a side quest, or fork from a checkpoint into a new worktree", typeOf[ForkSessionRequest](), typeOf[ForkSessionResponse](), s.handleForkSession, created),
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 

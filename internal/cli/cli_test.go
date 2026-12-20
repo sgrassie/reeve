@@ -745,3 +745,59 @@ func TestPRCommandsTurnWatchingOnAndManageWatches(t *testing.T) {
 		}
 	}
 }
+
+func TestSnoozeAndPauseCommands(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	if err := f.app.Run(ctx, []string{"session", "snooze", f.session.ID, "2h", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var sess store.Session
+	if err := json.Unmarshal(f.out.Bytes(), &sess); err != nil || sess.SnoozedUntil == nil || time.Until(*sess.SnoozedUntil) < 119*time.Minute {
+		t.Fatalf("snoozed = %+v, %v", sess, err)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"ls"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "snoozed") {
+		t.Fatalf("ls = %s", f.out)
+	}
+	f.out.Reset()
+	until := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	if err := f.app.Run(ctx, []string{"session", "snooze", f.session.ID, until}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Run(ctx, []string{"session", "unsnooze", f.session.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := f.client.GetSession(ctx, f.session.ID); got.SnoozedUntil != nil {
+		t.Fatal("still snoozed")
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"pause"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "paused") {
+		t.Fatalf("pause output = %q", f.out)
+	}
+	if err := f.app.Run(ctx, []string{"prompt", "--session", f.session.ID, "hi"}); err == nil {
+		t.Fatal("prompt accepted while paused")
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"resume"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "resumed") {
+		t.Fatalf("resume output = %q", f.out)
+	}
+
+	for _, args := range [][]string{{"session", "snooze", f.session.ID}, {"session", "snooze", f.session.ID, "whenever"}, {"pause", "extra"}} {
+		var exit *ExitError
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
+	}
+}

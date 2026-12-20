@@ -237,3 +237,25 @@ func TestGreenPullRequestMakesTheSessionReadyForReview(t *testing.T) {
 		t.Fatalf("with a decision open: %+v", got)
 	}
 }
+
+func TestSnoozedSessionsNeedNothingUntilTheSnoozeEnds(t *testing.T) {
+	until := at(60)
+	s1 := session("s1", "p1", "claude")
+	s1.SnoozedUntil = &until
+	in := Inputs{
+		Now:           at(30),
+		Sessions:      []*store.Session{s1},
+		OpenDecisions: map[string]int{"s1": 1},
+	}
+	snap := Derive(in)
+	if got := snap.Sessions["s1"]; got.NeedsAttention || got.State != StateSnoozed || !slices.Equal(got.Reasons, []Reason{DecisionOpen}) {
+		t.Fatalf("snoozed session = %+v", got)
+	}
+	if got := snap.Projects["p1"]; got.NeedsAttention {
+		t.Fatalf("project flagged by a snoozed session: %+v", got)
+	}
+	in.Now = at(61)
+	if got := Derive(in).Sessions["s1"]; !got.NeedsAttention || got.State != StateWaitingOnYou {
+		t.Fatalf("after the snooze = %+v", got)
+	}
+}

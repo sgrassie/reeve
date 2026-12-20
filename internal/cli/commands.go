@@ -237,11 +237,14 @@ func writeListing(w io.Writer, l Listing) error {
 
 // --- session ---
 
-const sessionUsage = "usage: reeve session resolve|reopen <session_id> [--json]"
+const sessionUsage = "usage: reeve session resolve|reopen|unsnooze <session_id> [--json] | snooze <session_id> <duration such as 2h, or RFC 3339 time> [--json]"
 
 func (a *App) session(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usageError(sessionUsage)
+	}
+	if args[0] == "snooze" || args[0] == "unsnooze" {
+		return a.snooze(ctx, args[0] == "snooze", args[1:])
 	}
 	var resolved bool
 	switch args[0] {

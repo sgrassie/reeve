@@ -44,6 +44,8 @@ import type {
   SetActiveProjectRequest,
   SetActiveProjectResponse,
   ResolveSessionRequest,
+  SnoozeSessionRequest,
+  PauseProjectRequest,
   ForkSessionRequest,
   InstructionsResponse,
   PRWatchListResponse,
@@ -177,6 +179,16 @@ export const api = {
       method: 'POST',
       body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
+  snoozeSession: (sessionId: string, until: Date | null) =>
+    req<SessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/snooze`, {
+      method: 'POST',
+      body: body<SnoozeSessionRequest>({ until: until ? until.toISOString() : '' }),
+    }).then((r) => r.session),
+  pauseProject: (projectId: string, paused: boolean) =>
+    req<ProjectResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/pause`, {
+      method: 'PUT',
+      body: body<PauseProjectRequest>({ paused }),
+    }).then((r) => r.project),
   setPRWatching: (projectId: string, enabled: boolean) =>
     req<ProjectResponse>(`/api/v1/projects/${encodeURIComponent(projectId)}/pr-watching`, {
       method: 'PUT',

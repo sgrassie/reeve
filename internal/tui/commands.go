@@ -240,6 +240,8 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /progress                                          Show the orchestrator's progress checklist",
 				"  /decide [<decision_id>] <option>                   Answer a question an agent asked (options from 1)",
 				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
+				"  /snooze <duration> | /unsnooze                     Hide this session until later (e.g. 2h, 30m)",
+				"  /pause | /resume                                   Stop or restart all agent runs in this project",
 				"  /instructions                                      Show this project's standing instructions",
 				"  /btw <title...>                                    Start a side quest session for a separate question",
 				"  /fork <checkpoint_id> [title...]                   Start a session in a new worktree from a checkpoint",
@@ -280,6 +282,44 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				verb = "resolved"
 			}
 			return actionResultMsg{notice: "Session " + verb}
+		})
+
+	case "/snooze":
+		var d time.Duration
+		var err error
+		if len(fields) == 2 {
+			d, err = time.ParseDuration(fields[1])
+		}
+		if len(fields) != 2 || err != nil || d <= 0 {
+			m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /snooze <duration>, for example /snooze 2h", Created: time.Now()})
+			return m, nil
+		}
+		until := time.Now().Add(d)
+		return m.withOp("snooze session", func() tea.Msg {
+			if _, err := m.cl.SnoozeSession(m.ctx, m.session.ID, &until); err != nil {
+				return actionResultMsg{err: err}
+			}
+			return actionResultMsg{notice: "Session snoozed until " + until.Local().Format("Mon 15:04") + ". Sending a prompt wakes it."}
+		})
+
+	case "/unsnooze":
+		return m.withOp("unsnooze session", func() tea.Msg {
+			if _, err := m.cl.SnoozeSession(m.ctx, m.session.ID, nil); err != nil {
+				return actionResultMsg{err: err}
+			}
+			return actionResultMsg{notice: "Session unsnoozed"}
+		})
+
+	case "/pause", "/resume":
+		paused := fields[0] == "/pause"
+		return m.withOp(strings.TrimPrefix(fields[0], "/")+" project", func() tea.Msg {
+			if _, err := m.cl.PauseProject(m.ctx, m.project.ID, paused); err != nil {
+				return actionResultMsg{err: err}
+			}
+			if paused {
+				return actionResultMsg{notice: "Project paused: active runs were cancelled and no new runs will start until /resume"}
+			}
+			return actionResultMsg{notice: "Project resumed"}
 		})
 
 	case "/instructions":

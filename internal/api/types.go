@@ -88,6 +88,16 @@ type PRWatchListResponse struct {
 	Watches []*store.PRWatch `json:"watches"`
 }
 
+type SnoozeSessionRequest struct {
+	// Until is an RFC 3339 time in the future; empty ends the snooze.
+	Until string `json:"until,omitempty"`
+}
+
+type PauseProjectRequest struct {
+	// Paused true cancels the project's runs and refuses new ones; false resumes.
+	Paused bool `json:"paused"`
+}
+
 type AddProjectRequest struct {
 	RootPath     string `json:"root_path"`
 	Orchestrator string `json:"orchestrator,omitempty"`

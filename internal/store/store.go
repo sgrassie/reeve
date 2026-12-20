@@ -127,6 +127,7 @@ func (s *Store) migrate() error {
 		{10, schemaV10},
 		{11, schemaV11},
 		{12, schemaV12},
+		{13, schemaV13},
 	}
 	for _, m := range migrations {
 		var count int
@@ -251,19 +252,19 @@ func (s *Store) UpsertProject(ctx context.Context, name, rootPath, defaultBranch
 
 func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects WHERE id = ?`, id)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, paused, created_at FROM projects WHERE id = ?`, id)
 	return scanProject(row)
 }
 
 func (s *Store) GetProjectByPath(ctx context.Context, rootPath string) (*Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects WHERE root_path = ?`, rootPath)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, paused, created_at FROM projects WHERE root_path = ?`, rootPath)
 	return scanProject(row)
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]*Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects ORDER BY created_at DESC`)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, paused, created_at FROM projects ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}
@@ -286,7 +287,7 @@ type scanner interface {
 func scanProject(r scanner) (*Project, error) {
 	var p Project
 	var created string
-	if err := r.Scan(&p.ID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.DefaultOrchestrator, &p.WatchPRs, &created); err != nil {
+	if err := r.Scan(&p.ID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.DefaultOrchestrator, &p.WatchPRs, &p.Paused, &created); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -543,14 +544,14 @@ func (s *Store) CreateSession(ctx context.Context, projectID, title, orchAgent, 
 
 func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, snoozed_until, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id)
 	return scanSession(row)
 }
 
 func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, kind, snoozed_until, created_at, updated_at
 		 FROM sessions WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -598,6 +599,35 @@ func (s *Store) UpdateSessionState(ctx context.Context, sessionID, status, extID
 }
 
 // SetSessionOrigin records where a fork or side quest came from.
+// SetSessionSnooze hides a session from attention until the time, or clears
+// the snooze when until is nil.
+func (s *Store) SetSessionSnooze(ctx context.Context, sessionID string, until *time.Time) error {
+	value := ""
+	if until != nil {
+		value = formatTime(until.UTC())
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE sessions SET snoozed_until = ? WHERE id = ?`, value, sessionID)
+	if err != nil {
+		return fmt.Errorf("set session snooze: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// SetProjectPaused pauses or resumes a project.
+func (s *Store) SetProjectPaused(ctx context.Context, projectID string, paused bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE projects SET paused = ? WHERE id = ?`, paused, projectID)
+	if err != nil {
+		return fmt.Errorf("set project paused: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) SetSessionOrigin(ctx context.Context, sessionID, parentID, checkpointID, workspaceID string) error {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sessions SET parent_session_id = ?, fork_checkpoint_id = ?, fork_workspace_id = ? WHERE id = ?`,
@@ -628,8 +658,8 @@ func (s *Store) SetSessionResolved(ctx context.Context, sessionID string, resolv
 
 func scanSession(r scanner) (*Session, error) {
 	var sess Session
-	var created, updated string
-	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &sess.ParentSessionID, &sess.ForkCheckpointID, &sess.ForkWorkspaceID, &sess.Kind, &created, &updated); err != nil {
+	var created, updated, snoozed string
+	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &sess.ParentSessionID, &sess.ForkCheckpointID, &sess.ForkWorkspaceID, &sess.Kind, &snoozed, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -637,6 +667,10 @@ func scanSession(r scanner) (*Session, error) {
 	}
 	sess.CreatedAt = parseTime(created)
 	sess.UpdatedAt = parseTime(updated)
+	if snoozed != "" {
+		t := parseTime(snoozed)
+		sess.SnoozedUntil = &t
+	}
 	return &sess, nil
 }
 
