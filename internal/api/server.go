@@ -390,7 +390,12 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, SessionDetailResponse{Session: sess, Runs: nonNil(runs)})
+	checklist, err := s.coord.Checklist(r.Context(), id)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionDetailResponse{Session: sess, Runs: nonNil(runs), Checklist: checklist})
 }
 
 func (s *Server) handleRecommend(w http.ResponseWriter, r *http.Request) {

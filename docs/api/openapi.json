@@ -175,6 +175,54 @@
         ],
         "type": "object"
       },
+      "Checklist": {
+        "properties": {
+          "agent_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/ChecklistStep"
+            },
+            "type": "array"
+          },
+          "title": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "title",
+          "steps",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ChecklistStep": {
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "status"
+        ],
+        "type": "object"
+      },
       "Checkpoint": {
         "properties": {
           "commit_sha": {
@@ -1412,6 +1460,9 @@
       },
       "SessionDetailResponse": {
         "properties": {
+          "checklist": {
+            "$ref": "#/components/schemas/Checklist"
+          },
           "runs": {
             "items": {
               "$ref": "#/components/schemas/Run"

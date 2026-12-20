@@ -38,6 +38,8 @@ Shared project memory lives in pure-Go SQLite (`modernc.org/sqlite`) with FTS5 f
 
 Agents can put a decision to you with the `ask_user` MCP tool: a question, two to four options, a recommendation and whether the step can be undone. The session shows as waiting on you, the Web UI shows a card with a button per option, and the TUI shows it in the transcript (`/decide 2` answers it). If the step is reversible the agent carries on with its recommendation; otherwise it stops. Your answer starts an orchestrator turn that tells it what you chose, or follows the current turn if one is running.
 
+The orchestrator can also post a progress checklist with `update_checklist`. Each call replaces the session's checklist. It shows at the top of the Web UI's Run inspector, as `☑ 2/5 <current step>` in the TUI header (`/progress` prints all of it), and after the session's title in `reeve ls`.
+
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
 
 ## Remote daemons over SSH
@@ -176,7 +178,7 @@ Ctrl-C goes to the shell or CLI, not to Reeve. If the terminal closes or Reeve r
 
 Commands run inside a Reeve worktree act on the worktree's project.
 
-Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`).
+Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`, `/decide`, `/progress`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 

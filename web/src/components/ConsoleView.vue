@@ -4,7 +4,8 @@ import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
 import { insertTemplatePrompt, templateLabel } from '../templates'
 import { describeDecision } from '../decisions'
-import type { Decision } from '../api.generated'
+import type { Checklist, Decision } from '../api.generated'
+import { checklistView } from '../checklist'
 import type {
   AgentHealth, ModelInfo, Project, RouteCandidate, RouteRecommendation, Run, Session, SSEEnvelope, WorkflowTemplate,
 } from '../types'
@@ -28,7 +29,10 @@ const props = defineProps<{
   switching: boolean
   decisions?: Decision[]
   answering?: boolean
+  checklist?: Checklist | null
 }>()
+
+const progress = computed(() => checklistView(props.checklist))
 
 const emit = defineEmits<{
   refresh: []
@@ -492,6 +496,16 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
         <button type="button" class="icon-button" title="Hide run inspector" aria-label="Hide run inspector" @click="inspect = false"><AppIcon name="x" :size="16" /></button>
       </header>
       <div class="inspector-body">
+        <section v-if="progress" class="inspector-section progress-section" aria-labelledby="progress-heading">
+          <h3 id="progress-heading">{{ progress.title }} <span class="active-count">{{ progress.summary }}</span></h3>
+          <ol class="progress-steps">
+            <li v-for="(step, i) in progress.steps" :key="i" :data-status="step.status">
+              <span class="step-mark" aria-hidden="true" />
+              <span class="step-text">{{ step.text }}</span>
+              <span class="sr-only">({{ step.label }})</span>
+            </li>
+          </ol>
+        </section>
         <section class="inspector-section">
           <h3>Delegated runs <span v-if="activeDelegates" class="active-count">{{ activeDelegates }} active</span></h3>
           <p v-if="!delegates.length" class="inspector-empty">Worker and model calls appear here as the conversation runs.</p>
@@ -599,6 +613,14 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .answer { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .working { margin: 0; color: var(--text-muted); font-size: 13px; }
 .compose-area { position: relative; width: min(100%, 790px); margin-inline: auto; padding: 8px clamp(14px, 3.5vw, 40px) 19px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.progress-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.progress-steps li { display: grid; grid-template-columns: 14px 1fr; gap: 8px; align-items: start; font-size: 13px; }
+.progress-steps li[data-status=done] .step-text { color: var(--text-muted); }
+.progress-steps li[data-status=active] .step-text { font-weight: 600; }
+.step-mark { width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; border: 1.5px solid var(--text-muted); box-sizing: border-box; }
+li[data-status=done] .step-mark { background: var(--green); border-color: var(--green); }
+li[data-status=active] .step-mark { border-color: var(--primary); background: var(--primary-bg); }
 .decision-card { border: 1px solid var(--amber); border-radius: 12px; background: var(--amber-bg); padding: 12px 13px; margin-bottom: 10px; }
 .decision-asker { margin: 0 0 2px; font-size: 12px; color: var(--text-muted); }
 .decision-question { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
