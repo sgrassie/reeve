@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +30,7 @@ const (
 type Config struct {
 	Daemon DaemonConfig           `toml:"daemon"`
 	TUI    TUIConfig              `toml:"tui"`
+	Notify NotifyConfig           `toml:"notify"`
 	Pools  map[string]PoolConfig  `toml:"pools"`
 	Agents map[string]AgentConfig `toml:"agents"`
 	Models map[string]ModelConfig `toml:"models"`
@@ -175,6 +177,23 @@ type TUIConfig struct {
 	// off (default), bell or osc9.
 	Notify string `toml:"notify"`
 }
+
+// NotifyConfig says how the daemon tells the user that a session needs them
+// or is ready for review, when no Reeve UI may be open. It is read from the
+// global config only, because it runs a command and sends network requests.
+type NotifyConfig struct {
+	// OS shows a desktop notification (osascript on macOS, notify-send on Linux).
+	OS bool `toml:"os"`
+	// Command runs with the notification as JSON on stdin. A leading ~/ is
+	// expanded; the value is not passed through a shell.
+	Command string `toml:"command"`
+	// Webhook receives the notification as a JSON POST. It must be https,
+	// or http to a loopback address.
+	Webhook string `toml:"webhook"`
+}
+
+// Enabled reports whether any notification channel is on.
+func (n NotifyConfig) Enabled() bool { return n.OS || n.Command != "" || n.Webhook != "" }
 
 func Default() *Config {
 	return &Config{
@@ -425,6 +444,9 @@ func mergeConfig(dst, src *Config, metadata toml.MetaData) {
 	if src.TUI.Notify != "" {
 		dst.TUI.Notify = src.TUI.Notify
 	}
+	if src.Notify.Enabled() {
+		dst.Notify = src.Notify
+	}
 	if src.Daemon.Listen != "" {
 		dst.Daemon.Listen = src.Daemon.Listen
 	}
@@ -558,6 +580,9 @@ func (c *Config) Validate() error {
 	if err := c.validateTemplates(c.Templates); err != nil {
 		return err
 	}
+	if err := validateWebhook(c.Notify.Webhook); err != nil {
+		return err
+	}
 	switch c.TUI.Notify {
 	case "", TUINotifyOff, TUINotifyBell, TUINotifyOSC9:
 	default:
@@ -654,4 +679,30 @@ func expandHome(p string) string {
 		return filepath.Join(home, p[2:])
 	}
 	return p
+}
+
+// validateWebhook allows https, or plain http only to a loopback host.
+func validateWebhook(raw string) error {
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("notify.webhook %q is not a URL", raw)
+	}
+	switch u.Scheme {
+	case "https":
+		return nil
+	case "http":
+		host := u.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+		return fmt.Errorf("notify.webhook must use https unless it points at a loopback address, not %q", raw)
+	default:
+		return fmt.Errorf("notify.webhook must be an https URL, not %q", raw)
+	}
 }

@@ -29,6 +29,7 @@ import (
 	"github.com/stuart/reeve/internal/events"
 	"github.com/stuart/reeve/internal/gitwt"
 	"github.com/stuart/reeve/internal/models"
+	"github.com/stuart/reeve/internal/notify"
 	"github.com/stuart/reeve/internal/quota"
 	"github.com/stuart/reeve/internal/store"
 	"github.com/stuart/reeve/internal/tui"
@@ -215,6 +216,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		coord.StartRetentionLoop(probeLoopCtx)
+		coord.SetNotifier(daemonNotifier(cfg))
 		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
 		httpSrv := &http.Server{
 			Handler:           newAPIHandler(cfg, coord, cwd, token),
@@ -317,6 +319,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 
 	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
 	coord.StartRetentionLoop(ctx)
+	coord.SetNotifier(daemonNotifier(cfg))
 	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
 
 	errCh := make(chan error, 1)
@@ -785,4 +788,10 @@ func logRequests(next http.Handler) http.Handler {
 		}
 		slog.Log(r.Context(), level, "http request", "method", r.Method, "path", p, "status", rec.status, "duration", time.Since(start))
 	})
+}
+
+// daemonNotifier builds the notifiers [notify] in the global config turns on.
+func daemonNotifier(cfg *config.Config) notify.Notifier {
+	home, _ := os.UserHomeDir()
+	return notify.FromConfig(cfg.Notify, runtime.GOOS, home)
 }

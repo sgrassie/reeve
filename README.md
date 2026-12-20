@@ -251,6 +251,13 @@ require_merge_approval = true   # set false to allow orchestrator auto-merges
 [tui]
 notify = "off"   # "bell" rings the terminal bell, "osc9" sends a desktop notification (iTerm2, WezTerm, kitty, Windows Terminal) when another session needs attention
 
+# The daemon notifies you when a session starts waiting on you or becomes ready
+# for review, even with no Reeve UI open. Global config only; all off by default.
+[notify]
+os = true                                   # osascript on macOS, notify-send on Linux
+command = "~/bin/reeve-notify"              # run with the event as JSON on stdin (not through a shell)
+webhook = "https://hooks.example.com/reeve" # JSON POST; https, or http to a loopback address
+
 [pools.claude-sub]
 display_name = "Claude Subscription"
 provider = "anthropic"
