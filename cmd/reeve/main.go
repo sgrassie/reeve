@@ -218,6 +218,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		probeLoopCtx, probeLoopCancel := context.WithCancel(context.Background())
 		coord.StartQuotaProbeLoop(probeLoopCtx, 60*time.Second)
 		coord.StartRetentionLoop(probeLoopCtx)
+		coord.WarmModelDiscovery(probeLoopCtx)
 		coord.SetNotifier(daemonNotifier(cfg))
 		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
 		coord.SetGitHub(daemonGitHub(cfg))
@@ -323,6 +324,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 
 	coord.StartQuotaProbeLoop(ctx, 60*time.Second)
 	coord.StartRetentionLoop(ctx)
+	coord.WarmModelDiscovery(ctx)
 	coord.SetNotifier(daemonNotifier(cfg))
 	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
 	coord.SetGitHub(daemonGitHub(cfg))

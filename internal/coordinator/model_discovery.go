@@ -3,7 +3,6 @@ package coordinator
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/stuart/reeve/internal/adapter"
@@ -24,25 +23,32 @@ type modelDiscoveryCache struct {
 // mergeModelChoices puts configured choices first in config order, then
 // discovered models, trimming blanks and removing duplicates.
 func mergeModelChoices(configured, discovered []string) []string {
-	out := make([]string, 0, len(configured)+len(discovered))
-	seen := make(map[string]struct{}, len(configured)+len(discovered))
-	for _, group := range [][]string{configured, discovered} {
-		for _, raw := range group {
-			model := strings.TrimSpace(raw)
-			if model == "" {
-				continue
-			}
-			if _, ok := seen[model]; ok {
-				continue
-			}
-			seen[model] = struct{}{}
-			out = append(out, model)
+	all := make([]string, 0, len(configured)+len(discovered))
+	all = append(all, configured...)
+	return adapter.DedupeModels(append(all, discovered...))
+}
+
+// agentModelChoices returns the picker choices for an agent: its configured
+// choices, then any discovered models. It starts a background refresh when
+// the agent's discovery cache is cold or stale.
+func (c *Coordinator) agentModelChoices(a adapter.AgentAdapter, status adapter.HealthStatus) []string {
+	settings := c.cfg.Agents[a.ID()]
+	var discovered []string
+	if status.Installed && !settings.DisableModelDiscovery {
+		if lister, ok := a.(adapter.ModelLister); ok {
+			discovered = c.discoveredModelChoices(a.ID(), lister)
 		}
 	}
-	if len(out) == 0 {
-		return nil
+	return mergeModelChoices(settings.ModelChoices, discovered)
+}
+
+// WarmModelDiscovery starts a background listing for every installed agent
+// that supports discovery, so the first picker after start-up has its models.
+// It does not wait for the listings to finish.
+func (c *Coordinator) WarmModelDiscovery(ctx context.Context) {
+	for _, a := range c.adapterList() {
+		c.agentModelChoices(a, a.Health(ctx))
 	}
-	return out
 }
 
 // discoveredModelChoices returns the cached live list for agent and starts a
@@ -52,22 +58,16 @@ func (c *Coordinator) discoveredModelChoices(agentID string, lister adapter.Mode
 	now := time.Now()
 	c.modelDiscoveryMu.Lock()
 	defer c.modelDiscoveryMu.Unlock()
-	if c.modelDiscovery == nil {
-		c.modelDiscovery = make(map[string]*modelDiscoveryCache)
-	}
 	entry := c.modelDiscovery[agentID]
 	if entry == nil {
 		entry = &modelDiscoveryCache{}
 		c.modelDiscovery[agentID] = entry
 	}
-	if !entry.refreshing && (entry.lastAttempt.IsZero() || now.Sub(entry.lastAttempt) >= c.discoveryTTL()) {
+	stale := entry.lastAttempt.IsZero() || now.Sub(entry.lastAttempt) >= c.modelDiscoveryTTL
+	if stale && !entry.refreshing && !c.modelDiscoveryClosed {
 		entry.refreshing = true
-		if !c.modelDiscoveryClosed {
-			c.discoveries.Add(1)
-			go c.refreshModelChoices(agentID, lister)
-		} else {
-			entry.refreshing = false
-		}
+		c.discoveries.Add(1)
+		go c.refreshModelChoices(agentID, lister)
 	}
 	if len(entry.models) == 0 {
 		return nil
@@ -75,23 +75,9 @@ func (c *Coordinator) discoveredModelChoices(agentID string, lister adapter.Mode
 	return append([]string(nil), entry.models...)
 }
 
-func (c *Coordinator) discoveryTTL() time.Duration {
-	if c.modelDiscoveryTTL > 0 {
-		return c.modelDiscoveryTTL
-	}
-	return defaultModelDiscoveryTTL
-}
-
-func (c *Coordinator) discoveryTimeout() time.Duration {
-	if c.modelDiscoveryTimeout > 0 {
-		return c.modelDiscoveryTimeout
-	}
-	return defaultModelDiscoveryTimeout
-}
-
 func (c *Coordinator) refreshModelChoices(agentID string, lister adapter.ModelLister) {
 	defer c.discoveries.Done()
-	ctx, cancel := context.WithTimeout(c.baseCtx, c.discoveryTimeout())
+	ctx, cancel := context.WithTimeout(c.baseCtx, c.modelDiscoveryTimeout)
 	defer cancel()
 	models, err := lister.ListModels(ctx)
 	if err != nil {
@@ -105,7 +91,7 @@ func (c *Coordinator) refreshModelChoices(agentID string, lister adapter.ModelLi
 		entry.refreshing = false
 		entry.lastAttempt = time.Now()
 		if err == nil {
-			entry.models = mergeModelChoices(nil, models)
+			entry.models = adapter.DedupeModels(models)
 		}
 	}
 	c.modelDiscoveryMu.Unlock()

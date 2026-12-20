@@ -144,9 +144,9 @@ type Model struct {
 	// orchestratorModelFilter is the text the user typed. It narrows the
 	// suggestions and stays applied while arrows and Tab change the selection.
 	orchestratorModelFilter string
-	handoffWS                    *store.Workspace
-	handoffInput                 textinput.Model
-	handoffSelecting             bool // true = picking agent, false = typing instruction
+	handoffWS               *store.Workspace
+	handoffInput            textinput.Model
+	handoffSelecting        bool // true = picking agent, false = typing instruction
 
 	promptInput textinput.Model
 	viewport    viewport.Model

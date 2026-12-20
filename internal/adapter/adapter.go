@@ -138,7 +138,9 @@ func runCapturedCommand(ctx context.Context, binary string, args []string, extra
 	return strings.Join(lines, "\n"), nil
 }
 
-func dedupeModels(models []string) []string {
+// DedupeModels trims model IDs and drops blanks and repeats, keeping the first
+// occurrence. It returns nil when nothing is left.
+func DedupeModels(models []string) []string {
 	out := make([]string, 0, len(models))
 	seen := make(map[string]struct{}, len(models))
 	for _, raw := range models {

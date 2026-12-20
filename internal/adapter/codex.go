@@ -72,7 +72,7 @@ func parseCodexModels(stdout string) ([]string, error) {
 		}
 		models = append(models, model.Slug)
 	}
-	return dedupeModels(models), nil
+	return DedupeModels(models), nil
 }
 
 var _ ModelLister = (*CodexAdapter)(nil)

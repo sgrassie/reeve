@@ -277,3 +277,50 @@ func TestFleetDoesNotBlockOnSlowLister(t *testing.T) {
 		return slices.Equal(fleetAgent(t, coord, "codex").ModelChoices, []string{"configured", "slow-model"})
 	})
 }
+
+func TestWarmModelDiscoveryFillsCacheBeforeFirstFleet(t *testing.T) {
+	coord, _, _ := newTestCoordinatorWith(t, 2, adapter.NewMock("codex", "codex-sub", nil), func(cfg *config.Config) {
+		agent := cfg.Agents["codex"]
+		agent.ModelChoices = []string{"configured"}
+		cfg.Agents["codex"] = agent
+	})
+	lister := &fakeModelLister{id: "codex", installed: true}
+	lister.setList(func(context.Context) ([]string, error) {
+		return []string{"live-a"}, nil
+	})
+	coord.RegisterAdapter(lister)
+
+	coord.WarmModelDiscovery(context.Background())
+	waitFor(t, func() bool { return lister.calls.Load() == 1 })
+	waitFor(t, func() bool {
+		coord.modelDiscoveryMu.Lock()
+		defer coord.modelDiscoveryMu.Unlock()
+		entry := coord.modelDiscovery["codex"]
+		return entry != nil && !entry.refreshing
+	})
+
+	got := fleetAgent(t, coord, "codex").ModelChoices
+	if !slices.Equal(got, []string{"configured", "live-a"}) {
+		t.Fatalf("first Fleet after warm-up = %v, want configured then discovered", got)
+	}
+	if calls := lister.calls.Load(); calls != 1 {
+		t.Fatalf("listing calls = %d, want 1 (Fleet should use the warm cache)", calls)
+	}
+}
+
+func TestWarmModelDiscoverySkipsDisabledAgents(t *testing.T) {
+	coord, _, _ := newTestCoordinatorWith(t, 2, adapter.NewMock("codex", "codex-sub", nil), func(cfg *config.Config) {
+		agent := cfg.Agents["codex"]
+		agent.DisableModelDiscovery = true
+		cfg.Agents["codex"] = agent
+	})
+	lister := &fakeModelLister{id: "codex", installed: true}
+	lister.setList(func(context.Context) ([]string, error) { return []string{"live-a"}, nil })
+	coord.RegisterAdapter(lister)
+
+	coord.WarmModelDiscovery(context.Background())
+	time.Sleep(50 * time.Millisecond)
+	if calls := lister.calls.Load(); calls != 0 {
+		t.Fatalf("listing calls = %d, want 0 when discovery is disabled", calls)
+	}
+}

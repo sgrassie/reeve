@@ -42,7 +42,7 @@ func (a *OpenCodeAdapter) ListModels(ctx context.Context) ([]string, error) {
 }
 
 func parseLineModels(stdout string) []string {
-	return dedupeModels(strings.Split(stdout, "\n"))
+	return DedupeModels(strings.Split(stdout, "\n"))
 }
 
 var _ ModelLister = (*OpenCodeAdapter)(nil)

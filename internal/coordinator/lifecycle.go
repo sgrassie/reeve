@@ -20,8 +20,8 @@ import (
 func (c *Coordinator) Shutdown(ctx context.Context) error {
 	c.mu.Lock()
 	c.shuttingDown = true
-	c.baseCancel()
 	c.mu.Unlock()
+	c.baseCancel()
 	c.modelDiscoveryMu.Lock()
 	c.modelDiscoveryClosed = true
 	c.modelDiscoveryMu.Unlock()

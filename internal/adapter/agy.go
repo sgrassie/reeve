@@ -57,7 +57,7 @@ func parseAgyModels(stdout string) []string {
 		}
 		models = append(models, line)
 	}
-	return dedupeModels(models)
+	return DedupeModels(models)
 }
 
 var _ ModelLister = (*AntigravityAdapter)(nil)

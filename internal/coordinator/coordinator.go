@@ -110,7 +110,7 @@ func New(
 		attachedSessions: make(map[string]attachedSession),
 		projectMergeMu:   make(map[string]*sync.Mutex),
 		modelDiscovery:   make(map[string]*modelDiscoveryCache),
-		// Overridable in tests.
+		// Tests shorten these.
 		modelDiscoveryTTL:     defaultModelDiscoveryTTL,
 		modelDiscoveryTimeout: defaultModelDiscoveryTimeout,
 	}
@@ -501,16 +501,21 @@ type Fleet struct {
 	Quotas []quota.PoolStatus     `json:"quotas"`
 }
 
-// Fleet reports adapter health, declared models and quota pools. A quota
-// summary failure is logged and leaves Quotas empty.
-func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
+// adapterList returns a snapshot of the registered adapters.
+func (c *Coordinator) adapterList() []adapter.AgentAdapter {
 	c.mu.RLock()
+	defer c.mu.RUnlock()
 	adapters := make([]adapter.AgentAdapter, 0, len(c.adapters))
 	for _, a := range c.adapters {
 		adapters = append(adapters, a)
 	}
-	c.mu.RUnlock()
+	return adapters
+}
 
+// Fleet reports adapter health, declared models and quota pools. A quota
+// summary failure is logged and leaves Quotas empty.
+func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
+	adapters := c.adapterList()
 	fleet := Fleet{
 		Agents: make([]adapter.HealthStatus, 0, len(adapters)),
 		Models: c.ListModels(),
@@ -518,15 +523,8 @@ func (c *Coordinator) Fleet(ctx context.Context) (Fleet, error) {
 	}
 	for _, a := range adapters {
 		status := a.Health(ctx)
-		settings := c.cfg.Agents[a.ID()]
-		status.DefaultModel = settings.DefaultModel
-		var discovered []string
-		if status.Installed && !settings.DisableModelDiscovery {
-			if lister, ok := a.(adapter.ModelLister); ok {
-				discovered = c.discoveredModelChoices(a.ID(), lister)
-			}
-		}
-		status.ModelChoices = mergeModelChoices(settings.ModelChoices, discovered)
+		status.DefaultModel = c.cfg.Agents[a.ID()].DefaultModel
+		status.ModelChoices = c.agentModelChoices(a, status)
 		fleet.Agents = append(fleet.Agents, status)
 	}
 	if c.quota != nil {
