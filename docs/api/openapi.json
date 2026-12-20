@@ -967,6 +967,87 @@
         ],
         "type": "object"
       },
+      "PRWatch": {
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer"
+          },
+          "owner": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "session_id",
+          "owner",
+          "repo",
+          "number",
+          "url",
+          "active",
+          "ready",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "PRWatchListResponse": {
+        "properties": {
+          "watches": {
+            "items": {
+              "$ref": "#/components/schemas/PRWatch"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "watches"
+        ],
+        "type": "object"
+      },
+      "PRWatchResponse": {
+        "properties": {
+          "watch": {
+            "$ref": "#/components/schemas/PRWatch"
+          }
+        },
+        "required": [
+          "watch"
+        ],
+        "type": "object"
+      },
       "PendingMerge": {
         "properties": {
           "created_at": {
@@ -1070,6 +1151,9 @@
           },
           "root_path": {
             "type": "string"
+          },
+          "watch_prs": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -1078,6 +1162,7 @@
           "root_path",
           "default_branch",
           "default_orchestrator",
+          "watch_prs",
           "created_at"
         ],
         "type": "object"
@@ -1093,6 +1178,17 @@
         },
         "required": [
           "projects"
+        ],
+        "type": "object"
+      },
+      "ProjectResponse": {
+        "properties": {
+          "project": {
+            "$ref": "#/components/schemas/Project"
+          }
+        },
+        "required": [
+          "project"
         ],
         "type": "object"
       },
@@ -1676,6 +1772,17 @@
         ],
         "type": "object"
       },
+      "SetPRWatchingRequest": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "Snapshot": {
         "properties": {
           "projects": {
@@ -1793,6 +1900,17 @@
           "cache_write_tokens",
           "total_tokens",
           "event_count"
+        ],
+        "type": "object"
+      },
+      "WatchPRRequest": {
+        "properties": {
+          "pr": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pr"
         ],
         "type": "object"
       },
@@ -2822,6 +2940,54 @@
         "summary": "List every version of a project's instructions"
       }
     },
+    "/api/v1/projects/{id}/pr-watching": {
+      "put": {
+        "operationId": "putApiV1ProjectsIdPrWatching",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetPRWatchingRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Turn pull request watching on or off for a project"
+      }
+    },
     "/api/v1/projects/{id}/reports": {
       "get": {
         "operationId": "getApiV1ProjectsIdReports",
@@ -2867,6 +3033,101 @@
           }
         },
         "summary": "List the session updates queued for the project chat"
+      }
+    },
+    "/api/v1/prs": {
+      "get": {
+        "operationId": "getApiV1Prs",
+        "parameters": [
+          {
+            "description": "Project ID",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Session ID",
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "true for active watches only",
+            "in": "query",
+            "name": "active",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRWatchListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List watched pull requests"
+      }
+    },
+    "/api/v1/prs/{id}/unwatch": {
+      "post": {
+        "operationId": "postApiV1PrsIdUnwatch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRWatchResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Stop watching a pull request"
       }
     },
     "/api/v1/quota": {
@@ -3410,6 +3671,54 @@
           }
         },
         "summary": "Send a prompt to the orchestrator and wait for the run"
+      }
+    },
+    "/api/v1/sessions/{id}/prs": {
+      "post": {
+        "operationId": "postApiV1SessionsIdPrs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WatchPRRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PRWatchResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Watch a pull request for a session"
       }
     },
     "/api/v1/sessions/{id}/recommend": {

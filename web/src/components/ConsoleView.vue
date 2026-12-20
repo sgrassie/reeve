@@ -4,7 +4,8 @@ import { api } from '../api'
 import { agentName, buildThread, clockTime, endpointKind, isRunning, modelName, readPreference, savePreference } from '../chat'
 import { insertTemplatePrompt, templateLabel } from '../templates'
 import { describeDecision } from '../decisions'
-import type { Checklist, Decision, SessionReport } from '../api.generated'
+import type { Checklist, Decision, PRWatch, SessionReport } from '../api.generated'
+import { prWatchView } from '../prWatch'
 import { reportView } from '../projectChat'
 import { checklistView } from '../checklist'
 import type {
@@ -34,7 +35,17 @@ const props = defineProps<{
   parent?: Session | null
   forking?: boolean
   reports?: SessionReport[]
+  prWatches?: PRWatch[]
 }>()
+
+const watchedPRs = computed(() => (props.prWatches || []).map(w => ({ watch: w, view: prWatchView(w) })))
+const prInput = ref('')
+function submitPR() {
+  const value = prInput.value.trim()
+  if (!value) return
+  emit('watchPr', value)
+  prInput.value = ''
+}
 
 const isProjectChat = computed(() => props.session?.kind === 'project')
 const updates = computed(() => [...(props.reports || [])].reverse().map(r => ({ report: r, view: reportView(r) })))
@@ -57,6 +68,9 @@ const emit = defineEmits<{
   fork: []
   openSession: [session: Session]
   openSessionId: [sessionId: string]
+  setPrWatching: [enabled: boolean]
+  watchPr: [pr: string]
+  unwatchPr: [watchId: string]
 }>()
 
 const userPlatform = navigator.platform
@@ -544,6 +558,32 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
             </li>
           </ol>
         </section>
+        <section v-if="session && !isProjectChat" class="inspector-section pr-section" aria-labelledby="pr-heading">
+          <h3 id="pr-heading">Pull requests</h3>
+          <label class="pr-toggle">
+            <input type="checkbox" :checked="!!project?.watch_prs" @change="emit('setPrWatching', ($event.target as HTMLInputElement).checked)" />
+            Watch this project's pull requests
+          </label>
+          <p class="inspector-empty">
+            {{ project?.watch_prs
+              ? 'When this conversation links a pull request, Reeve checks it with gh and wakes the orchestrator on failing checks and new reviews.'
+              : 'Off. When on, Reeve uses gh on this machine to wake the orchestrator on failing checks and new reviews.' }}
+          </p>
+          <ul v-if="watchedPRs.length" class="pr-list">
+            <li v-for="{ watch: w, view } in watchedPRs" :key="w.id" :data-state="view.state">
+              <span class="row-copy">
+                <a v-if="view.href" :href="view.href" target="_blank" rel="noopener noreferrer"><strong>{{ view.name }}</strong></a>
+                <strong v-else>{{ view.name }}</strong>
+                <span>{{ view.label }}</span>
+              </span>
+              <button v-if="w.active" type="button" class="pr-stop" :aria-label="`Stop watching ${view.name}`" @click="emit('unwatchPr', w.id)">Stop</button>
+            </li>
+          </ul>
+          <form v-if="project?.watch_prs" class="pr-add" @submit.prevent="submitPR">
+            <input v-model="prInput" aria-label="Pull request to watch" placeholder="Pull request URL or owner/repo#12" />
+            <button type="submit" :disabled="!prInput.trim()">Watch</button>
+          </form>
+        </section>
         <section v-if="progress" class="inspector-section progress-section" aria-labelledby="progress-heading">
           <h3 id="progress-heading">{{ progress.title }} <span class="active-count">{{ progress.summary }}</span></h3>
           <ol class="progress-steps">
@@ -607,6 +647,15 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 </template>
 
 <style scoped>
+.pr-toggle { display: flex; align-items: center; gap: 6px; font-size: 13px; margin-bottom: 4px; }
+.pr-list { list-style: none; margin: 6px 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.pr-list li { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-inline-start: 2px solid var(--border); }
+.pr-list li[data-state="ready"] { border-inline-start-color: var(--green); }
+.pr-list li[data-state="error"] { border-inline-start-color: var(--red); }
+.pr-list a { color: inherit; }
+.pr-stop { margin-left: auto; font-size: 12px; padding: 2px 8px; }
+.pr-add { display: flex; gap: 6px; }
+.pr-add input { flex: 1; min-width: 0; }
 .updates { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .updates li { border-inline-start: 2px solid var(--border); }
 .updates li[data-tone="attention"] { border-inline-start-color: var(--amber); }

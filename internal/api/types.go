@@ -66,6 +66,28 @@ type ReportListResponse struct {
 	Reports []*store.SessionReport `json:"reports"`
 }
 
+type ProjectResponse struct {
+	Project *store.Project `json:"project"`
+}
+
+type SetPRWatchingRequest struct {
+	// Enabled turns pull request watching on or off for the project.
+	Enabled bool `json:"enabled"`
+}
+
+type WatchPRRequest struct {
+	// PR is a GitHub pull request URL or owner/repo#number.
+	PR string `json:"pr"`
+}
+
+type PRWatchResponse struct {
+	Watch *store.PRWatch `json:"watch"`
+}
+
+type PRWatchListResponse struct {
+	Watches []*store.PRWatch `json:"watches"`
+}
+
 type AddProjectRequest struct {
 	RootPath     string `json:"root_path"`
 	Orchestrator string `json:"orchestrator,omitempty"`

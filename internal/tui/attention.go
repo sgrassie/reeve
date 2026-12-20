@@ -23,6 +23,7 @@ type attentionMsg struct {
 
 var reasonLabels = map[attention.Reason]string{
 	attention.PendingMerge: "merge awaiting approval",
+	attention.PRReady:      "pull request checks passed",
 	attention.RunFailed:    "run failed",
 	attention.RateLimited:  "quota limit reached",
 	attention.DraftMemory:  "draft memory to review",

@@ -445,6 +445,54 @@ func (c *Client) ListReports(ctx context.Context, projectID string, limit int) (
 	return out.Reports, nil
 }
 
+// SetPRWatching turns pull request watching on or off for a project.
+func (c *Client) SetPRWatching(ctx context.Context, projectID string, enabled bool) (*store.Project, error) {
+	var out struct {
+		Project *store.Project `json:"project"`
+	}
+	if err := c.doJSON(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(projectID)+"/pr-watching", map[string]any{"enabled": enabled}, &out); err != nil {
+		return nil, err
+	}
+	return out.Project, nil
+}
+
+// WatchPR starts watching a pull request for a session.
+func (c *Client) WatchPR(ctx context.Context, sessionID, pr string) (*store.PRWatch, error) {
+	var out struct {
+		Watch *store.PRWatch `json:"watch"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/sessions/"+url.PathEscape(sessionID)+"/prs", map[string]any{"pr": pr}, &out); err != nil {
+		return nil, err
+	}
+	return out.Watch, nil
+}
+
+// UnwatchPR stops watching a pull request.
+func (c *Client) UnwatchPR(ctx context.Context, watchID string) (*store.PRWatch, error) {
+	var out struct {
+		Watch *store.PRWatch `json:"watch"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/prs/"+url.PathEscape(watchID)+"/unwatch", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Watch, nil
+}
+
+// ListPRWatches lists a project's watched pull requests.
+func (c *Client) ListPRWatches(ctx context.Context, projectID string, activeOnly bool) ([]*store.PRWatch, error) {
+	var out struct {
+		Watches []*store.PRWatch `json:"watches"`
+	}
+	path := "/api/v1/prs?project_id=" + url.QueryEscape(projectID)
+	if activeOnly {
+		path += "&active=true"
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Watches, nil
+}
+
 func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
 }

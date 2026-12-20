@@ -217,3 +217,23 @@ func TestResolvedMergesAreIgnored(t *testing.T) {
 		t.Fatalf("project = %+v", snap.Projects["p1"])
 	}
 }
+
+func TestGreenPullRequestMakesTheSessionReadyForReview(t *testing.T) {
+	in := Inputs{
+		Sessions: []*store.Session{session("s1", "p1", "claude"), session("s2", "p1", "claude")},
+		ReadyPRs: map[string]bool{"s1": true, "unknown": true},
+	}
+	snap := Derive(in)
+	got := snap.Sessions["s1"]
+	if !got.NeedsAttention || !slices.Equal(got.Reasons, []Reason{PRReady}) || got.State != StateReadyForReview {
+		t.Fatalf("s1 = %+v", got)
+	}
+	if snap.Sessions["s2"].NeedsAttention {
+		t.Fatalf("s2 = %+v", snap.Sessions["s2"])
+	}
+	// A failure still comes first.
+	in.OpenDecisions = map[string]int{"s1": 1}
+	if got := Derive(in).Sessions["s1"]; got.State != StateWaitingOnYou {
+		t.Fatalf("with a decision open: %+v", got)
+	}
+}

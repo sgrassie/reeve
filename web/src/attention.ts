@@ -1,7 +1,7 @@
 // Needs-attention helpers for the Web UI. The daemon derives the state; this
 // module only decides how to label it, where to jump and when to notify.
 
-export type AttentionReason = 'decision_open' | 'pending_merge' | 'run_failed' | 'rate_limited' | 'draft_memory' | string
+export type AttentionReason = 'decision_open' | 'pending_merge' | 'pr_ready' | 'run_failed' | 'rate_limited' | 'draft_memory' | string
 
 export type SessionState = 'waiting_on_you' | 'ready_for_review' | 'working' | 'resolved' | 'idle'
 
@@ -21,6 +21,7 @@ export type AttentionTarget = { kind: 'session' | 'project'; id: string }
 
 const labels: Record<string, string> = {
   pending_merge: 'Merge awaiting approval',
+  pr_ready: 'Pull request checks passed',
   run_failed: 'Run failed',
   rate_limited: 'Quota limit reached',
   draft_memory: 'Draft memory to review',

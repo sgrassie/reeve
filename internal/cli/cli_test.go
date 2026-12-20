@@ -695,3 +695,53 @@ func TestChatTalksToTheProjectCoordinator(t *testing.T) {
 		t.Fatalf("chat reply = %q", f.out)
 	}
 }
+
+func TestPRCommandsTurnWatchingOnAndManageWatches(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	var exit *ExitError
+	if err := f.app.Run(ctx, []string{"pr", "watch", f.session.ID, "acme/app#12"}); err == nil || errors.As(err, &exit) {
+		t.Fatalf("watch before opting in: err = %v, want a daemon error", err)
+	}
+	if err := f.app.Run(ctx, []string{"pr", "on"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "on") {
+		t.Fatalf("on output = %q", f.out)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"pr", "watch", f.session.ID, "https://github.com/acme/app/pull/12"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "acme/app#12") {
+		t.Fatalf("watch output = %q", f.out)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"pr", "ls", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var watches []store.PRWatch
+	if err := json.Unmarshal(f.out.Bytes(), &watches); err != nil || len(watches) != 1 || watches[0].SessionID != f.session.ID {
+		t.Fatalf("ls = %+v, %v (%s)", watches, err, f.out)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"pr", "unwatch", watches[0].ID}); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"pr", "ls"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "No pull requests") {
+		t.Fatalf("ls after unwatch = %q", f.out)
+	}
+	if err := f.app.Run(ctx, []string{"pr", "off"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"pr"}, {"pr", "maybe"}, {"pr", "watch", "only-one"}} {
+		if err := f.app.Run(ctx, args); !errors.As(err, &exit) || exit.Code != ExitUsage {
+			t.Fatalf("%v: err = %v, want usage error", args, err)
+		}
+	}
+}

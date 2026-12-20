@@ -275,3 +275,22 @@ CREATE TABLE IF NOT EXISTS session_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_session_reports_project ON session_reports(project_id, created_at);
 `
+
+const schemaV12 = `
+ALTER TABLE projects ADD COLUMN watch_prs INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS pr_watches (
+    id          TEXT PRIMARY KEY,
+    project_id  TEXT NOT NULL REFERENCES projects(id),
+    session_id  TEXT NOT NULL REFERENCES sessions(id),
+    owner       TEXT NOT NULL,
+    repo        TEXT NOT NULL,
+    number      INTEGER NOT NULL,
+    active      INTEGER NOT NULL DEFAULT 1,
+    ready       INTEGER NOT NULL DEFAULT 0,
+    state_json  TEXT NOT NULL DEFAULT '{}',
+    last_error  TEXT NOT NULL DEFAULT '',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    UNIQUE (session_id, owner, repo, number)
+);
+`

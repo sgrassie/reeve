@@ -48,12 +48,14 @@ const (
 )
 
 type Project struct {
-	ID                  string    `json:"id"`
-	Name                string    `json:"name"`
-	RootPath            string    `json:"root_path"`
-	DefaultBranch       string    `json:"default_branch"`
-	DefaultOrchestrator string    `json:"default_orchestrator"`
-	CreatedAt           time.Time `json:"created_at"`
+	ID                  string `json:"id"`
+	Name                string `json:"name"`
+	RootPath            string `json:"root_path"`
+	DefaultBranch       string `json:"default_branch"`
+	DefaultOrchestrator string `json:"default_orchestrator"`
+	// WatchPRs turns on the pull request watcher for this project's sessions.
+	WatchPRs  bool      `json:"watch_prs"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 type Workspace struct {

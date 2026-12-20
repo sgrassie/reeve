@@ -14,6 +14,7 @@ import (
 	"github.com/stuart/reeve/internal/adapter"
 	"github.com/stuart/reeve/internal/config"
 	"github.com/stuart/reeve/internal/events"
+	"github.com/stuart/reeve/internal/github"
 	"github.com/stuart/reeve/internal/gitwt"
 	"github.com/stuart/reeve/internal/mcpserver"
 	"github.com/stuart/reeve/internal/models"
@@ -37,6 +38,7 @@ type Coordinator struct {
 
 	mu             sync.RWMutex
 	notifier       notify.Notifier
+	github         github.Client
 	mcpBaseURL     string
 	cancels        map[string]context.CancelFunc
 	activeSessions map[string]struct{}
@@ -452,6 +454,7 @@ func (c *Coordinator) preparePrompt(sessionID, prompt string) (*store.Run, func(
 				slog.Warn("mark reports delivered", "session", sess.ID, "err", err)
 			}
 		}
+		c.autoWatchPRs(ctx, sess, output)
 		c.report(ctx, sess, store.ReportTurnFinished, run.ID, "Asked: "+clip(prompt, 200)+"\nAnswered: "+clip(output, 400))
 		if err := c.store.UpdateSessionState(ctx, sess.ID, store.SessionIdle, extID); err != nil {
 			return run, err

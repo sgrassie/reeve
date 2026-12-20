@@ -296,6 +296,29 @@ export interface OffloadSummary {
   local_share_pct: number | null
 }
 
+export interface PRWatch {
+  id: string
+  project_id: string
+  session_id: string
+  owner: string
+  repo: string
+  number: number
+  url: string
+  active: boolean
+  ready: boolean
+  last_error?: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PRWatchListResponse {
+  watches: PRWatch[]
+}
+
+export interface PRWatchResponse {
+  watch: PRWatch
+}
+
 export interface PendingMerge {
   id: string
   project_id: string
@@ -326,11 +349,16 @@ export interface Project {
   root_path: string
   default_branch: string
   default_orchestrator: string
+  watch_prs: boolean
   created_at: string
 }
 
 export interface ProjectListResponse {
   projects: Project[]
+}
+
+export interface ProjectResponse {
+  project: Project
 }
 
 export interface PromoteMemoryRequest {
@@ -507,6 +535,10 @@ export interface SetActiveProjectResponse {
   project: Project
 }
 
+export interface SetPRWatchingRequest {
+  enabled: boolean
+}
+
 export interface Snapshot {
   sessions: Record<string, Status>
   projects: Record<string, Status>
@@ -540,6 +572,10 @@ export interface UsageTotals {
   cache_write_tokens: number
   total_tokens: number
   event_count: number
+}
+
+export interface WatchPRRequest {
+  pr: string
 }
 
 export interface WindowStatus {

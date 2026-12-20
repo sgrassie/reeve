@@ -126,6 +126,7 @@ func (s *Store) migrate() error {
 		{9, schemaV9},
 		{10, schemaV10},
 		{11, schemaV11},
+		{12, schemaV12},
 	}
 	for _, m := range migrations {
 		var count int
@@ -250,19 +251,19 @@ func (s *Store) UpsertProject(ctx context.Context, name, rootPath, defaultBranch
 
 func (s *Store) GetProject(ctx context.Context, id string) (*Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects WHERE id = ?`, id)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects WHERE id = ?`, id)
 	return scanProject(row)
 }
 
 func (s *Store) GetProjectByPath(ctx context.Context, rootPath string) (*Project, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects WHERE root_path = ?`, rootPath)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects WHERE root_path = ?`, rootPath)
 	return scanProject(row)
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]*Project, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, name, root_path, default_branch, default_orchestrator, created_at FROM projects ORDER BY created_at DESC`)
+		`SELECT id, name, root_path, default_branch, default_orchestrator, watch_prs, created_at FROM projects ORDER BY created_at DESC`)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}
@@ -285,7 +286,7 @@ type scanner interface {
 func scanProject(r scanner) (*Project, error) {
 	var p Project
 	var created string
-	if err := r.Scan(&p.ID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.DefaultOrchestrator, &created); err != nil {
+	if err := r.Scan(&p.ID, &p.Name, &p.RootPath, &p.DefaultBranch, &p.DefaultOrchestrator, &p.WatchPRs, &created); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
