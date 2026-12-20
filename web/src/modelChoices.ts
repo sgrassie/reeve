@@ -1,3 +1,11 @@
+// The TUI shows six model rows at a time; the Web UI shows its filter once a
+// list is longer than that, so both offer filtering at the same size.
+export const MODEL_FILTER_MIN = 6
+
+export function showModelFilter(count: number): boolean {
+  return count > MODEL_FILTER_MIN
+}
+
 export interface ModelChoiceGroup {
   label: string
   choices: string[]

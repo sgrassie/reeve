@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import { modelName } from '../chat'
-import { filterModelChoices, groupModelChoices, modelOptionLabel } from '../modelChoices'
+import { filterModelChoices, groupModelChoices, modelOptionLabel, showModelFilter } from '../modelChoices'
 
 const props = withDefaults(defineProps<{
   id: string
@@ -49,8 +49,8 @@ watch(() => props.custom, async custom => {
 <template>
   <label :for="id">{{ label }}</label>
   <input
-    v-if="choices.length > 2" v-model="filter" class="model-filter" type="search"
-    :aria-label="'Filter models for ' + id" placeholder="Filter models…" :disabled="disabled"
+    v-if="showModelFilter(choices.length)" v-model="filter" class="model-filter" type="search"
+    aria-label="Filter models" placeholder="Filter models…" :disabled="disabled"
     autocomplete="off" spellcheck="false"
   />
   <select :id="id" :value="selectValue" :disabled="disabled" @change="onSelect">
@@ -60,6 +60,7 @@ watch(() => props.custom, async custom => {
         {{ modelOptionLabel(choice, modelName) }}
       </option>
     </optgroup>
+    <option v-if="filter && !filtered.length" value="" disabled>No matching models</option>
     <option value="custom">Custom model ID…</option>
   </select>
   <input

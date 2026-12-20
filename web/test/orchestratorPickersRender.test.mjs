@@ -29,7 +29,11 @@ async function render(componentPath, props) {
 const agents = [
   {
     agent_id: 'codex', installed: true, binary: 'codex', pool: 'codex-sub',
-    model_choices: ['configured-model', 'live-a', 'live-b'],
+    model_choices: ['configured-model', 'live-a', 'live-b', 'live-c', 'live-d', 'live-e', 'live-f'],
+  },
+  {
+    agent_id: 'claude', installed: true, binary: 'claude', pool: 'claude-sub',
+    model_choices: ['claude-fable-5-2', 'claude-opus-5-5'],
   },
   {
     agent_id: 'opencode', installed: true, binary: 'opencode', pool: 'opencode-sub',
@@ -42,14 +46,21 @@ const session = {
   orchestrator_agent: 'codex', orchestrator_model: '', created_at: '', updated_at: '',
 }
 
-test('orchestrator picker renders discovered models with filter, CLI default and custom option', async () => {
-  const html = await render('/src/components/OrchestratorPicker.vue', {
-    session, agents, disabled: false, switching: false, initiallyOpen: true,
+test('model select renders discovered models with filter, CLI default and custom option', async () => {
+  const html = await render('/src/components/ModelSelect.vue', {
+    id: 'orchestrator-model', modelValue: '', custom: false, choices: agents[0].model_choices,
   })
-  for (const model of ['configured-model', 'live-a', 'live-b']) assert.match(html, new RegExp(model))
-  assert.match(html, /aria-label="Filter models for orchestrator-model"/)
+  for (const model of agents[0].model_choices) assert.match(html, new RegExp(model))
+  assert.match(html, /aria-label="Filter models"/)
   assert.match(html, /CLI default/)
   assert.match(html, /Custom model ID/)
+})
+
+test('model select hides the filter for a short list', async () => {
+  const html = await render('/src/components/ModelSelect.vue', {
+    id: 'orchestrator-model', modelValue: '', custom: false, choices: ['a', 'b', 'c'],
+  })
+  assert.doesNotMatch(html, /Filter models/)
 })
 
 test('new conversation dialog renders discovered models for the selected orchestrator', async () => {
@@ -57,10 +68,21 @@ test('new conversation dialog renders discovered models for the selected orchest
   const html = await render('/src/components/NewConversationDialog.vue', {
     projects, agents, activeProjectId: 'p1', activeOrchestrator: 'codex', activeModel: undefined, creating: false,
   })
-  for (const model of ['configured-model', 'live-a', 'live-b']) assert.match(html, new RegExp(model))
+  for (const model of agents[0].model_choices) assert.match(html, new RegExp(model))
+  // The dialog uses the shared ModelSelect component.
+  assert.match(html, /<label for="new-conversation-model-[^"]+"[^>]*>CLI model<\/label>/)
   assert.match(html, /aria-label="Filter models"/)
   assert.match(html, /CLI default/)
   assert.match(html, /Custom model ID/)
+})
+
+test('new conversation dialog hides the filter for a short model list', async () => {
+  const projects = [{ id: 'p1', name: 'Demo', root_path: '/tmp/demo', default_orchestrator: 'claude' }]
+  const html = await render('/src/components/NewConversationDialog.vue', {
+    projects, agents, activeProjectId: undefined, activeOrchestrator: undefined, activeModel: undefined, creating: false,
+  })
+  assert.match(html, /claude-opus-5-5/)
+  assert.doesNotMatch(html, /Filter models/)
 })
 
 test('new conversation dialog groups provider-prefixed models from discovered choices', async () => {

@@ -5,15 +5,9 @@ import type { AgentHealth, Session } from '../types'
 import AppIcon from './AppIcon.vue'
 import ModelSelect from './ModelSelect.vue'
 
-const props = withDefaults(defineProps<{
-  session: Session | null
-  agents: AgentHealth[]
-  disabled: boolean
-  switching: boolean
-  initiallyOpen?: boolean
-}>(), { initiallyOpen: false })
+const props = defineProps<{ session: Session | null; agents: AgentHealth[]; disabled: boolean; switching: boolean }>()
 const emit = defineEmits<{ change: [agent: string, model: string] }>()
-const open = ref(props.initiallyOpen)
+const open = ref(false)
 const agent = ref('')
 const model = ref('')
 const custom = ref(false)
@@ -84,7 +78,6 @@ watch(() => props.switching, (pending, wasPending) => {
   savePreference('orchestrator-models', remembered)
   close(open.value)
 })
-if (props.initiallyOpen && props.session) selectAgent(props.session.orchestrator_agent)
 onMounted(() => document.addEventListener('pointerdown', outsideClick))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', outsideClick))
 </script>
