@@ -417,6 +417,34 @@ func (c *Client) ListInstructionVersions(ctx context.Context, projectID string) 
 	return out.Versions, nil
 }
 
+// ProjectChat returns the project's coordinator conversation, creating it the
+// first time.
+func (c *Client) ProjectChat(ctx context.Context, projectID string) (*store.Session, error) {
+	var out struct {
+		Session *store.Session `json:"session"`
+	}
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/projects/"+url.PathEscape(projectID)+"/chat", nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Session, nil
+}
+
+// ListReports returns the newest limit session updates for a project,
+// oldest first.
+func (c *Client) ListReports(ctx context.Context, projectID string, limit int) ([]*store.SessionReport, error) {
+	var out struct {
+		Reports []*store.SessionReport `json:"reports"`
+	}
+	path := "/api/v1/projects/" + url.PathEscape(projectID) + "/reports"
+	if limit > 0 {
+		path += "?limit=" + strconv.Itoa(limit)
+	}
+	if err := c.doJSON(ctx, http.MethodGet, path, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Reports, nil
+}
+
 func (c *Client) CancelRun(ctx context.Context, runID string) error {
 	return c.doJSON(ctx, http.MethodPost, "/api/v1/runs/"+url.PathEscape(runID)+"/cancel", nil, nil)
 }

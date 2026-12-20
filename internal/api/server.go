@@ -263,6 +263,33 @@ func (s *Server) handleListInstructionVersions(w http.ResponseWriter, r *http.Re
 	writeJSON(w, http.StatusOK, InstructionVersionsResponse{Versions: nonNil(versions)})
 }
 
+func (s *Server) handleProjectChat(w http.ResponseWriter, r *http.Request) {
+	sess, err := s.coord.ProjectSession(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
+}
+
+func (s *Server) handleListReports(w http.ResponseWriter, r *http.Request) {
+	limit := 50
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("limit must be a positive whole number"))
+			return
+		}
+		limit = min(n, 500)
+	}
+	reports, err := s.coord.ListReports(r.Context(), store.ReportFilter{ProjectID: r.PathValue("id"), Limit: limit})
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, ReportListResponse{Reports: nonNil(reports)})
+}
+
 func (s *Server) handleAddProject(w http.ResponseWriter, r *http.Request) {
 	var body AddProjectRequest
 	if !decodeJSON(w, r, &body, false) {

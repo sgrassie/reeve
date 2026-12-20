@@ -83,6 +83,9 @@ type RunRequest struct {
 	// MergeNeedsApproval reports whether workspace_merge queues a pending
 	// merge for the user (require_merge_approval) and does not merge directly.
 	MergeNeedsApproval bool
+	// ProjectCoordinator is set for a project coordinator's orchestrator
+	// run, which also gets the project_* tools.
+	ProjectCoordinator bool
 	// OnProcessStart is called once after the subprocess starts; may be nil.
 	OnProcessStart func(pid int)
 }

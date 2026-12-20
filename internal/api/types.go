@@ -61,6 +61,11 @@ type InstructionVersionsResponse struct {
 	Versions []*store.Instructions `json:"versions"`
 }
 
+type ReportListResponse struct {
+	// Reports are oldest first.
+	Reports []*store.SessionReport `json:"reports"`
+}
+
 type AddProjectRequest struct {
 	RootPath     string `json:"root_path"`
 	Orchestrator string `json:"orchestrator,omitempty"`

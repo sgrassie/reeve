@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -47,6 +48,22 @@ func (stubControlPlane) MessageWorker(context.Context, RunScope, string, string)
 	return nil, nil
 }
 func (stubControlPlane) CancelRun(context.Context, string) error { return nil }
+func (stubControlPlane) ProjectSessions(context.Context, RunScope) ([]SessionSummary, error) {
+	return nil, nil
+}
+
+func (stubControlPlane) StartProjectSession(context.Context, RunScope, StartSessionInput) (*StartedSession, error) {
+	return nil, nil
+}
+
+func (stubControlPlane) MessageSession(context.Context, RunScope, string, string) (*StartedSession, error) {
+	return nil, nil
+}
+
+func (stubControlPlane) ReadSession(context.Context, RunScope, string) (*SessionReadout, error) {
+	return nil, nil
+}
+
 func (stubControlPlane) UpdateChecklist(_ context.Context, scope RunScope, in ChecklistInput) (*store.Checklist, error) {
 	return &store.Checklist{SessionID: scope.SessionID, Title: in.Title, Steps: in.Steps}, nil
 }
@@ -353,8 +370,13 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 	}
 	m := New(st, stubControlPlane{})
 
-	for _, role := range []string{store.RoleWorker, store.RoleOrchestrator} {
-		tok := m.RegisterRun(RunScope{ProjectID: proj.ID, RunID: "run_" + role, AgentID: "claude", Role: role})
+	type kind struct {
+		role        string
+		coordinator bool
+	}
+	for _, k := range []kind{{store.RoleWorker, false}, {store.RoleOrchestrator, false}, {store.RoleOrchestrator, true}} {
+		role := k.role
+		tok := m.RegisterRun(RunScope{ProjectID: proj.ID, RunID: fmt.Sprintf("run_%s_%v", role, k.coordinator), AgentID: "claude", Role: role, ProjectCoordinator: k.coordinator})
 		srv, _ := m.ScopedServer(tok)
 		tools, err := connectInMemory(t, srv).ListTools(ctx, &mcp.ListToolsParams{})
 		if err != nil {
@@ -385,11 +407,11 @@ func TestClaudeAllowlistMatchesScopedTools(t *testing.T) {
 					}
 				}
 			}
-			got := adapter.ClaudeAllowedTools(role, mergeNeedsApproval)
+			got := adapter.ClaudeAllowedTools(role, mergeNeedsApproval, k.coordinator)
 			sort.Strings(want)
 			sort.Strings(got)
 			if !slices.Equal(want, got) {
-				t.Fatalf("%s (merge approval %v): allowlist %v, scoped tools %v", role, mergeNeedsApproval, got, want)
+				t.Fatalf("%s coordinator=%v (merge approval %v): allowlist %v, scoped tools %v", role, k.coordinator, mergeNeedsApproval, got, want)
 			}
 		}
 	}

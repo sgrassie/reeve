@@ -94,10 +94,13 @@ type Session struct {
 	ParentSessionID string `json:"parent_session_id,omitempty"`
 	// ForkCheckpointID and ForkWorkspaceID are set for a fork that started
 	// from a checkpoint in a worktree of its own.
-	ForkCheckpointID string    `json:"fork_checkpoint_id,omitempty"`
-	ForkWorkspaceID  string    `json:"fork_workspace_id,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ForkCheckpointID string `json:"fork_checkpoint_id,omitempty"`
+	ForkWorkspaceID  string `json:"fork_workspace_id,omitempty"`
+	// Kind is SessionKindProject for the project conversation, the one
+	// session per project that routes work to the others; empty otherwise.
+	Kind      string    `json:"kind,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Run struct {

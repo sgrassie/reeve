@@ -1321,6 +1321,20 @@
         ],
         "type": "object"
       },
+      "ReportListResponse": {
+        "properties": {
+          "reports": {
+            "items": {
+              "$ref": "#/components/schemas/SessionReport"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reports"
+        ],
+        "type": "object"
+      },
       "ResolveSessionRequest": {
         "properties": {
           "resolved": {
@@ -1503,6 +1517,9 @@
           "id": {
             "type": "string"
           },
+          "kind": {
+            "type": "string"
+          },
           "orchestrator_agent": {
             "type": "string"
           },
@@ -1576,6 +1593,49 @@
         },
         "required": [
           "sessions"
+        ],
+        "type": "object"
+      },
+      "SessionReport": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "delivered_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "session_title": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "session_id",
+          "session_title",
+          "kind",
+          "summary",
+          "created_at"
         ],
         "type": "object"
       },
@@ -2593,6 +2653,44 @@
         "summary": "Set the active project"
       }
     },
+    "/api/v1/projects/{id}/chat": {
+      "post": {
+        "operationId": "postApiV1ProjectsIdChat",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "Get the project chat, the coordinator conversation above the project's sessions, creating it the first time"
+      }
+    },
     "/api/v1/projects/{id}/instructions": {
       "get": {
         "operationId": "getApiV1ProjectsIdInstructions",
@@ -2722,6 +2820,53 @@
           }
         },
         "summary": "List every version of a project's instructions"
+      }
+    },
+    "/api/v1/projects/{id}/reports": {
+      "get": {
+        "operationId": "getApiV1ProjectsIdReports",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Keep only the newest this many (default 50)",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportListResponse"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Error"
+          }
+        },
+        "summary": "List the session updates queued for the project chat"
       }
     },
     "/api/v1/quota": {

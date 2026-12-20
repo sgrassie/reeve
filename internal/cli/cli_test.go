@@ -664,3 +664,34 @@ func TestInstructionsShowEditAndHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestChatTalksToTheProjectCoordinator(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+
+	// With no message it prints the chat and its recent session updates.
+	if err := f.app.Run(ctx, []string{"chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.out.String(); !strings.Contains(out, "Project chat") || !strings.Contains(out, "No session updates") {
+		t.Fatalf("chat output = %q", out)
+	}
+	if _, err := f.st.CreateReport(ctx, &store.SessionReport{SessionID: f.session.ID, Kind: store.ReportTurnFinished, Summary: "Tests pass."}); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"chat"}); err != nil {
+		t.Fatal(err)
+	}
+	if out := f.out.String(); !strings.Contains(out, "CLI") || !strings.Contains(out, "Tests pass.") {
+		t.Fatalf("chat updates = %q", out)
+	}
+
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"chat", "--wait", "what is going on?"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "what is going on?") {
+		t.Fatalf("chat reply = %q", f.out)
+	}
+}

@@ -400,6 +400,10 @@ export interface RenderTemplateResponse {
   prompt: string
 }
 
+export interface ReportListResponse {
+  reports: SessionReport[]
+}
+
 export interface ResolveSessionRequest {
   resolved: boolean
 }
@@ -463,6 +467,7 @@ export interface Session {
   parent_session_id?: string
   fork_checkpoint_id?: string
   fork_workspace_id?: string
+  kind?: string
   created_at: string
   updated_at: string
 }
@@ -475,6 +480,18 @@ export interface SessionDetailResponse {
 
 export interface SessionListResponse {
   sessions: Session[]
+}
+
+export interface SessionReport {
+  id: string
+  project_id: string
+  session_id: string
+  session_title: string
+  kind: string
+  run_id?: string
+  summary: string
+  created_at: string
+  delivered_at?: string
 }
 
 export interface SessionResponse {

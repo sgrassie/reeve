@@ -71,7 +71,7 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 		}
 		defer os.Remove(tmpFile)
 		args = append(args, "--mcp-config", tmpFile)
-		args = append(args, "--allowedTools", strings.Join(ClaudeAllowedTools(req.Role, req.MergeNeedsApproval), ","))
+		args = append(args, "--allowedTools", strings.Join(ClaudeAllowedTools(req.Role, req.MergeNeedsApproval, req.ProjectCoordinator), ","))
 	}
 	args = append(args, a.cfg.ExtraArgs...)
 	args = append(args, req.ExtraArgs...)
@@ -241,7 +241,7 @@ func asInt64(v any) int64 {
 
 // allowedReeveMCPTools returns the bare tool names on the scoped reeve MCP
 // server that an adapter should pre-allow for the given role.
-func allowedReeveMCPTools(role string, mergeNeedsApproval bool) []string {
+func allowedReeveMCPTools(role string, mergeNeedsApproval, projectCoordinator bool) []string {
 	names := []string{
 		"model_list", "model_complete", "model_map",
 		"memory_search", "memory_get", "memory_list", "memory_put",
@@ -260,6 +260,9 @@ func allowedReeveMCPTools(role string, mergeNeedsApproval bool) []string {
 			// the TUI or Web UI is what lands it on the base branch.
 			names = append(names, "workspace_merge")
 		}
+		if projectCoordinator {
+			names = append(names, "project_list_sessions", "project_read_session", "project_start_session", "project_message_session")
+		}
 	}
 	return names
 }
@@ -268,8 +271,8 @@ func allowedReeveMCPTools(role string, mergeNeedsApproval bool) []string {
 // server for the given role. It must match the tools the scoped MCP server
 // registers for that role, less ClaudeWithheldTools; a test in
 // internal/mcpserver enforces this.
-func ClaudeAllowedTools(role string, mergeNeedsApproval bool) []string {
-	names := allowedReeveMCPTools(role, mergeNeedsApproval)
+func ClaudeAllowedTools(role string, mergeNeedsApproval, projectCoordinator bool) []string {
+	names := allowedReeveMCPTools(role, mergeNeedsApproval, projectCoordinator)
 	out := make([]string, len(names))
 	for i, n := range names {
 		out[i] = "mcp__reeve__" + n
