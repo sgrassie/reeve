@@ -81,15 +81,17 @@ type Checkpoint struct {
 }
 
 type Session struct {
-	ID                string    `json:"id"`
-	ProjectID         string    `json:"project_id"`
-	Title             string    `json:"title"`
-	OrchestratorAgent string    `json:"orchestrator_agent"`
-	OrchestratorModel string    `json:"orchestrator_model,omitempty"`
-	OrchestratorExtID string    `json:"orchestrator_ext_id,omitempty"`
-	Status            string    `json:"status"`
-	CreatedAt         time.Time `json:"created_at"`
-	UpdatedAt         time.Time `json:"updated_at"`
+	ID                string `json:"id"`
+	ProjectID         string `json:"project_id"`
+	Title             string `json:"title"`
+	OrchestratorAgent string `json:"orchestrator_agent"`
+	OrchestratorModel string `json:"orchestrator_model,omitempty"`
+	OrchestratorExtID string `json:"orchestrator_ext_id,omitempty"`
+	Status            string `json:"status"`
+	// Resolved is set by the user when the session needs nothing more.
+	Resolved  bool      `json:"resolved"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type Run struct {

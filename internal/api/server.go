@@ -463,6 +463,19 @@ func (s *Server) handleSwitchOrchestrator(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
 }
 
+func (s *Server) handleResolveSession(w http.ResponseWriter, r *http.Request) {
+	var body ResolveSessionRequest
+	if !decodeJSON(w, r, &body, false) {
+		return
+	}
+	sess, err := s.coord.ResolveSession(r.Context(), r.PathValue("id"), body.Resolved)
+	if err != nil {
+		writeStoreErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, SessionResponse{Session: sess})
+}
+
 // handleListRuns lists runs across all sessions. Only status=active (queued or
 // running) is supported, so the listing stays small.
 func (s *Server) handleListRuns(w http.ResponseWriter, r *http.Request) {

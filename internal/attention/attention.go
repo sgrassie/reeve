@@ -27,10 +27,28 @@ const (
 // order fixes the order reasons are listed in.
 var order = []Reason{PendingMerge, RunFailed, RateLimited, DraftMemory}
 
+// State is the overview bucket a session sits in. Projects carry no state.
+type State string
+
+const (
+	// StateWaitingOnYou: the session cannot move on without the user.
+	StateWaitingOnYou State = "waiting_on_you"
+	// StateReadyForReview: work is finished and waits for the user's review.
+	StateReadyForReview State = "ready_for_review"
+	// StateWorking: an orchestrator or worker run is queued or running.
+	StateWorking State = "working"
+	// StateResolved: the user marked the session as needing nothing more.
+	StateResolved State = "resolved"
+	// StateIdle: none of the above.
+	StateIdle State = "idle"
+)
+
 // Status is the attention state of one session or project.
 type Status struct {
 	NeedsAttention bool     `json:"needs_attention"`
 	Reasons        []Reason `json:"reasons"`
+	// State is set for sessions only.
+	State State `json:"state,omitempty"`
 }
 
 // Snapshot is the attention state of every session and project, keyed by ID.
@@ -50,7 +68,7 @@ func equalStatuses(a, b map[string]Status) bool {
 	}
 	for id, st := range a {
 		other, ok := b[id]
-		if !ok || !slices.Equal(st.Reasons, other.Reasons) {
+		if !ok || st.State != other.State || !slices.Equal(st.Reasons, other.Reasons) {
 			return false
 		}
 	}
@@ -130,7 +148,37 @@ func Derive(in Inputs) Snapshot {
 		}
 	}
 
-	return Snapshot{Sessions: toStatuses(sessionReasons), Projects: toStatuses(projectReasons)}
+	sessions := toStatuses(sessionReasons)
+	for _, sess := range in.Sessions {
+		st := sessions[sess.ID]
+		st.State = sessionState(st.Reasons, active(runsBySession[sess.ID]), sess.Resolved)
+		sessions[sess.ID] = st
+	}
+	return Snapshot{Sessions: sessions, Projects: toStatuses(projectReasons)}
+}
+
+// sessionState picks the overview bucket. The first match wins, so the user
+// sees what needs them before what merely moves.
+func sessionState(reasons []Reason, working, resolved bool) State {
+	switch {
+	case slices.Contains(reasons, RunFailed) || slices.Contains(reasons, RateLimited):
+		return StateWaitingOnYou
+	case slices.Contains(reasons, PendingMerge):
+		return StateReadyForReview
+	case working:
+		return StateWorking
+	case resolved:
+		return StateResolved
+	default:
+		return StateIdle
+	}
+}
+
+// active reports whether any of the runs is queued or running.
+func active(runs []*store.Run) bool {
+	return slices.ContainsFunc(runs, func(r *store.Run) bool {
+		return r.Status == store.RunQueued || r.Status == store.RunRunning
+	})
 }
 
 // latestTurnFailed reports whether the session's latest orchestrator turn

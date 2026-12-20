@@ -123,8 +123,12 @@ reeve attach run_123456789abc           # Resume a worker's conversation in its 
 These commands drive a running `reeved` over its HTTP/SSE API, so they suit shell scripts, git hooks and other automation. They never start a daemon: run `reeve daemon` (or `reeve web`) first. Each one accepts `--json` for stable, machine-readable output.
 
 ```sh
-# Sessions, active runs, locked worktrees and pending merges for the current project (--all for every project)
+# Sessions with their state, active runs, locked worktrees and pending merges for the current project (--all for every project)
 reeve ls --json
+
+# Mark a session resolved, or reopen it
+reeve session resolve ses_123
+reeve session reopen ses_123
 
 # Stream live events until interrupted; --json prints one event envelope per line
 reeve events --session ses_123 --json
@@ -143,7 +147,8 @@ reeve wait run_123 --timeout 5m
 
 | `--json` output | Shape |
 | --- | --- |
-| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}` |
+| `ls` | `{"sessions": [...], "active_runs": [...], "locked_worktrees": [...], "pending_merges": [...]}`; each session has a `state`: `waiting_on_you`, `ready_for_review`, `working`, `resolved` or `idle` |
+| `session resolve`, `session reopen` | The session object |
 | `events` | One `{"type", "session_id", "run_id", "seq", "payload", "timestamp"}` envelope per line |
 | `prompt` | The run object; with `--wait`, the finished run |
 | `run read` | The run object; with `--events`, an array of `run_events` rows |
@@ -165,7 +170,7 @@ Ctrl-C goes to the shell or CLI, not to Reeve. If the terminal closes or Reeve r
 
 Commands run inside a Reeve worktree act on the worktree's project.
 
-Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists the sessions that need attention and why (the header shows `⚑ n` while any do), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`).
+Inside the TUI: `Ctrl+O` opens the orchestrator switcher, `Ctrl+G` lists sessions grouped by state, waiting on you, ready for review and working, with the reasons (the header shows `⚑ n` while any need attention), `Ctrl+B` toggles the side drawer, `Tab` moves focus between the prompt and drawer (`1` Worktrees, `2` Memory, `3` Quotas), and `/help` lists the slash commands (`/orchestrator`, `/handoff`, `/diff`, `/memory`, `/merge`, `/quota probe`, `/quota calibrate`, `/resolve`, `/reopen`).
 
 In the switcher, select an agent and press Enter to edit its model. Press Tab to cycle configured model choices, type a custom ID, or clear the field to use the default. Enter applies the selection. You can also use `/orchestrator claude claude-fable-5-2` or `/orchestrator codex gpt-6.3-astra`.
 
@@ -173,7 +178,7 @@ In the Web UI, use the picker below the prompt to select an orchestrator and a C
 
 Use the workspace checkpoint history in the Web UI to save a snapshot, inspect saved snapshots and compare a selected checkpoint with another checkpoint or the live worktree. Saving requires an unlocked workspace. Comparisons are read-only. The daemon accepts `POST /api/v1/workspaces/{id}/checkpoints` with an optional `summary`, and exposes comparisons at `GET /api/v1/workspaces/{id}/checkpoints/diff?from={checkpoint_id}&to={checkpoint_id}`. Omit `to` to compare with the live worktree.
 
-In the Web UI, a dot marks each session that needs attention and the flag button in the top bar counts them. Click it or press `Alt+A` (`Option+A`) to jump to the next one, moving to another project when this one has none left. The bell button turns on browser notifications, which fire when a session newly needs attention or a turn finishes, unless you are already looking at that session. The browser remembers the choice.
+In the Web UI, a dot shows each session's state: amber when it is waiting on you (a failed run or a quota limit), green when it is ready for review (a merge awaits approval), a pulsing dot while it is working, and a ring once you have resolved it. **Resolve** in the conversation header marks a session as needing nothing more, and sending it a new prompt reopens it. The flag button in the top bar counts them. Click it or press `Alt+A` (`Option+A`) to jump to the next one, moving to another project when this one has none left. The bell button turns on browser notifications, which fire when a session newly needs attention or a turn finishes, unless you are already looking at that session. The browser remembers the choice.
 
 The daemon derives a needs-attention state for every session and project at `GET /api/v1/attention`, and pushes the same snapshot as an `attention.changed` SSE event whenever it changes. Reasons are `pending_merge` (a merge waits for approval), `run_failed` (the latest turn failed, or a worker it started failed after the turn ended; cleared by the next prompt), `rate_limited` (the orchestrator's quota pool is rate limited or used up) and, for projects only, `draft_memory` (draft entries wait for promotion).
 

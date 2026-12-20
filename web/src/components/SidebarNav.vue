@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue'
 import { agentName, readPreference, savePreference } from '../chat'
 import { isProjectExpanded, parseExpanded, pruneExpanded } from '../sidebarTree'
-import { attentionSummary, type AttentionSnapshot } from '../attention'
+import { sessionIndicator, type AttentionSnapshot } from '../attention'
 import type { Project, Session } from '../types'
 import AppIcon from './AppIcon.vue'
 
@@ -35,6 +35,10 @@ const emit = defineEmits<{
 
 const PREFERENCE = 'sidebar-expanded-projects'
 const explicit = ref<Readonly<Record<string, boolean>>>(parseExpanded(readPreference<unknown>(PREFERENCE, {})))
+
+function indicator(sessionId: string) {
+  return sessionIndicator(props.attention?.sessions[sessionId])
+}
 
 function expanded(project: Project): boolean {
   return isProjectExpanded(explicit.value, project.id, props.activeProjectId)
@@ -135,9 +139,8 @@ function createIn(project: Project) {
               >
                 <span class="session-title">{{ s.title }}</span>
                 <span
-                  v-if="attention?.sessions[s.id]?.needs_attention" class="attention-dot" role="img"
-                  :aria-label="'Needs attention: ' + attentionSummary(attention.sessions[s.id])"
-                  :title="attentionSummary(attention.sessions[s.id])"
+                  v-if="indicator(s.id)" class="state-dot" :data-state="indicator(s.id)!.state" role="img"
+                  :aria-label="indicator(s.id)!.label" :title="indicator(s.id)!.label"
                 />
                 <span class="session-agent">{{ agentName(s.orchestrator_agent) }}</span>
               </button>
@@ -179,7 +182,15 @@ function createIn(project: Project) {
 .session-btn { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; gap: 0; color: var(--text-muted); padding: 5px 8px; }
 .session-btn .session-agent { grid-column: 1; }
 .attention-dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; background: var(--amber); }
-.session-btn .attention-dot { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+/* Session state markers: amber needs you, green waits for review, a pulsing
+   primary dot is working, a hollow ring is resolved. */
+.state-dot { grid-column: 2; grid-row: 1 / span 2; align-self: center; flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; box-sizing: border-box; }
+.state-dot[data-state=waiting_on_you] { background: var(--amber); }
+.state-dot[data-state=ready_for_review] { background: var(--green); }
+.state-dot[data-state=working] { background: var(--primary); animation: state-pulse 1.4s ease-in-out infinite; }
+.state-dot[data-state=resolved] { border: 1.5px solid var(--text-muted); }
+@keyframes state-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .state-dot[data-state=working] { animation: none; } }
 .project-dot { margin-left: auto; }
 .session-title { font-size: 13px; }
 .session-agent { color: var(--text-muted); font-size: 11px; }

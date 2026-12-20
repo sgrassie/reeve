@@ -31,6 +31,7 @@ const emit = defineEmits<{
   sent: [run: Run]
   notify: [text: string, kind?: 'info' | 'error']
   switchOrchestrator: [agent: string, model: string]
+  resolve: [resolved: boolean]
   openProject: []
 }>()
 
@@ -311,6 +312,11 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
           </div>
         </div>
         <div class="chat-tools">
+          <button
+            v-if="session" type="button" class="resolve-button"
+            :title="session.resolved ? 'Reopen this conversation' : 'Mark this conversation resolved: it needs nothing more from you'"
+            @click="emit('resolve', !session.resolved)"
+          >{{ session.resolved ? 'Reopen' : 'Resolve' }}</button>
           <button type="button" class="icon-button" title="Refresh conversation" aria-label="Refresh conversation" :disabled="!session" @click="emit('refresh')">
             <AppIcon name="refresh" :size="17" />
           </button>
@@ -518,6 +524,7 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 </template>
 
 <style scoped>
+.resolve-button { padding: 4px 10px; font-size: 12.5px; color: var(--text-muted); }
 .console { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-height: 0; }
 .console.inspector-open { grid-template-columns: minmax(0, 1fr) 267px; }
 .chat { min-width: 0; min-height: 0; display: flex; flex-direction: column; }

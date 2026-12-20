@@ -70,6 +70,7 @@ func (s *Server) apiRoutes() []route {
 		r("GET", "/api/v1/sessions/{id}", "Get a session and its runs", nil, typeOf[SessionDetailResponse](), s.handleGetSession),
 		r("POST", "/api/v1/sessions/{id}/recommend", "Recommend agents for a task", typeOf[PromptRequest](), typeOf[coordinator.Recommendation](), s.handleRecommend),
 		r("POST", "/api/v1/sessions/{id}/prompt", "Send a prompt to the orchestrator and wait for the run", typeOf[PromptRequest](), typeOf[RunResponse](), s.handleSendPrompt),
+		r("POST", "/api/v1/sessions/{id}/resolve", "Mark a session resolved, or reopen it", typeOf[ResolveSessionRequest](), typeOf[SessionResponse](), s.handleResolveSession),
 		r("POST", "/api/v1/sessions/{id}/orchestrator", "Switch a session's orchestrator", typeOf[SwitchOrchestratorRequest](), typeOf[SessionResponse](), s.handleSwitchOrchestrator),
 
 		// Runs.

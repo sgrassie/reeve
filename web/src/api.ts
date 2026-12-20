@@ -40,6 +40,7 @@ import type {
   SessionResponse,
   SetActiveProjectRequest,
   SetActiveProjectResponse,
+  ResolveSessionRequest,
   SwitchOrchestratorRequest,
   TemplateListResponse,
   WorkspaceDiffResponse,
@@ -156,6 +157,11 @@ export const api = {
     req<SessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/orchestrator`, {
       method: 'POST',
       body: body<SwitchOrchestratorRequest>({ agent, model }),
+    }).then((r) => r.session),
+  resolveSession: (sessionId: string, resolved: boolean) =>
+    req<SessionResponse>(`/api/v1/sessions/${encodeURIComponent(sessionId)}/resolve`, {
+      method: 'POST',
+      body: body<ResolveSessionRequest>({ resolved }),
     }).then((r) => r.session),
   cancelRun: (runId: string) =>
     req<CancelRunResponse>(`/api/v1/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
