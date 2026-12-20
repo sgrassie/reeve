@@ -15,6 +15,8 @@ import type {
 import { askConfirm } from '../composables/useConfirm'
 import AppIcon from './AppIcon.vue'
 import ChatActivity from './ChatActivity.vue'
+import WaitingPanel from './WaitingPanel.vue'
+import { waitingOn } from '../waiting'
 import ChatText from './ChatText.vue'
 import OrchestratorPicker from './OrchestratorPicker.vue'
 
@@ -192,6 +194,30 @@ async function applyTemplate(ev: Event) {
 }
 
 const turns = computed(() => buildThread(props.runs, props.runEvents))
+
+// While an orchestrator blocks on workers, show what they are doing. A clock
+// ticks only while something is waiting, to keep the elapsed times current.
+const now = ref(Date.now())
+const waiting = computed(() => {
+  const out: Record<string, ReturnType<typeof waitingOn>> = {}
+  for (const turn of turns.value) {
+    const workers = waitingOn(turn, now.value)
+    if (workers.length) out[turn.id] = workers
+  }
+  return out
+})
+let clock: ReturnType<typeof setInterval> | undefined
+watch(() => Object.keys(waiting.value).length > 0, (any) => {
+  if (any && !clock) clock = setInterval(() => { now.value = Date.now() }, 1000)
+  if (!any && clock) { clearInterval(clock); clock = undefined }
+}, { immediate: true })
+onBeforeUnmount(() => { if (clock) clearInterval(clock) })
+
+function revealRun(runId: string) {
+  const el = document.getElementById('run-' + runId)
+  if (el instanceof HTMLDetailsElement) el.open = true
+  el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
 const delegates = computed(() => props.runs.filter(run => run.role !== 'orchestrator').slice().reverse())
 const activeDelegates = computed(() => delegates.value.filter(run => isRunning(run.status)).length)
 
@@ -462,8 +488,9 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
                   <span class="run-status" :data-status="run.status">{{ run.status }}</span>
                 </div>
                 <ChatActivity v-for="part in run.parts" :key="part.id" :part="part" />
+                <WaitingPanel v-if="waiting[run.id]" :workers="waiting[run.id]" @reveal="revealRun" />
                 <p v-if="run.error_text" class="run-error">{{ run.error_text }}</p>
-                <p v-else-if="isRunning(run.status) && run.parts.at(-1)?.kind !== 'thinking'" class="working" role="status">{{ run.parts.length ? 'Working…' : 'Thinking…' }}</p>
+                <p v-else-if="isRunning(run.status) && !waiting[run.id] && run.parts.at(-1)?.kind !== 'thinking'" class="working" role="status">{{ run.parts.length ? 'Working…' : 'Thinking…' }}</p>
               </div>
             </article>
             <ChatActivity v-else :part="{ kind: 'child', id: run.id, run }" />

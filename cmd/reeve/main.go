@@ -223,6 +223,7 @@ func cmdTUI(cfg *config.Config, cwd string, args []string) error {
 		coord.StartAttentionWatcher(probeLoopCtx, 250*time.Millisecond, 30*time.Second)
 		coord.SetGitHub(daemonGitHub(cfg))
 		coord.StartPRWatcher(probeLoopCtx, cfg.GitHub.PollInterval())
+		coord.StartRunLog(probeLoopCtx)
 		httpSrv := &http.Server{
 			Handler:           newAPIHandler(cfg, coord, cwd, token),
 			ReadHeaderTimeout: 10 * time.Second,
@@ -329,6 +330,7 @@ func runDaemon(cfg *config.Config, coord *coordinator.Coordinator, cwd string, o
 	coord.StartAttentionWatcher(ctx, 250*time.Millisecond, 30*time.Second)
 	coord.SetGitHub(daemonGitHub(cfg))
 	coord.StartPRWatcher(ctx, cfg.GitHub.PollInterval())
+	coord.StartRunLog(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
