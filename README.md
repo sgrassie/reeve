@@ -56,6 +56,8 @@ gh = "gh"               # path to the gh CLI
 poll_interval = "2m"    # at least 30s
 ```
 
+While an orchestrator waits on its workers (with `fleet_wait`, or a synchronous `fleet_delegate`), the Web UI shows a "Waiting on" panel under its turn naming each worker, its latest step and how long it has run, with a link to open that worker's run. The daemon log records every run's status changes, tool calls (by name only, never their arguments) and errors.
+
 The orchestrator can also post a progress checklist with `update_checklist`. Each call replaces the session's checklist. It shows at the top of the Web UI's Run inspector, as `☑ 2/5 <current step>` in the TUI header (`/progress` prints all of it), and after the session's title in `reeve ls`.
 
 Authority is enforced per run rather than trusted to LLM arguments. Each spawned run receives a short-lived MCP URL token (`/mcp/<run_token>`), and the daemon resolves `(agent, run_id, workspace_id, role)` server-side. Only orchestrator tokens see `fleet_*`, `memory_promote`, and write workspace tools; worker tokens see `memory_*`, `model_*`, and read-only diffs.
