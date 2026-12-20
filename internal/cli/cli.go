@@ -58,6 +58,7 @@ type Daemon interface {
 	ListDecisions(ctx context.Context, projectID, status string) ([]*store.Decision, error)
 	AnswerDecision(ctx context.Context, decisionID string, option int) (*store.Decision, error)
 	Attention(ctx context.Context) (attention.Snapshot, error)
+	Checklist(ctx context.Context, sessionID string) (*store.Checklist, error)
 	ListTemplates(ctx context.Context, projectID string) ([]config.NamedTemplate, error)
 	RenderTemplate(ctx context.Context, projectID, name, extra, workspaceName string) (string, error)
 }

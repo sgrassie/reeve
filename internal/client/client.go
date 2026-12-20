@@ -141,6 +141,17 @@ func (c *Client) GetSession(ctx context.Context, sessionID string) (*store.Sessi
 	return out.Session, out.Runs, nil
 }
 
+// Checklist returns a session's progress checklist, or nil when it has none.
+func (c *Client) Checklist(ctx context.Context, sessionID string) (*store.Checklist, error) {
+	var out struct {
+		Checklist *store.Checklist `json:"checklist"`
+	}
+	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/sessions/"+url.PathEscape(sessionID), nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Checklist, nil
+}
+
 func (c *Client) SendPrompt(ctx context.Context, sessionID, prompt string) (*store.Run, error) {
 	var out struct {
 		Run *store.Run `json:"run"`

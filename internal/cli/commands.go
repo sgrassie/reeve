@@ -32,6 +32,8 @@ type Listing struct {
 type ListedSession struct {
 	*store.Session
 	State attention.State `json:"state"`
+	// Checklist is the orchestrator's latest progress checklist, if any.
+	Checklist *store.Checklist `json:"checklist,omitempty"`
 }
 
 func writeJSON(w io.Writer, v any) error {
@@ -82,7 +84,11 @@ func (a *App) ls(ctx context.Context, args []string) error {
 		}
 		for _, s := range sessions {
 			inScope[s.ID] = true
-			listing.Sessions = append(listing.Sessions, &ListedSession{Session: s, State: sessionState(snap, s)})
+			checklist, err := a.Daemon.Checklist(ctx, s.ID)
+			if err != nil {
+				return err
+			}
+			listing.Sessions = append(listing.Sessions, &ListedSession{Session: s, State: sessionState(snap, s), Checklist: checklist})
 		}
 		workspaces, err := a.Daemon.ListWorkspaces(ctx, proj.ID)
 		if err != nil {
@@ -132,6 +138,19 @@ func sessionState(snap attention.Snapshot, s *store.Session) attention.State {
 	return attention.StateIdle
 }
 
+// progressLabel is " [done/total current step]", or "" without a checklist.
+func progressLabel(c *store.Checklist) string {
+	if c == nil {
+		return ""
+	}
+	done, total := c.Progress()
+	label := fmt.Sprintf("%d/%d", done, total)
+	if cur := c.Current(); cur != "" {
+		label += " " + cur
+	}
+	return " [" + label + "]"
+}
+
 // projectForDir returns the project whose root contains dir, preferring the
 // deepest root.
 func projectForDir(projects []*store.Project, dir string) *store.Project {
@@ -168,7 +187,7 @@ func writeListing(w io.Writer, l Listing) error {
 		if s.OrchestratorModel != "" {
 			orch += "/" + s.OrchestratorModel
 		}
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\n", s.ID, s.State, orch, s.Title)
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s%s\n", s.ID, s.State, orch, s.Title, progressLabel(s.Checklist))
 	}
 	fmt.Fprintln(tw, "\nACTIVE RUNS")
 	if len(l.ActiveRuns) == 0 {

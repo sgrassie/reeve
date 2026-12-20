@@ -376,6 +376,33 @@ func TestDecideAnswersAndLsListsOpenDecisions(t *testing.T) {
 	}
 }
 
+func TestLsShowsChecklistProgress(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	if _, err := f.st.PutChecklist(ctx, &store.Checklist{SessionID: f.session.ID, Title: "Fix login", Steps: []store.ChecklistStep{
+		{Text: "Reproduce", Status: store.StepDone}, {Text: "Write the fix", Status: store.StepActive}, {Text: "Test", Status: store.StepPending},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Run(ctx, []string{"ls", "--json"}); err != nil {
+		t.Fatal(err)
+	}
+	var listing Listing
+	if err := json.Unmarshal(f.out.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if c := listing.Sessions[0].Checklist; c == nil || c.Title != "Fix login" {
+		t.Fatalf("checklist = %+v", c)
+	}
+	f.out.Reset()
+	if err := f.app.Run(ctx, []string{"ls"}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.out.String(), "[1/3 Write the fix]") {
+		t.Fatalf("text ls:\n%s", f.out)
+	}
+}
+
 func TestLsOutsideAProjectNeedsAll(t *testing.T) {
 	f := newFixture(t)
 	f.app.Cwd = t.TempDir()
