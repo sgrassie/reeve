@@ -111,6 +111,19 @@ func (m *Manager) EnsureProject(ctx context.Context, dir, defaultOrch string) (*
 
 // CreateWorktree creates a new git worktree and branch for the project.
 func (m *Manager) CreateWorktree(ctx context.Context, proj *store.Project, name string) (*store.Workspace, error) {
+	return m.createWorktree(ctx, proj, name, "")
+}
+
+// CreateWorktreeFromCheckpoint creates a worktree whose files are exactly
+// the checkpoint's snapshot, on a new branch based at the checkpoint commit.
+func (m *Manager) CreateWorktreeFromCheckpoint(ctx context.Context, proj *store.Project, name string, cp *store.Checkpoint) (*store.Workspace, error) {
+	if cp == nil || cp.CommitSHA == "" {
+		return nil, fmt.Errorf("checkpoint has no commit")
+	}
+	return m.createWorktree(ctx, proj, name, cp.CommitSHA)
+}
+
+func (m *Manager) createWorktree(ctx context.Context, proj *store.Project, name, base string) (*store.Workspace, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		name = "wt/" + uuid.NewString()[:8]
@@ -118,7 +131,10 @@ func (m *Manager) CreateWorktree(ctx context.Context, proj *store.Project, name 
 	slug := sanitizeSlug(name)
 	branch := "reeve/" + slug
 
-	baseCommit, err := runGit(ctx, proj.RootPath, nil, "rev-parse", "HEAD")
+	if base == "" {
+		base = "HEAD"
+	}
+	baseCommit, err := runGit(ctx, proj.RootPath, nil, "rev-parse", "--verify", base+"^{commit}")
 	if err != nil {
 		return nil, fmt.Errorf("resolve base commit: %w", err)
 	}

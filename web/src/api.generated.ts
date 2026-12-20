@@ -161,6 +161,16 @@ export interface Fleet {
   quotas: PoolStatus[]
 }
 
+export interface ForkSessionRequest {
+  title?: string
+  checkpoint_id?: string
+}
+
+export interface ForkSessionResponse {
+  session: Session
+  workspace?: Workspace
+}
+
 export interface HandoffRequest {
   session_id: string
   to_agent: string
@@ -434,6 +444,9 @@ export interface Session {
   orchestrator_ext_id?: string
   status: string
   resolved: boolean
+  parent_session_id?: string
+  fork_checkpoint_id?: string
+  fork_workspace_id?: string
   created_at: string
   updated_at: string
 }

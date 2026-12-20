@@ -30,6 +30,8 @@ const props = defineProps<{
   decisions?: Decision[]
   answering?: boolean
   checklist?: Checklist | null
+  parent?: Session | null
+  forking?: boolean
 }>()
 
 const progress = computed(() => checklistView(props.checklist))
@@ -42,6 +44,8 @@ const emit = defineEmits<{
   resolve: [resolved: boolean]
   answer: [decisionId: string, option: number]
   openProject: []
+  fork: []
+  openSession: [session: Session]
 }>()
 
 const userPlatform = navigator.platform
@@ -318,9 +322,21 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
             <span class="connection" :data-connected="connected">
               {{ connected ? 'Live' : session ? 'Connecting…' : 'Offline' }}
             </span>
+            <template v-if="parent">
+              <span class="context-divider" />
+              <span class="fork-origin">
+                {{ session?.fork_checkpoint_id ? 'Forked from' : 'Side quest from' }}
+                <button type="button" class="link-button" :title="`Open ${parent.title}`" @click="emit('openSession', parent)">{{ parent.title }}</button>
+              </span>
+            </template>
           </div>
         </div>
         <div class="chat-tools">
+          <button
+            v-if="session" type="button" class="resolve-button" :disabled="forking"
+            title="Start a side quest: a new conversation for a separate question, so this one stays on track"
+            @click="emit('fork')"
+          >Side quest</button>
           <button
             v-if="session" type="button" class="resolve-button"
             :title="session.resolved ? 'Reopen this conversation' : 'Mark this conversation resolved: it needs nothing more from you'"
@@ -576,6 +592,8 @@ function insertDelegation(kind: 'worker' | 'model', target: string) {
 .chat-heading h1 { font-size: 18px; font-weight: 680; letter-spacing: -0.025em; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-context, .chat-tools { display: flex; align-items: center; gap: 8px; color: var(--text-muted); }
 .chat-context { font-size: 12px; padding-top: 2px; }
+.fork-origin { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-button { border: 0; background: transparent; padding: 0; color: var(--primary); font-size: inherit; text-decoration: underline; cursor: pointer; }
 .context-divider { height: 11px; width: 1px; background: var(--border-strong); }
 .connection { display: inline-flex; align-items: center; gap: 5px; }
 .connection::before { content: ''; width: 5px; height: 5px; background: var(--amber); border-radius: 50%; }

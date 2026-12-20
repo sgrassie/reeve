@@ -738,6 +738,8 @@ Usage:
 Scriptable commands (need a running reeved; all accept --json):
   reeve ls [--all]                          Sessions, active runs, locked worktrees and pending merges
   reeve session resolve|reopen <session_id> Mark a session resolved, or reopen it
+  reeve fork <session_id> [--from <checkpoint_id>] [--title <title>]
+                                             Start a side quest, or fork from a checkpoint into a new worktree
   reeve decide <decision_id> <option>        Answer a question an agent asked (options from 1)
   reeve events [--session <id>] [--run <id>]
                                              Stream live events until interrupted

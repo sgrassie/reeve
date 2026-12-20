@@ -240,6 +240,8 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 				"  /progress                                          Show the orchestrator's progress checklist",
 				"  /decide [<decision_id>] <option>                   Answer a question an agent asked (options from 1)",
 				"  /resolve | /reopen                                 Mark this session resolved, or reopen it",
+				"  /btw <title...>                                    Start a side quest session for a separate question",
+				"  /fork <checkpoint_id> [title...]                   Start a session in a new worktree from a checkpoint",
 				"  /refresh                                           Reload state from daemon",
 			}, "\n"),
 			Created: time.Now(),
@@ -278,6 +280,21 @@ func (m Model) executeSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			}
 			return actionResultMsg{notice: "Session " + verb}
 		})
+
+	case "/btw":
+		title := strings.Join(fields[1:], " ")
+		if title == "" {
+			m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /btw <title...>", Created: time.Now()})
+			return m, nil
+		}
+		return m.withOp("start side quest", m.forkCmd(title, ""))
+
+	case "/fork":
+		if len(fields) < 2 {
+			m.appendTranscript(transcriptItem{Role: "error", Text: "Usage: /fork <checkpoint_id> [title...]", Created: time.Now()})
+			return m, nil
+		}
+		return m.withOp("fork session", m.forkCmd(strings.Join(fields[2:], " "), fields[1]))
 
 	case "/refresh":
 		m.statusMsg = "Refreshing state..."
@@ -417,4 +434,20 @@ func newProgram(ctx context.Context, m tea.Model, opts ...tea.ProgramOption) *te
 	// Mouse reporting is deliberately left off so the terminal's native text
 	// selection and copy keep working.
 	return tea.NewProgram(m, append([]tea.ProgramOption{tea.WithAltScreen(), tea.WithContext(ctx)}, opts...)...)
+}
+
+// forkCmd starts a session linked to this one: a side quest without a
+// checkpoint, or a fork in a new worktree with one. The TUI stays on this
+// session, so the notice says how to open the new one.
+func (m Model) forkCmd(title, checkpointID string) func() tea.Msg {
+	return func() tea.Msg {
+		sess, ws, err := m.cl.ForkSession(m.ctx, m.session.ID, title, checkpointID)
+		if err != nil {
+			return actionResultMsg{err: err}
+		}
+		if ws == nil {
+			return actionResultMsg{notice: fmt.Sprintf("Started side quest %s %q. Open it in the Web UI.", sess.ID, sess.Title), refresh: true}
+		}
+		return actionResultMsg{notice: fmt.Sprintf("Forked %s %q in worktree %s. Open it in the Web UI.", sess.ID, sess.Title, ws.Name), refresh: true}
+	}
 }

@@ -243,3 +243,9 @@ CREATE TABLE IF NOT EXISTS checklists (
     updated_at TEXT NOT NULL
 );
 `
+
+const schemaV9 = `
+ALTER TABLE sessions ADD COLUMN parent_session_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN fork_checkpoint_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE sessions ADD COLUMN fork_workspace_id TEXT NOT NULL DEFAULT '';
+`

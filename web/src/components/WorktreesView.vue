@@ -11,11 +11,13 @@ const props = defineProps<{
   merges: PendingMerge[]
   agents: AgentHealth[]
   liveEvents: SSEEnvelope[]
+  forking?: boolean
 }>()
 
 const emit = defineEmits<{
   refresh: []
   notify: [text: string, kind?: 'info' | 'error']
+  fork: [checkpointId: string]
 }>()
 
 const selectedID = ref('')
@@ -434,7 +436,7 @@ async function rollbackWorkspace() {
             <p v-else-if="loadingCheckpoints && !checkpoints.length" class="muted" role="status">Loading checkpoints…</p>
             <p v-else-if="!checkpoints.length" class="muted">No checkpoints recorded for this worktree.</p>
             <ol v-if="checkpoints.length" class="checkpoint-list">
-              <li v-for="cp in checkpoints" :key="cp.id">
+              <li v-for="cp in checkpoints" :key="cp.id" class="checkpoint-row">
                 <button type="button" :aria-pressed="diffFrom === cp.id" @click="selectCheckpoint(cp.id)">
                   <span class="checkpoint-summary">{{ cp.summary || cp.id }}</span>
                   <span class="checkpoint-meta muted">
@@ -442,6 +444,12 @@ async function rollbackWorkspace() {
                     <time :datetime="cp.created_at">{{ formatCheckpointDate(cp.created_at) }}</time>
                   </span>
                 </button>
+                <button
+                  v-if="session" type="button" class="fork-button" :disabled="forking"
+                  :title="`Start a new conversation in a new worktree holding this checkpoint's files`"
+                  :aria-label="`Fork from checkpoint ${cp.summary || cp.id}`"
+                  @click="emit('fork', cp.id)"
+                >Fork</button>
               </li>
             </ol>
             <button v-if="checkpointError" type="button" @click="loadCheckpoints">Retry loading checkpoints</button>
@@ -577,6 +585,19 @@ h3 {
 }
 .checkpoint-list button:hover {
   border-color: var(--primary);
+}
+.checkpoint-row {
+  display: flex;
+  gap: 6px;
+  align-items: stretch;
+}
+.checkpoint-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+}
+.fork-button {
+  flex-shrink: 0;
+  font-size: 12px;
 }
 .checkpoint-summary {
   display: block;

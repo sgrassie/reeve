@@ -132,3 +132,24 @@ test('forEachLimited processes everything without exceeding the limit', async ()
   assert.deepEqual(done.sort(), [1, 2, 3, 4, 5, 6, 7])
   await forEachLimited([], 4, async () => assert.fail('no items'))
 })
+
+test('nests forks and side quests under their parent, newest first', async () => {
+  const { nestForks } = await import('../src/sidebarTree.ts')
+  const parent = conv('parent', '2026-01-01T00:00:00Z')
+  const other = conv('other', '2026-01-03T00:00:00Z')
+  const older = { ...conv('older-kid', '2026-01-02T00:00:00Z'), parent_session_id: 'parent' }
+  const newer = { ...conv('newer-kid', '2026-01-04T00:00:00Z'), parent_session_id: 'parent' }
+  const grandkid = { ...conv('grandkid', '2026-01-05T00:00:00Z'), parent_session_id: 'older-kid' }
+  const orphan = { ...conv('orphan', '2026-01-06T00:00:00Z'), parent_session_id: 'gone' }
+  const rows = nestForks(sortConversations([parent, other, older, newer, grandkid, orphan]))
+  assert.deepEqual(rows.map(r => [r.session.id, r.depth]), [
+    ['orphan', 0], ['other', 0], ['parent', 0], ['newer-kid', 1], ['older-kid', 1], ['grandkid', 2],
+  ])
+})
+
+test('nestForks survives a parent cycle without dropping sessions', async () => {
+  const { nestForks } = await import('../src/sidebarTree.ts')
+  const a = { ...conv('a', '2026-01-01T00:00:00Z'), parent_session_id: 'b' }
+  const b = { ...conv('b', '2026-01-02T00:00:00Z'), parent_session_id: 'a' }
+  assert.deepEqual(nestForks([b, a]).map(r => r.session.id).sort(), ['a', 'b'])
+})

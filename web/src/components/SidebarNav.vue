@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { agentName, readPreference, savePreference } from '../chat'
-import { isProjectExpanded, parseExpanded, pruneExpanded } from '../sidebarTree'
+import { isProjectExpanded, nestForks, parseExpanded, pruneExpanded } from '../sidebarTree'
 import { sessionIndicator, type AttentionSnapshot } from '../attention'
 import type { Project, Session } from '../types'
 import AppIcon from './AppIcon.vue'
@@ -131,13 +131,13 @@ function createIn(project: Project) {
             </li>
             <li v-else-if="!conversations[project.id]" class="empty">Loading conversations…</li>
             <li v-else-if="!conversations[project.id].length" class="empty">No conversations yet.</li>
-            <li v-for="s in conversations[project.id] || []" :key="s.id">
+            <li v-for="{ session: s, depth } in nestForks(conversations[project.id] || [])" :key="s.id" :style="depth ? { paddingInlineStart: `${Math.min(depth, 3) * 12}px` } : undefined">
               <button
-                type="button" class="session-btn" :class="{ active: activeSessionId === s.id }"
+                type="button" class="session-btn" :class="{ active: activeSessionId === s.id, forked: depth > 0 }"
                 :aria-current="activeSessionId === s.id ? 'true' : undefined" :title="s.title"
                 @click="emit('select-conversation', s)"
               >
-                <span class="session-title">{{ s.title }}</span>
+                <span class="session-title"><span v-if="depth" class="fork-mark" aria-hidden="true">↳ </span>{{ s.title }}</span>
                 <span
                   v-if="indicator(s.id)" class="state-dot" :data-state="indicator(s.id)!.state" role="img"
                   :aria-label="indicator(s.id)!.label" :title="indicator(s.id)!.label"
@@ -193,6 +193,7 @@ function createIn(project: Project) {
 @media (prefers-reduced-motion: reduce) { .state-dot[data-state=working] { animation: none; } }
 .project-dot { margin-left: auto; }
 .session-title { font-size: 13px; }
+.fork-mark { color: var(--text-muted); }
 .session-agent { color: var(--text-muted); font-size: 11px; }
 .empty { margin: 0; padding: 3px 8px; color: var(--text-muted); font-size: 12px; }
 .retry { margin-left: 4px; padding: 1px 7px; font-size: 11px; }

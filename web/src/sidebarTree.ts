@@ -118,3 +118,40 @@ export async function forEachLimited<T>(
   }
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker))
 }
+
+/** A sidebar row: a conversation and how deeply it is nested under the one it was forked from. */
+export interface NestedConversation {
+  session: Session
+  depth: number
+}
+
+/**
+ * Places each fork or side quest straight after the conversation it came from,
+ * one level deeper, keeping the given order among siblings. A conversation whose
+ * parent is not in the list stays at the top level, and a parent cycle cannot
+ * hide anything: whatever the walk misses is appended at the top level.
+ */
+export function nestForks(sessions: readonly Session[]): NestedConversation[] {
+  const ids = new Set(sessions.map(s => s.id))
+  const children = new Map<string, Session[]>()
+  const roots: Session[] = []
+  for (const session of sessions) {
+    const parent = session.parent_session_id
+    if (parent && parent !== session.id && ids.has(parent)) {
+      children.set(parent, [...(children.get(parent) || []), session])
+    } else {
+      roots.push(session)
+    }
+  }
+  const rows: NestedConversation[] = []
+  const seen = new Set<string>()
+  const visit = (session: Session, depth: number) => {
+    if (seen.has(session.id)) return
+    seen.add(session.id)
+    rows.push({ session, depth })
+    for (const child of children.get(session.id) || []) visit(child, depth + 1)
+  }
+  for (const root of roots) visit(root, 0)
+  for (const session of sessions) visit(session, 0)
+  return rows
+}

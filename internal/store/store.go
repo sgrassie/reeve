@@ -123,6 +123,7 @@ func (s *Store) migrate() error {
 		{6, schemaV6},
 		{7, schemaV7},
 		{8, schemaV8},
+		{9, schemaV9},
 	}
 	for _, m := range migrations {
 		var count int
@@ -539,14 +540,14 @@ func (s *Store) CreateSession(ctx context.Context, projectID, title, orchAgent, 
 
 func (s *Store) GetSession(ctx context.Context, id string) (*Session, error) {
 	row := s.db.QueryRowContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id)
 	return scanSession(row)
 }
 
 func (s *Store) ListSessions(ctx context.Context, projectID string) ([]*Session, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, created_at, updated_at
+		`SELECT id, project_id, title, orchestrator_agent, orchestrator_model, orchestrator_ext_id, status, resolved, parent_session_id, fork_checkpoint_id, fork_workspace_id, created_at, updated_at
 		 FROM sessions WHERE project_id = ? ORDER BY updated_at DESC`, projectID)
 	if err != nil {
 		return nil, fmt.Errorf("list sessions: %w", err)
@@ -593,6 +594,20 @@ func (s *Store) UpdateSessionState(ctx context.Context, sessionID, status, extID
 	return err
 }
 
+// SetSessionOrigin records where a fork or side quest came from.
+func (s *Store) SetSessionOrigin(ctx context.Context, sessionID, parentID, checkpointID, workspaceID string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET parent_session_id = ?, fork_checkpoint_id = ?, fork_workspace_id = ? WHERE id = ?`,
+		parentID, checkpointID, workspaceID, sessionID)
+	if err != nil {
+		return fmt.Errorf("set session origin: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetSessionResolved marks a session resolved, or reopens it. It leaves
 // updated_at alone so resolving does not reorder the session list.
 func (s *Store) SetSessionResolved(ctx context.Context, sessionID string, resolved bool) error {
@@ -611,7 +626,7 @@ func (s *Store) SetSessionResolved(ctx context.Context, sessionID string, resolv
 func scanSession(r scanner) (*Session, error) {
 	var sess Session
 	var created, updated string
-	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &created, &updated); err != nil {
+	if err := r.Scan(&sess.ID, &sess.ProjectID, &sess.Title, &sess.OrchestratorAgent, &sess.OrchestratorModel, &sess.OrchestratorExtID, &sess.Status, &sess.Resolved, &sess.ParentSessionID, &sess.ForkCheckpointID, &sess.ForkWorkspaceID, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
