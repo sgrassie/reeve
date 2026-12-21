@@ -298,3 +298,60 @@ echo 'jetski: no output produced — a tool required the "read_file" permission 
 		t.Fatalf("err = %v, want %q", err, want)
 	}
 }
+
+func TestAntigravityDeniedToolWithOutputReportsToOrchestrator(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+cat <<'EOF'
+{"event":"step_update","step_update":{"conversation_id":"c1","state":"ERROR","tool_name":"run_command","tool_info":{"name":"run_command","error":{"type":"TOOL_ERROR","message":"permission check failed for run_command \"git log --format=\\\"%H\\\"\": user denied permission"}}}}
+{"event":"step_update","step_update":{"conversation_id":"c1","state":"ERROR","tool_name":"run_command","tool_info":{"name":"run_command","error":{"type":"TOOL_ERROR","message":"permission check failed for run_command \"git log --format=\\\"%H\\\"\": user denied permission"}}}}
+{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"I could not inspect the commit log."}}
+EOF
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var errEvents []string
+	res, err := NewAntigravity(config.AgentConfig{Binary: binary}).Run(t.Context(), RunRequest{Prompt: "x", SafetyTier: config.SafetyReadOnly}, func(ev StreamEvent) {
+		if ev.Kind == "error" {
+			errEvents = append(errEvents, ev.Text)
+		}
+	})
+	if err != nil {
+		t.Fatalf("a run with output should not fail: %v", err)
+	}
+	want := `agy was denied permission in headless mode: run_command git log --format="%H"`
+	if !strings.HasPrefix(res.FinalOutput, "I could not inspect the commit log.") || !strings.Contains(res.FinalOutput, want) {
+		t.Fatalf("final output should carry the denial for the orchestrator: %q", res.FinalOutput)
+	}
+	if !slices.Contains(errEvents, want) {
+		t.Fatalf("expected formatted denial in error events %q, want %q", errEvents, want)
+	}
+}
+
+func TestWorktreePathsRejectsFilesystemRoot(t *testing.T) {
+	if got := worktreePaths("/"); len(got) != 0 {
+		t.Fatalf("worktreePaths(\"/\") = %v, want nil", got)
+	}
+	if got := agyReadRules("/"); len(got) != 0 {
+		t.Fatalf("agyReadRules(\"/\") = %v, want nil", got)
+	}
+	for _, rule := range claudePermissionRules(config.SafetyWorktreeAuto, "/") {
+		if strings.HasPrefix(rule, "Read(") || strings.HasPrefix(rule, "Edit(") {
+			t.Errorf("root workDir must not produce path rule %q", rule)
+		}
+	}
+}
+
+func TestFormatDenialsDeduplicatesPreservingOrder(t *testing.T) {
+	got := formatDenials("claude", []permissionDenial{
+		{Tool: "Write", Target: "/wt/a.go"},
+		{Tool: "Bash", Target: "go test ./..."},
+		{Tool: "Write", Target: "/wt/a.go"},
+	})
+	want := "claude was denied permission in headless mode: Write /wt/a.go; Bash go test ./..."
+	if got != want {
+		t.Fatalf("formatDenials = %q, want %q", got, want)
+	}
+}

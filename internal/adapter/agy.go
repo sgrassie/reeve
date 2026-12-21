@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -170,6 +171,17 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 			return result, diagErr
 		}
 	}
+	if len(state.deniedTargets) > 0 {
+		msg := formatDenials("agy", state.deniedTargets)
+		if emit != nil {
+			emit(StreamEvent{Kind: "error", Text: msg})
+		}
+		if result.FinalOutput == "" {
+			result.FinalOutput = msg
+		} else {
+			result.FinalOutput += "\n\n" + msg
+		}
+	}
 	return result, err
 }
 
@@ -205,14 +217,18 @@ type agyStreamState struct {
 
 // agyPermissionErrorRe matches the error agy gives a tool step that headless
 // mode refused, such as: permission check failed for read_file "/wt/.git".
-var agyPermissionErrorRe = regexp.MustCompile(`permission check failed for (\S+) "([^"]*)"`)
+var agyPermissionErrorRe = regexp.MustCompile(`permission check failed for (\S+) ("(?:[^"\\]|\\.)*")`)
 
 func (s *agyStreamState) recordDenial(toolName, message string, toolInfo map[string]any) {
 	if s == nil {
 		return
 	}
 	if m := agyPermissionErrorRe.FindStringSubmatch(message); m != nil {
-		s.deniedTargets = append(s.deniedTargets, permissionDenial{Tool: m[1], Target: truncateTarget(m[2])})
+		target, err := strconv.Unquote(m[2])
+		if err != nil {
+			target = strings.Trim(m[2], `"`)
+		}
+		s.deniedTargets = append(s.deniedTargets, permissionDenial{Tool: m[1], Target: truncateTarget(target)})
 		return
 	}
 	if !strings.Contains(strings.ToLower(message), "denied permission") {

@@ -31,11 +31,11 @@ func worktreePaths(dir string) []string {
 		return nil
 	}
 	abs, err := filepath.Abs(dir)
-	if err != nil {
+	if err != nil || filepath.Dir(abs) == abs {
 		return nil
 	}
 	paths := []string{abs}
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != abs {
+	if resolved, err := filepath.EvalSymlinks(abs); err == nil && resolved != abs && filepath.Dir(resolved) != resolved {
 		paths = append(paths, resolved)
 	}
 	return paths
@@ -143,11 +143,17 @@ func (d permissionDenial) String() string {
 }
 
 // formatDenials gives the orchestrator one line naming each refused tool and
-// its path or command.
+// its path or command, deduplicating repeated refusals while preserving order.
 func formatDenials(agent string, denials []permissionDenial) string {
-	parts := make([]string, len(denials))
-	for i, d := range denials {
-		parts[i] = d.String()
+	parts := make([]string, 0, len(denials))
+	seen := make(map[string]struct{}, len(denials))
+	for _, d := range denials {
+		s := d.String()
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		parts = append(parts, s)
 	}
 	return agent + " was denied permission in headless mode: " + strings.Join(parts, "; ")
 }
