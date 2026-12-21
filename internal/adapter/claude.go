@@ -67,8 +67,8 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 	// Scope explicit allow rules to the worktree. A permission mode alone is
 	// not enough: an inherited setting or session can replace it, and a
 	// headless run refuses anything it would have to ask about.
-	if rules := claudePermissionRules(safety, req.WorkDir); len(rules) > 0 {
-		settingsJSON, err := json.Marshal(map[string]any{"permissions": map[string]any{"allow": rules}})
+	if settings := claudeSettings(safety, req.WorkDir); settings != nil {
+		settingsJSON, err := json.Marshal(settings)
 		if err != nil {
 			return nil, fmt.Errorf("marshal claude settings: %w", err)
 		}
@@ -108,14 +108,13 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 		if emit != nil {
 			emit(StreamEvent{Kind: "error", Text: msg})
 		}
-		if err == nil && result.FinalOutput == "" {
-			return result, errors.New(msg)
+		if err != nil {
+			return result, fmt.Errorf("%s (%w)", msg, err)
 		}
 		if result.FinalOutput == "" {
-			result.FinalOutput = msg
-		} else {
-			result.FinalOutput += "\n\n" + msg
+			return result, errors.New(msg)
 		}
+		result.FinalOutput += "\n\n" + msg
 	}
 	return result, err
 }

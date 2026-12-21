@@ -163,23 +163,32 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 	if result.FinalOutput == "" {
 		result.FinalOutput = strings.TrimSpace(textBuf.String())
 	}
-	if err == nil {
+	if len(state.deniedTargets) > 0 {
+		msg := formatDenials("agy", state.deniedTargets)
+		if err != nil {
+			if emit != nil {
+				emit(StreamEvent{Kind: "error", Text: msg})
+			}
+			return result, fmt.Errorf("%s (%w)", msg, err)
+		}
 		if diagErr := state.terminalError(result.FinalOutput, stderrText); diagErr != nil {
 			if emit != nil {
 				emit(StreamEvent{Kind: "error", Text: diagErr.Error()})
 			}
 			return result, diagErr
 		}
-	}
-	if len(state.deniedTargets) > 0 {
-		msg := formatDenials("agy", state.deniedTargets)
 		if emit != nil {
 			emit(StreamEvent{Kind: "error", Text: msg})
 		}
-		if result.FinalOutput == "" {
-			result.FinalOutput = msg
-		} else {
-			result.FinalOutput += "\n\n" + msg
+		result.FinalOutput += "\n\n" + msg
+		return result, nil
+	}
+	if err == nil {
+		if diagErr := state.terminalError(result.FinalOutput, stderrText); diagErr != nil {
+			if emit != nil {
+				emit(StreamEvent{Kind: "error", Text: diagErr.Error()})
+			}
+			return result, diagErr
 		}
 	}
 	return result, err

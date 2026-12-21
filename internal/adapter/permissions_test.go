@@ -40,22 +40,38 @@ func worktreeSpellings(t *testing.T, dir string) []string {
 	return []string{dir, resolved}
 }
 
-func extractClaudeSettingsRules(t *testing.T, args, kind string) []string {
+type claudeSettingsDoc struct {
+	Permissions map[string][]string `json:"permissions"`
+	Sandbox     *struct {
+		Enabled                  bool `json:"enabled"`
+		AutoAllowBashIfSandboxed bool `json:"autoAllowBashIfSandboxed"`
+		AllowUnsandboxedCommands bool `json:"allowUnsandboxedCommands"`
+	} `json:"sandbox"`
+}
+
+func extractClaudeSettings(t *testing.T, args string) *claudeSettingsDoc {
 	t.Helper()
 	lines := strings.Split(strings.TrimSuffix(args, "\n"), "\n")
 	for i := 0; i < len(lines)-1; i++ {
 		if lines[i] != "--settings" {
 			continue
 		}
-		var doc struct {
-			Permissions map[string][]string `json:"permissions"`
-		}
+		var doc claudeSettingsDoc
 		if err := json.Unmarshal([]byte(lines[i+1]), &doc); err != nil {
 			t.Fatalf("invalid --settings JSON %q: %v", lines[i+1], err)
 		}
-		return doc.Permissions[kind]
+		return &doc
 	}
 	return nil
+}
+
+func extractClaudeSettingsRules(t *testing.T, args, kind string) []string {
+	t.Helper()
+	doc := extractClaudeSettings(t, args)
+	if doc == nil {
+		return nil
+	}
+	return doc.Permissions[kind]
 }
 
 func claudeArgs(t *testing.T, req RunRequest) string {
@@ -100,6 +116,15 @@ func TestClaudeWorktreeAutoAllowsEditsAndBuildsInItsWorktree(t *testing.T) {
 	// The scoped MCP allowlist is unchanged.
 	if !strings.Contains(args, "mcp__reeve__memory_put") {
 		t.Fatalf("missing reeve MCP tools:\n%s", args)
+	}
+	// Allowed build commands run inside Claude's OS-level sandbox so they
+	// cannot write outside the worktree.
+	doc := extractClaudeSettings(t, args)
+	if doc == nil || doc.Sandbox == nil {
+		t.Fatalf("worktree_auto must configure Claude's OS-level sandbox:\n%s", args)
+	}
+	if !doc.Sandbox.Enabled || doc.Sandbox.AutoAllowBashIfSandboxed || doc.Sandbox.AllowUnsandboxedCommands {
+		t.Fatalf("unexpected sandbox config: %+v", *doc.Sandbox)
 	}
 }
 
@@ -353,5 +378,61 @@ func TestFormatDenialsDeduplicatesPreservingOrder(t *testing.T) {
 	want := "claude was denied permission in headless mode: Write /wt/a.go; Bash go test ./..."
 	if got != want {
 		t.Fatalf("formatDenials = %q, want %q", got, want)
+	}
+}
+
+func TestClaudePermissionDenialPreservedOnNonZeroExit(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "claude")
+	script := `#!/bin/sh
+cat <<'EOF'
+{"type":"result","subtype":"error","is_error":true,"session_id":"s1","result":"","permission_denials":[{"tool_name":"Write","tool_input":{"file_path":"/etc/hosts"}}]}
+EOF
+echo "permission error" >&2
+exit 1
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var errEvents []string
+	_, err := NewClaude(config.AgentConfig{Binary: binary}).Run(t.Context(), RunRequest{Prompt: "x"}, func(ev StreamEvent) {
+		if ev.Kind == "error" {
+			errEvents = append(errEvents, ev.Text)
+		}
+	})
+	wantDiag := "claude was denied permission in headless mode: Write /etc/hosts"
+	if err == nil || !strings.Contains(err.Error(), wantDiag) || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("err = %v, want denial diagnostic and exit error", err)
+	}
+	if !slices.Contains(errEvents, wantDiag) {
+		t.Fatalf("error events = %q, want %q", errEvents, wantDiag)
+	}
+}
+
+func TestAntigravityPermissionDenialPreservedOnNonZeroExit(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "agy")
+	script := `#!/bin/sh
+cat <<'EOF'
+{"event":"step_update","step_update":{"conversation_id":"c1","state":"ERROR","tool_name":"read_file","tool_info":{"name":"read_file","parameters":{"Path":"/wt/.git"},"error":{"type":"TOOL_ERROR","message":"permission check failed for read_file \"/wt/.git\": user denied permission"}}}}
+EOF
+echo 'jetski: no output produced' >&2
+exit 1
+`
+	if err := os.WriteFile(binary, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var errEvents []string
+	_, err := NewAntigravity(config.AgentConfig{Binary: binary}).Run(t.Context(), RunRequest{Prompt: "x", SafetyTier: config.SafetyWorktreeAuto}, func(ev StreamEvent) {
+		if ev.Kind == "error" {
+			errEvents = append(errEvents, ev.Text)
+		}
+	})
+	wantDiag := "agy was denied permission in headless mode: read_file /wt/.git"
+	if err == nil || !strings.Contains(err.Error(), wantDiag) || !strings.Contains(err.Error(), "exit status 1") {
+		t.Fatalf("err = %v, want denial diagnostic and exit error", err)
+	}
+	if !slices.Contains(errEvents, wantDiag) {
+		t.Fatalf("error events = %q, want %q", errEvents, wantDiag)
 	}
 }

@@ -280,7 +280,7 @@ The Claude adapter pre-approves the scoped MCP tools for the run's role through 
 Headless runs cannot prompt, so a permission mode alone is not enough. The Claude and Antigravity adapters also pass explicit allow rules in `--settings`, scoped to the run's worktree. Each path is given as passed and with symlinks resolved, because on macOS `/var` and `/tmp` are links into `/private`:
 
 - Every tier except `full` may read the worktree: `Read(//<worktree>/**)` for Claude and `read_file(<worktree>)` for Antigravity. Without this rule, Antigravity refuses to read a linked worktree's `.git` file.
-- `worktree_auto` also lets Claude edit files in the worktree (`Edit(//<worktree>/**)`) and run the build and test commands `go build`, `go test`, `go vet`, `gofmt`, `make`, `npm test`, `npm run` and `npm ci`. Writes outside the worktree still need approval, so a headless run refuses them.
+- `worktree_auto` also lets Claude edit files in the worktree (`Edit(//<worktree>/**)`) and run the build and test commands `go build`, `go test`, `go vet`, `gofmt`, `make`, `npm test`, `npm run` and `npm ci`. Claude's OS-level Bash sandbox is enabled (`sandbox.enabled = true`, `autoAllowBashIfSandboxed = false`, `allowUnsandboxedCommands = false`) so those commands cannot write outside the worktree either. Writes outside the worktree still need approval, so a headless run refuses them.
 - `read_only` gives no edit or command rules beyond Antigravity's read-only git commands.
 - `full` keeps `--dangerously-skip-permissions`. No other tier falls back to it.
 

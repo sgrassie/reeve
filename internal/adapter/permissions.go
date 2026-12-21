@@ -64,6 +64,31 @@ func claudePermissionRules(safety, workDir string) []string {
 	return rules
 }
 
+// claudeSettings returns the --settings document for a Claude run, or nil
+// when no explicit rules are needed (such as the full tier).
+//
+// In worktree_auto, Bash commands are both allowlisted by prefix and confined
+// to Claude Code's OS-level filesystem sandbox (Seatbelt on macOS, bubblewrap
+// on Linux) with allowUnsandboxedCommands disabled so allowed build or test
+// commands cannot write outside the worktree.
+func claudeSettings(safety, workDir string) map[string]any {
+	rules := claudePermissionRules(safety, workDir)
+	if len(rules) == 0 {
+		return nil
+	}
+	settings := map[string]any{
+		"permissions": map[string]any{"allow": rules},
+	}
+	if safety == config.SafetyWorktreeAuto {
+		settings["sandbox"] = map[string]any{
+			"enabled":                  true,
+			"autoAllowBashIfSandboxed": false,
+			"allowUnsandboxedCommands": false,
+		}
+	}
+	return settings
+}
+
 // agyReadRules lets an Antigravity run read anything in its worktree,
 // including the .git file of a linked worktree, which headless plan and auto
 // modes otherwise refuse. A read_file rule on a directory covers its tree.
