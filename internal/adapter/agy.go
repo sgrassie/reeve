@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -98,6 +99,12 @@ func (a *AntigravityAdapter) Run(ctx context.Context, req RunRequest, emit func(
 		args = append(args, "--mode", "auto", "--sandbox")
 	case config.SafetyFull:
 		args = append(args, "--mode", "auto", "--dangerously-skip-permissions")
+	}
+	if safety == config.SafetyReadOnly || safety == config.SafetyWorktreeAuto {
+		// Reading its own worktree never needs a prompt. Without this rule
+		// headless plan and auto modes refuse paths such as a linked
+		// worktree's .git file, and the run ends with no output.
+		allowRules = append(allowRules, agyReadRules(req.WorkDir)...)
 	}
 	if req.MCPURL != "" && safety != config.SafetyFull {
 		for _, name := range allowedReeveMCPTools(req.Role, req.MergeNeedsApproval, req.ProjectCoordinator) {
@@ -191,6 +198,35 @@ type agyStreamState struct {
 	resultStatus  string
 	resultError   string
 	deniedActions []string
+	// deniedTargets holds each refused tool call with its path or command,
+	// from the tool step's permission error.
+	deniedTargets []permissionDenial
+}
+
+// agyPermissionErrorRe matches the error agy gives a tool step that headless
+// mode refused, such as: permission check failed for read_file "/wt/.git".
+var agyPermissionErrorRe = regexp.MustCompile(`permission check failed for (\S+) "([^"]*)"`)
+
+func (s *agyStreamState) recordDenial(toolName, message string, toolInfo map[string]any) {
+	if s == nil {
+		return
+	}
+	if m := agyPermissionErrorRe.FindStringSubmatch(message); m != nil {
+		s.deniedTargets = append(s.deniedTargets, permissionDenial{Tool: m[1], Target: truncateTarget(m[2])})
+		return
+	}
+	if !strings.Contains(strings.ToLower(message), "denied permission") {
+		return
+	}
+	params, _ := toolInfo["parameters"].(map[string]any)
+	var target string
+	for _, key := range []string{"Path", "AbsolutePath", "TargetFile", "File", "CommandLine", "Command"} {
+		if v, _ := params[key].(string); strings.TrimSpace(v) != "" {
+			target = truncateTarget(v)
+			break
+		}
+	}
+	s.deniedTargets = append(s.deniedTargets, permissionDenial{Tool: toolName, Target: target})
 }
 
 func (s *agyStreamState) terminalError(finalOutput, stderrText string) error {
@@ -202,6 +238,9 @@ func (s *agyStreamState) terminalError(finalOutput, stderrText string) error {
 			return fmt.Errorf("agy returned status %s: %s", s.resultStatus, stderrText)
 		}
 		return fmt.Errorf("agy returned status %s", s.resultStatus)
+	}
+	if len(s.deniedTargets) > 0 && finalOutput == "" {
+		return errors.New(formatDenials("agy", s.deniedTargets))
 	}
 	if len(s.deniedActions) > 0 && finalOutput == "" {
 		msg := fmt.Sprintf("agy produced no output: headless mode auto-denied %s", strings.Join(s.deniedActions, ", "))
@@ -241,15 +280,20 @@ func (a *AntigravityAdapter) parseLine(line string, res *RunResult, textBuf *str
 		if th, ok := su["thinking_delta"].(string); ok && th != "" && emit != nil {
 			emit(StreamEvent{Kind: "thought", Text: th})
 		}
-		if toolName, ok := su["tool_name"].(string); ok && toolName != "" && emit != nil {
+		if toolName, ok := su["tool_name"].(string); ok && toolName != "" {
 			stepState, _ := su["state"].(string)
 			toolInfo, _ := su["tool_info"].(map[string]any)
 			switch stepState {
 			case "", "ACTIVE":
-				emit(StreamEvent{Kind: "tool_call", ToolName: toolName, ToolArgs: agyToolArgs(su, toolInfo)})
+				if emit != nil {
+					emit(StreamEvent{Kind: "tool_call", ToolName: toolName, ToolArgs: agyToolArgs(su, toolInfo)})
+				}
 			case "ERROR":
 				if msg := agyToolError(toolInfo); msg != "" {
-					emit(StreamEvent{Kind: "error", ToolName: toolName, Text: msg})
+					state.recordDenial(toolName, msg, toolInfo)
+					if emit != nil {
+						emit(StreamEvent{Kind: "error", ToolName: toolName, Text: msg})
+					}
 				}
 			}
 		}

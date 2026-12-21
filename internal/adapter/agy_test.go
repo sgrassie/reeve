@@ -318,8 +318,8 @@ echo 'jetski: no output produced — a tool required the "command" permission' >
 	if err == nil {
 		t.Fatalf("expected error when agy exits 0 with denied_actions and empty output, got res=%+v", res)
 	}
-	if !strings.Contains(err.Error(), "Bash (command)") {
-		t.Fatalf("expected denied action in error, got %v", err)
+	if err.Error() != "agy was denied permission in headless mode: run_command git log -1" {
+		t.Fatalf("expected the denied tool and command in error, got %v", err)
 	}
 	if res.ExternalID != "conv-denied" || res.Usage.InputTokens != 100 {
 		t.Fatalf("expected conversation ID and usage to be preserved, got %+v", res)
@@ -340,7 +340,7 @@ echo 'jetski: no output produced — a tool required the "command" permission' >
 	if toolCalls[0].ToolName != "run_command" || toolCalls[0].ToolArgs != `{"CommandLine":"git log -1"}` {
 		t.Fatalf("unexpected tool_call event: %+v", toolCalls[0])
 	}
-	if len(errEvents) != 2 || errEvents[0].Text != "user denied permission" || !strings.Contains(errEvents[1].Text, "Bash (command)") {
+	if len(errEvents) != 2 || errEvents[0].Text != "user denied permission" || !strings.Contains(errEvents[1].Text, "run_command git log -1") {
 		t.Fatalf("expected tool error and terminal denied_actions error events, got %+v", errEvents)
 	}
 }
