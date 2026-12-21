@@ -5,7 +5,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -97,6 +96,10 @@ type RunResult struct {
 	FinalOutput string
 	Usage       UsageDelta
 	RateLimits  []RateLimitSignal
+
+	// permissionDenials collects tool calls a headless CLI refused, for the
+	// adapter to report once the run ends.
+	permissionDenials []permissionDenial
 }
 
 type AgentAdapter interface {
@@ -194,13 +197,7 @@ func runJSONLCommand(
 	cmd := exec.Command(binary, args...)
 	cmd.Dir = workDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if len(extraEnv) > 0 {
-		env := os.Environ()
-		for k, v := range extraEnv {
-			env = append(env, k+"="+v)
-		}
-		cmd.Env = env
-	}
+	cmd.Env = childEnv(extraEnv)
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

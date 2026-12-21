@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
@@ -63,6 +64,16 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 	case config.SafetyFull:
 		args = append(args, "--dangerously-skip-permissions")
 	}
+	// Scope explicit allow rules to the worktree. A permission mode alone is
+	// not enough: an inherited setting or session can replace it, and a
+	// headless run refuses anything it would have to ask about.
+	if settings := claudeSettings(safety, req.WorkDir); settings != nil {
+		settingsJSON, err := json.Marshal(settings)
+		if err != nil {
+			return nil, fmt.Errorf("marshal claude settings: %w", err)
+		}
+		args = append(args, "--settings", string(settingsJSON))
+	}
 
 	if req.MCPURL != "" {
 		tmpFile, err := writeTempClaudeMCPConfig(req.MCPURL)
@@ -91,6 +102,19 @@ func (a *ClaudeAdapter) Run(ctx context.Context, req RunRequest, emit func(Strea
 	}
 	if result.FinalOutput == "" {
 		result.FinalOutput = strings.TrimSpace(textBuf.String())
+	}
+	if len(result.permissionDenials) > 0 {
+		msg := formatDenials("claude", result.permissionDenials)
+		if emit != nil {
+			emit(StreamEvent{Kind: "error", Text: msg})
+		}
+		if err != nil {
+			return result, fmt.Errorf("%s (%w)", msg, err)
+		}
+		if result.FinalOutput == "" {
+			return result, errors.New(msg)
+		}
+		result.FinalOutput += "\n\n" + msg
 	}
 	return result, err
 }
@@ -145,6 +169,17 @@ func (a *ClaudeAdapter) parseLine(line string, res *RunResult, textBuf *strings.
 	case "result":
 		if r, ok := raw["result"].(string); ok && r != "" {
 			res.FinalOutput = r
+		}
+		if denials, ok := raw["permission_denials"].([]any); ok {
+			for _, item := range denials {
+				m, _ := item.(map[string]any)
+				name, _ := m["tool_name"].(string)
+				if name == "" {
+					continue
+				}
+				input, _ := m["tool_input"].(map[string]any)
+				res.permissionDenials = append(res.permissionDenials, permissionDenial{Tool: name, Target: denialTarget(input)})
+			}
 		}
 		if uMap, ok := raw["usage"].(map[string]any); ok {
 			u := UsageDelta{

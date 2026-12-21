@@ -268,14 +268,25 @@ Each CLI adapter implements `AgentAdapter` (`ID`, `Health`, `StartRun`, `ProbeQu
 
 | Adapter | Invocation | Resume | MCP Injection | `worktree_auto` Safety |
 | :--- | :--- | :--- | :--- | :--- |
-| `claude` | `claude -p --output-format stream-json --verbose` | `--resume <id>` | `--mcp-config <tmpfile>` | `--permission-mode acceptEdits` |
+| `claude` | `claude -p --output-format stream-json --verbose` | `--resume <id>` | `--mcp-config <tmpfile>` | `--permission-mode acceptEdits` plus `--settings` allow rules scoped to the worktree |
 | `opencode` | `opencode run --format json` | `--session <id>` | Temp config / `OPENCODE_CONFIG` | Auto-approve edits in worktree |
-| `agy` | `agy -p --output-format stream-json` | `--conversation <id>` | `.agents/mcp_config.json` (excluded in `.git/info/exclude`) | `--mode accept-edits --sandbox` |
+| `agy` | `agy -p --output-format stream-json` | `--conversation <id>` | `.agents/mcp_config.json` (excluded in `.git/info/exclude`) | `--mode auto --sandbox` plus a `read_file(<worktree>)` rule |
 | `codex` | `codex exec --json` | `codex exec resume <id>` | `-c mcp_servers...` / temp config | `--sandbox workspace-write` |
 
 Each adapter raises its CLI's limit on a single MCP tool call to 1,900 s for the reeve server, in the per-run configuration it already writes: `mcp_servers.reeve.tool_timeout_sec` for Codex, `timeoutSeconds` for Antigravity, and the `CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT` environment variable for Claude Code (left alone if the user set it in reeve's configuration or in the daemon's environment; the overall `MCP_TOOL_TIMEOUT` defaults to about 28 hours and is not changed). OpenCode's default already exceeds this. Without it a CLI can give up on `fleet_wait` (up to 1,800 s) or on a slow local model call while reeve is still working.
 
 The Claude adapter pre-approves the scoped MCP tools for the run's role through `--allowedTools`. For the orchestrator, `workspace_merge` is pre-approved only when `require_merge_approval = true`: the call then queues a pending merge and the user's approval lands it. When `require_merge_approval = false` the tool is withheld, so a Claude orchestrator cannot merge into the base branch directly. The other `workspace_*` and `fleet_*` tools are pre-approved in both cases. A test in `internal/mcpserver` keeps the list in step with the registered tools.
+
+Headless runs cannot prompt, so a permission mode alone is not enough. The Claude and Antigravity adapters also pass explicit allow rules in `--settings`, scoped to the run's worktree. Each path is given as passed and with symlinks resolved, because on macOS `/var` and `/tmp` are links into `/private`:
+
+- Every tier except `full` may read the worktree: `Read(//<worktree>/**)` for Claude and `read_file(<worktree>)` for Antigravity. Without this rule, Antigravity refuses to read a linked worktree's `.git` file.
+- `worktree_auto` also lets Claude edit files in the worktree (`Edit(//<worktree>/**)`) and run the build and test commands `go build`, `go test`, `go vet`, `gofmt`, `make`, `npm test`, `npm run` and `npm ci`. Claude's OS-level Bash sandbox is enabled (`sandbox.enabled = true`, `autoAllowBashIfSandboxed = false`, `allowUnsandboxedCommands = false`) so those commands cannot write outside the worktree either. Writes outside the worktree still need approval, so a headless run refuses them.
+- `read_only` gives no edit or command rules beyond Antigravity's read-only git commands.
+- `full` keeps `--dangerously-skip-permissions`. No other tier falls back to it.
+
+Agent subprocesses do not inherit the variables of a Claude Code session that the daemon was started from (`CLAUDECODE`, `CLAUDE_CODE_SESSION_*`, `CLAUDE_CODE_BRIDGE_*` and similar). `CLAUDE_CODE_BRIDGE_CHILD_HELD_TO_AUTO` replaced the worker's `--permission-mode`, so Claude refused writes in its own worktree. A variable set in an agent's `env` in reeve's configuration is still passed.
+
+When a headless CLI refuses a tool call, the adapter reports it to the orchestrator in one line that names each tool and its path or command, for example `agy was denied permission in headless mode: read_file /path/.git`. Claude reports refusals in `permission_denials` in its result. The adapter adds that line to the run's output, or fails the run if there is no other output. For Antigravity, the line comes from the error of the refused tool step.
 
 Quota truth hierarchy per pool: `cli_live` > `rate_limit_snapped` > `manual` (`reeve quota calibrate`) > `estimated` (SQLite rolling 5h/7d ledger), plus `local_probe` (`/props`, `/slots`) for `llama-server`.
 
